@@ -134,7 +134,14 @@
       "day": 14
     }
   ],
-  "biweekly_incomes": [],
+  "biweekly_incomes": [
+    {
+      "name": "Kris",
+      "amount": 60.0,
+      "start_date": "2027-01-12"
+    }
+  ],
+  "biweekly_payments": [],
   "social_security_incomes": [],
   "one_off_items": [
     {
