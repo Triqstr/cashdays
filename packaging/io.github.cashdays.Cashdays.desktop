@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Cashdays
+Comment=Personal finance calendar and daily balance projection
+Exec=cashdays
+Icon=io.github.cashdays.Cashdays
+Terminal=false
+Categories=Finance;Office;
+Keywords=finance;budget;calendar;cashflow;
+StartupWMClass=cashdays

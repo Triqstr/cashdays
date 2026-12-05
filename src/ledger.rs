@@ -1,5 +1,5 @@
 use crate::calendar::CivilDate;
-use crate::rules::{items_on_date, FinanceConfig};
+use crate::rules::{items_on_date, FinanceConfig, ScheduledItem};
 
 #[derive(Debug, Clone)]
 pub struct DailyRow {
@@ -8,6 +8,7 @@ pub struct DailyRow {
     pub net_change: f64,
     pub ending_balance: f64,
     pub notes: Vec<String>,
+    pub items: Vec<ScheduledItem>, // Added so the GUI can calculate sums
 }
 
 /// Computes daily balances starting from `start_date` through `start_date + days_ahead`.
@@ -26,10 +27,12 @@ pub fn project_daily_balances(
         let items = items_on_date(cfg, d)?;
         let mut day_delta = 0.0;
         let mut notes = Vec::new();
+        let mut items_list = Vec::new();
 
         for item in items {
             day_delta += item.delta;
             notes.push(format!("{} ({:+.2})", item.label, item.delta));
+            items_list.push(item);
         }
 
         running += day_delta;
@@ -39,6 +42,7 @@ pub fn project_daily_balances(
             net_change: day_delta,
             ending_balance: running,
             notes,
+            items: items_list,
         });
     }
 
