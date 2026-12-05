@@ -4,8 +4,8 @@ use crate::calendar::{days_in_month, month_name, CivilDate};
 use crate::ledger::{project_daily_balances, DailyRow};
 use crate::rules::{
     items_on_date, ss_wednesday_ordinal, BiweeklyIncomeRule, BiweeklyPaymentRule, FinanceConfig,
-    FixedPaymentRule, MonthlyIncomeRule, OneOffItem, QuarterlyPaymentRule, SemimonthlyIncomeRule,
-    SocialSecurityRule, WeeklyIncomeRule, YearlyPaymentRule,
+    FixedPaymentRule, MonthlyIncomeRule, OneOffItem, QuarterlyPaymentRule, SemiannualPaymentRule,
+    SemimonthlyIncomeRule, SocialSecurityRule, WeeklyIncomeRule, YearlyPaymentRule,
 };
 
 fn ss_ordinal_desc(ordinal: u32) -> &'static str {
@@ -66,6 +66,11 @@ pub struct FinanceGuiApp {
     new_yearly_amount: f64,
     new_yearly_month: u32,
     new_yearly_day: u32,
+
+    new_semiannual_name: String,
+    new_semiannual_amount: f64,
+    new_semiannual_start_month: u32,
+    new_semiannual_day: u32,
 
     new_quarterly_name: String,
     new_quarterly_amount: f64,
@@ -128,6 +133,11 @@ impl FinanceGuiApp {
             new_yearly_amount: 200.0,
             new_yearly_month: 6,
             new_yearly_day: 1,
+
+            new_semiannual_name: "New Semiannual Bill".to_string(),
+            new_semiannual_amount: 400.0,
+            new_semiannual_start_month: 4,
+            new_semiannual_day: 15,
 
             new_quarterly_name: "New Quarterly Bill".to_string(),
             new_quarterly_amount: 300.0,
@@ -1019,6 +1029,68 @@ impl FinanceGuiApp {
                 });
             });
 
+            ui.collapsing("Semiannual Payments (Twice a Year)", |ui| {
+                ui.label("Expenses that recur every 6 months (auto insurance premiums paid twice a year, some property tax schedules, tuition installments).");
+                ui.label("Set Start Month to either of the two months it fires; it will fire in that month and again 6 months later. Day clamps to month-end.");
+
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.semiannual_payments.iter_mut().enumerate() {
+                    ui.push_id(("semiannual", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("[Semiannual Payment]");
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(5.0)
+                                    .prefix("$"),
+                            );
+                            ui.label("Start Month:");
+                            ui.add(egui::DragValue::new(&mut item.start_month).range(1..=12));
+                            ui.label("Day:");
+                            ui.add(egui::DragValue::new(&mut item.day).range(1..=31));
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.semiannual_payments.remove(idx);
+                    self.save_config();
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_semiannual_name);
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_semiannual_amount)
+                            .speed(5.0)
+                            .prefix("$"),
+                    );
+                    ui.label("Start Month:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_semiannual_start_month).range(1..=12),
+                    );
+                    ui.label("Day:");
+                    ui.add(egui::DragValue::new(&mut self.new_semiannual_day).range(1..=31));
+                    if ui.button("+ Add").clicked() {
+                        let name = if self.new_semiannual_name.trim().is_empty() {
+                            "Semiannual Payment".to_string()
+                        } else {
+                            self.new_semiannual_name.trim().to_string()
+                        };
+                        self.cfg.semiannual_payments.push(SemiannualPaymentRule {
+                            name,
+                            amount: self.new_semiannual_amount.abs(),
+                            start_month: self.new_semiannual_start_month.clamp(1, 12),
+                            day: self.new_semiannual_day.clamp(1, 31),
+                        });
+                        self.save_config();
+                    }
+                });
+            });
+
             ui.collapsing("Quarterly Payments", |ui| {
                 ui.label("Expenses that recur every 3 months (property tax, insurance premiums, HOA dues, estimated quarterly taxes).");
                 ui.label("Set Start Month to any of the four months it fires; it will fire in that month and every 3 months after. Day clamps to month-end (Feb 29 → Feb 28 in non-leap years).");
@@ -1205,6 +1277,7 @@ impl FinanceGuiApp {
                 ui.label("• Semimonthly rules fire on two fixed days each month, both independently clamped.");
                 ui.label("• Weekly rules fire on start_date and every 7 days from then on.");
                 ui.label("• Biweekly rules (income or payment) fire on start_date and every 14 days from then on.");
+                ui.label("• Semiannual rules fire in start_month and again 6 months later; day clamps to month-end.");
                 ui.label("• Quarterly rules fire in start_month and every 3 months after; day clamps to month-end.");
                 ui.label("• Social Security: birth day 1–10 → 2nd Wed, 11–20 → 3rd Wed, 21–31 → 4th Wed. Use \"Fixed day\" for SSI (1st) or pre-1997 filers (3rd).");
                 ui.label("• Low-balance warning: set \"Warn below\" on the Daily Balances tab. A banner appears when any projected day falls below that value, and low balance cells turn red.");
