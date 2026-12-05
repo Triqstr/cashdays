@@ -1,0 +1,1117 @@
+use eframe::egui;
+
+use crate::calendar::{days_in_month, month_name, CivilDate};
+use crate::ledger::{project_daily_balances, DailyRow};
+use crate::rules::{
+    items_on_date, ss_wednesday_ordinal, BiweeklyIncomeRule, FinanceConfig, FixedPaymentRule,
+    MonthlyIncomeRule, OneOffItem, SemimonthlyIncomeRule, SocialSecurityRule, WeeklyIncomeRule,
+    YearlyPaymentRule,
+};
+
+fn ss_ordinal_desc(ordinal: u32) -> &'static str {
+    match ordinal {
+        1 => "1st",
+        2 => "2nd",
+        3 => "3rd",
+        4 => "4th",
+        5 => "5th",
+        _ => "?",
+    }
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Tab {
+    Balances,
+    Calendar,
+    RulesAndGuides,
+}
+
+pub struct FinanceGuiApp {
+    config_path: String,
+    cfg: FinanceConfig,
+    today: CivilDate,
+    tab: Tab,
+    days_ahead: i64,
+    show_all_days: bool,
+    cal_year: i32,
+    cal_month: u32,
+    status_msg: String,
+    needs_save: bool,
+    highlight_from: Option<CivilDate>,
+
+    new_monthly_name: String,
+    new_monthly_amount: f64,
+    new_monthly_day: u32,
+
+    new_semimonthly_name: String,
+    new_semimonthly_amount: f64,
+    new_semimonthly_day_a: u32,
+    new_semimonthly_day_b: u32,
+
+    new_weekly_name: String,
+    new_weekly_amount: f64,
+    new_weekly_start: String,
+
+    new_ss_name: String,
+    new_ss_amount: f64,
+    new_ss_birth_day: u32,
+    new_ss_override_enabled: bool,
+    new_ss_override_day: u32,
+
+    new_fixed_name: String,
+    new_fixed_amount: f64,
+    new_fixed_day: u32,
+
+    new_yearly_name: String,
+    new_yearly_amount: f64,
+    new_yearly_month: u32,
+    new_yearly_day: u32,
+
+    new_biweekly_name: String,
+    new_biweekly_amount: f64,
+    new_biweekly_start: String,
+
+    new_oneoff_name: String,
+    new_oneoff_amount: f64,
+    new_oneoff_date: String,
+}
+
+impl FinanceGuiApp {
+    pub fn new(config_path: String, cfg: FinanceConfig, today: CivilDate) -> Self {
+        let default_date = today.fmt_ymd();
+        Self {
+            config_path,
+            cfg,
+            today,
+            tab: Tab::Balances,
+            days_ahead: 45,
+            show_all_days: false,
+            cal_year: today.year,
+            cal_month: today.month,
+            status_msg: "Ready".to_string(),
+            needs_save: false,
+            highlight_from: None,
+
+            new_monthly_name: "New Monthly Income".to_string(),
+            new_monthly_amount: 1000.0,
+            new_monthly_day: 1,
+
+            new_semimonthly_name: "New Semimonthly Pay".to_string(),
+            new_semimonthly_amount: 1000.0,
+            new_semimonthly_day_a: 1,
+            new_semimonthly_day_b: 15,
+
+            new_weekly_name: "New Weekly Pay".to_string(),
+            new_weekly_amount: 500.0,
+            new_weekly_start: default_date.clone(),
+
+            new_ss_name: "New Social Security".to_string(),
+            new_ss_amount: 1500.0,
+            new_ss_birth_day: 1,
+            new_ss_override_enabled: false,
+            new_ss_override_day: 3,
+
+            new_fixed_name: "New Bill".to_string(),
+            new_fixed_amount: 100.0,
+            new_fixed_day: 15,
+
+            new_yearly_name: "New Yearly Bill".to_string(),
+            new_yearly_amount: 200.0,
+            new_yearly_month: 6,
+            new_yearly_day: 1,
+
+            new_biweekly_name: "New Biweekly Pay".to_string(),
+            new_biweekly_amount: 800.0,
+            new_biweekly_start: default_date.clone(),
+
+            new_oneoff_name: "Skipped Savings Deposit".to_string(),
+            new_oneoff_amount: 150.0,
+            new_oneoff_date: default_date,
+        }
+    }
+
+    fn apply_font_scale(&mut self, ctx: &egui::Context) {
+        self.cfg.font_scale = self.cfg.font_scale.clamp(0.8, 2.5);
+        let mut style = (*ctx.style()).clone();
+        let base_body = 14.0 * self.cfg.font_scale;
+        let base_heading = 20.0 * self.cfg.font_scale;
+        let base_small = 12.0 * self.cfg.font_scale;
+
+        style.text_styles.insert(
+            egui::TextStyle::Body,
+            egui::FontId::new(base_body, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::new(base_body, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::new(base_heading, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Small,
+            egui::FontId::new(base_small, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Monospace,
+            egui::FontId::new(base_body, egui::FontFamily::Monospace),
+        );
+
+        style.visuals.override_text_color = Some(egui::Color32::from_rgb(
+            self.cfg.font_color[0],
+            self.cfg.font_color[1],
+            self.cfg.font_color[2],
+        ));
+
+        ctx.set_style(style);
+    }
+
+    fn save_config(&mut self) {
+        match serde_json::to_string_pretty(&self.cfg) {
+            Ok(json) => match std::fs::write(&self.config_path, json) {
+                Ok(()) => {
+                    self.status_msg = format!("Saved {}", self.config_path);
+                    self.needs_save = false;
+                }
+                Err(e) => self.status_msg = format!("Save failed: {e}"),
+            },
+            Err(e) => self.status_msg = format!("Serialize failed: {e}"),
+        }
+    }
+
+    fn shift_month(&mut self, delta_months: i32) {
+        let total = (self.cal_year * 12 + (self.cal_month as i32 - 1)) + delta_months;
+        self.cal_year = total.div_euclid(12);
+        self.cal_month = (total.rem_euclid(12) + 1) as u32;
+    }
+
+    fn draw_top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Cashdays");
+            ui.separator();
+            ui.selectable_value(&mut self.tab, Tab::Balances, "Daily Balances");
+            ui.selectable_value(&mut self.tab, Tab::Calendar, "Perpetual Calendar");
+            ui.selectable_value(&mut self.tab, Tab::RulesAndGuides, "Rules & Guides");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(format!("Today: {}", self.today.fmt_ymd()));
+                ui.separator();
+
+                if ui
+                    .color_edit_button_srgb(&mut self.cfg.font_color)
+                    .on_hover_text("Change font color")
+                    .changed()
+                {
+                    self.needs_save = true;
+                    self.status_msg = format!(
+                        "Font color: #{:02x}{:02x}{:02x}",
+                        self.cfg.font_color[0], self.cfg.font_color[1], self.cfg.font_color[2]
+                    );
+                }
+                ui.label("Color:");
+                ui.separator();
+
+                if ui.button("A+").on_hover_text("Increase font size").clicked() {
+                    self.cfg.font_scale = (self.cfg.font_scale + 0.1).min(2.5);
+                    self.needs_save = true;
+                }
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut self.cfg.font_scale)
+                            .speed(0.05)
+                            .range(0.8..=2.5)
+                            .fixed_decimals(2)
+                            .suffix("x"),
+                    )
+                    .changed()
+                {
+                    self.needs_save = true;
+                }
+                if ui.button("A-").on_hover_text("Decrease font size").clicked() {
+                    self.cfg.font_scale = (self.cfg.font_scale - 0.1).max(0.8);
+                    self.needs_save = true;
+                }
+                ui.label("Font:");
+            });
+        });
+    }
+
+    fn draw_balances_tab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Starting Balance:");
+            if ui
+                .add(
+                    egui::DragValue::new(&mut self.cfg.starting_balance)
+                        .speed(5.0)
+                        .prefix("$"),
+                )
+                .changed()
+            {
+                self.needs_save = true;
+            }
+            ui.separator();
+            ui.label("Warn below:")
+                .on_hover_text("Balance cell turns red and a banner appears when any projected day falls below this value. Default $0 means only warn on a negative balance.");
+            if ui
+                .add(
+                    egui::DragValue::new(&mut self.cfg.low_balance_threshold)
+                        .speed(5.0)
+                        .prefix("$"),
+                )
+                .changed()
+            {
+                self.needs_save = true;
+            }
+            ui.separator();
+            ui.label("Days Ahead:");
+            let mut days_u32 = self.days_ahead.max(1) as u32;
+            if ui
+                .add(egui::DragValue::new(&mut days_u32).range(1..=3650))
+                .changed()
+            {
+                self.days_ahead = days_u32 as i64;
+            }
+            ui.checkbox(&mut self.show_all_days, "Show every day");
+            if ui.button("Save Balance").clicked() {
+                self.save_config();
+            }
+            ui.separator();
+
+            match self.highlight_from {
+                Some(d) => {
+                    ui.label(format!("Highlighted from {}", d.fmt_ymd()));
+                    if ui.button("Clear highlight").clicked() {
+                        self.highlight_from = None;
+                    }
+                }
+                None => {
+                    ui.label("Click any date to highlight it and every row after it.");
+                }
+            }
+        });
+
+        ui.separator();
+
+        let start = match &self.cfg.anchor_date {
+            Some(s) => CivilDate::parse_ymd(s).unwrap_or(self.today),
+            None => self.today,
+        };
+
+        let threshold = self.cfg.low_balance_threshold;
+
+        let projection: Result<Vec<DailyRow>, String> =
+            project_daily_balances(&self.cfg, self.today, start, self.days_ahead);
+
+        match projection {
+            Ok(rows) => {
+                // ── Low-balance banner ────────────────────────────────
+                let below: Vec<&DailyRow> = rows
+                    .iter()
+                    .filter(|r| r.ending_balance < threshold)
+                    .collect();
+                if !below.is_empty() {
+                    let first = below.first().unwrap();
+                    let min_row = below
+                        .iter()
+                        .min_by(|a, b| {
+                            a.ending_balance
+                                .partial_cmp(&b.ending_balance)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .unwrap();
+                    let msg = format!(
+                        "⚠ Projected to drop below ${:.2} on {} — lowest ${:.2} on {}. {} low day(s) in window.",
+                        threshold,
+                        first.date.fmt_ymd(),
+                        min_row.ending_balance,
+                        min_row.date.fmt_ymd(),
+                        below.len(),
+                    );
+                    ui.colored_label(egui::Color32::LIGHT_RED, msg);
+                    ui.separator();
+                }
+
+                const W_DATE: f32 = 92.0;
+                const W_MARKER: f32 = 60.0;
+                const W_NET: f32 = 80.0;
+                const W_BAL: f32 = 100.0;
+                const ROW_H: f32 = 20.0;
+
+                let highlight_color = egui::Color32::from_rgb(45, 85, 130);
+
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [W_DATE, ROW_H],
+                            egui::Label::new(egui::RichText::new("Date").strong()),
+                        );
+                        ui.add_sized(
+                            [W_MARKER, ROW_H],
+                            egui::Label::new(egui::RichText::new("Marker").strong()),
+                        );
+                        ui.add_sized(
+                            [W_NET, ROW_H],
+                            egui::Label::new(egui::RichText::new("Net").strong()),
+                        );
+                        ui.add_sized(
+                            [W_BAL, ROW_H],
+                            egui::Label::new(egui::RichText::new("Balance").strong()),
+                        );
+                        ui.strong("Scheduled Items");
+                    });
+                    ui.separator();
+
+                    for row in &rows {
+                        let has_events = !row.notes.is_empty();
+                        if !self.show_all_days && !row.is_today && !has_events {
+                            continue;
+                        }
+
+                        let is_highlighted = self
+                            .highlight_from
+                            .map_or(false, |h| row.date >= h);
+
+                        let fill = if is_highlighted {
+                            highlight_color
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        };
+
+                        let bal_below = row.ending_balance < threshold;
+                        let bal_text = if bal_below {
+                            egui::RichText::new(format!("${:.2}", row.ending_balance))
+                                .color(egui::Color32::LIGHT_RED)
+                                .strong()
+                        } else {
+                            egui::RichText::new(format!("${:.2}", row.ending_balance))
+                        };
+
+                        egui::Frame::new().fill(fill).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let date_resp = ui.add_sized(
+                                    [W_DATE, ROW_H],
+                                    egui::Label::new(row.date.fmt_ymd())
+                                        .sense(egui::Sense::click()),
+                                );
+                                if date_resp.clicked() {
+                                    self.highlight_from =
+                                        if self.highlight_from == Some(row.date) {
+                                            None
+                                        } else {
+                                            Some(row.date)
+                                        };
+                                }
+                                if date_resp.hovered() {
+                                    ui.ctx()
+                                        .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+
+                                ui.add_sized(
+                                    [W_MARKER, ROW_H],
+                                    egui::Label::new(if row.is_today { "TODAY" } else { "" }),
+                                );
+                                ui.add_sized(
+                                    [W_NET, ROW_H],
+                                    egui::Label::new(format!("{:+.2}", row.net_change)),
+                                );
+                                ui.add_sized([W_BAL, ROW_H], egui::Label::new(bal_text));
+
+                                let events = if row.notes.is_empty() {
+                                    "-".to_string()
+                                } else {
+                                    row.notes.join("; ")
+                                };
+                                ui.add(egui::Label::new(events).wrap());
+                            });
+                        });
+                    }
+                });
+            }
+            Err(err) => {
+                ui.colored_label(egui::Color32::RED, format!("Projection error: {err}"));
+            }
+        }
+    }
+
+    fn draw_calendar_tab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("< Prev").clicked() {
+                self.shift_month(-1);
+            }
+            ui.label("Year:");
+            ui.add(egui::DragValue::new(&mut self.cal_year).range(1900..=9999));
+            ui.label("Month:");
+            ui.add(egui::DragValue::new(&mut self.cal_month).range(1..=12));
+            if ui.button("Next >").clicked() {
+                self.shift_month(1);
+            }
+            if ui.button("Today").clicked() {
+                self.cal_year = self.today.year;
+                self.cal_month = self.today.month;
+            }
+        });
+
+        ui.separator();
+        ui.heading(format!("{} {}", month_name(self.cal_month), self.cal_year));
+        ui.add_space(6.0);
+
+        let total_days = days_in_month(self.cal_year, self.cal_month);
+        let first = CivilDate::new(self.cal_year, self.cal_month, 1).unwrap_or(self.today);
+        let leading_blanks = first.weekday_sun0();
+
+        egui::Grid::new("perpetual_cal_grid")
+            .num_columns(7)
+            .spacing([16.0, 12.0])
+            .show(ui, |ui| {
+                for dow in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] {
+                    ui.strong(dow);
+                }
+                ui.end_row();
+
+                let mut col = 0;
+                for _ in 0..leading_blanks {
+                    ui.label("");
+                    col += 1;
+                }
+
+                for d in 1..=total_days {
+                    let dt = CivilDate::new(self.cal_year, self.cal_month, d).unwrap_or(self.today);
+                    let has_event = items_on_date(&self.cfg, dt)
+                        .map(|v| !v.is_empty())
+                        .unwrap_or(false);
+                    let is_today = self.today == dt;
+
+                    let label_text = if is_today && has_event {
+                        format!("[{d}*]")
+                    } else if is_today {
+                        format!("[{d}]")
+                    } else if has_event {
+                        format!("{d}*")
+                    } else {
+                        format!("{d}")
+                    };
+
+                    if is_today {
+                        ui.colored_label(
+                            egui::Color32::YELLOW,
+                            egui::RichText::new(label_text).strong(),
+                        );
+                    } else if has_event {
+                        ui.colored_label(egui::Color32::LIGHT_GREEN, label_text);
+                    } else {
+                        ui.label(label_text);
+                    }
+
+                    col += 1;
+                    if col == 7 {
+                        ui.end_row();
+                        col = 0;
+                    }
+                }
+                if col != 0 {
+                    ui.end_row();
+                }
+            });
+
+        ui.add_space(10.0);
+        ui.label("[D] = Today   |   D* = Scheduled cash rule item");
+    }
+
+    fn draw_rules_and_guides_tab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Save All Changes").clicked() {
+                self.save_config();
+            }
+            ui.label(
+                "Additions and removals save automatically; click Save All Changes after inline edits.",
+            );
+        });
+        ui.separator();
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.collapsing("One-Off Deposits & Withdrawals", |ui| {
+                ui.label(
+                    "Adds a single deposit (+) or withdrawal (-) on a specific YYYY-MM-DD date.",
+                );
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.one_off_items.iter_mut().enumerate() {
+                    ui.push_id(("oneoff", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            let kind = if item.amount >= 0.0 {
+                                "Deposit"
+                            } else {
+                                "Withdrawal"
+                            };
+                            ui.label(format!("[{kind}]"));
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(5.0)
+                                    .prefix("$"),
+                            );
+                            ui.label("Date:");
+                            ui.text_edit_singleline(&mut item.date);
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.one_off_items.remove(idx);
+                    self.save_config();
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Item:");
+                    ui.text_edit_singleline(&mut self.new_oneoff_name);
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_oneoff_amount)
+                            .speed(5.0)
+                            .prefix("$"),
+                    );
+                    ui.label("Date:");
+                    ui.text_edit_singleline(&mut self.new_oneoff_date);
+
+                    if ui.button("+ Add Deposit").clicked() {
+                        let date_str = self.new_oneoff_date.trim().to_string();
+                        if let Err(err) = CivilDate::parse_ymd(&date_str) {
+                            self.status_msg = format!("Invalid date: {err}");
+                        } else {
+                            let name = if self.new_oneoff_name.trim().is_empty() {
+                                "Deposit".to_string()
+                            } else {
+                                self.new_oneoff_name.trim().to_string()
+                            };
+                            self.cfg.one_off_items.push(OneOffItem {
+                                name,
+                                amount: self.new_oneoff_amount.abs(),
+                                date: date_str,
+                            });
+                            self.save_config();
+                        }
+                    }
+
+                    if ui.button("- Add Withdrawal").clicked() {
+                        let date_str = self.new_oneoff_date.trim().to_string();
+                        if let Err(err) = CivilDate::parse_ymd(&date_str) {
+                            self.status_msg = format!("Invalid date: {err}");
+                        } else {
+                            let name = if self.new_oneoff_name.trim().is_empty() {
+                                "Withdrawal".to_string()
+                            } else {
+                                self.new_oneoff_name.trim().to_string()
+                            };
+                            self.cfg.one_off_items.push(OneOffItem {
+                                name,
+                                amount: -self.new_oneoff_amount.abs(),
+                                date: date_str,
+                            });
+                            self.save_config();
+                        }
+                    }
+                });
+            });
+
+            ui.collapsing("Monthly Income", |ui| {
+                ui.label("Recurring income once per calendar month; day clamps to month-end.");
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.monthly_incomes.iter_mut().enumerate() {
+                    ui.push_id(("monthly", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("[Monthly Income]");
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(5.0)
+                                    .prefix("$"),
+                            );
+                            ui.label("Day:");
+                            ui.add(egui::DragValue::new(&mut item.day_of_month).range(1..=31));
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.monthly_incomes.remove(idx);
+                    self.save_config();
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_monthly_name);
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_monthly_amount)
+                            .speed(5.0)
+                            .prefix("$"),
+                    );
+                    ui.label("Day:");
+                    ui.add(egui::DragValue::new(&mut self.new_monthly_day).range(1..=31));
+                    if ui.button("+ Add").clicked() {
+                        let name = if self.new_monthly_name.trim().is_empty() {
+                            "Monthly Income".to_string()
+                        } else {
+                            self.new_monthly_name.trim().to_string()
+                        };
+                        self.cfg.monthly_incomes.push(MonthlyIncomeRule {
+                            name,
+                            amount: self.new_monthly_amount.abs(),
+                            day_of_month: self.new_monthly_day,
+                        });
+                        self.save_config();
+                    }
+                });
+            });
+
+            ui.collapsing("Semimonthly Income (Twice a Month)", |ui| {
+                ui.label("Income paid twice per month on two fixed days (e.g. 1st & 15th, or 15th & 31st). Each day clamps to month-end independently; if both days land on the same date after clamping, only one pay fires that day.");
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.semimonthly_incomes.iter_mut().enumerate() {
+                    ui.push_id(("semimonthly", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("[Semimonthly Income]");
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(5.0)
+                                    .prefix("$"),
+                            );
+                            ui.label("Days:");
+                            ui.add(egui::DragValue::new(&mut item.day_of_month_a).range(1..=31));
+                            ui.label("&");
+                            ui.add(egui::DragValue::new(&mut item.day_of_month_b).range(1..=31));
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.semimonthly_incomes.remove(idx);
+                    self.save_config();
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_semimonthly_name);
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_semimonthly_amount)
+                            .speed(5.0)
+                            .prefix("$"),
+                    );
+                    ui.label("Days:");
+                    ui.add(egui::DragValue::new(&mut self.new_semimonthly_day_a).range(1..=31));
+                    ui.label("&");
+                    ui.add(egui::DragValue::new(&mut self.new_semimonthly_day_b).range(1..=31));
+                    if ui.button("+ Add").clicked() {
+                        let name = if self.new_semimonthly_name.trim().is_empty() {
+                            "Semimonthly Income".to_string()
+                        } else {
+                            self.new_semimonthly_name.trim().to_string()
+                        };
+                        self.cfg.semimonthly_incomes.push(SemimonthlyIncomeRule {
+                            name,
+                            amount: self.new_semimonthly_amount.abs(),
+                            day_of_month_a: self.new_semimonthly_day_a,
+                            day_of_month_b: self.new_semimonthly_day_b,
+                        });
+                        self.save_config();
+                    }
+                });
+            });
+
+            ui.collapsing("Weekly Income", |ui| {
+                ui.label("Income every 7 days starting from a specific YYYY-MM-DD date.");
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.weekly_incomes.iter_mut().enumerate() {
+                    ui.push_id(("weekly", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("[Weekly Income]");
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(5.0)
+                                    .prefix("$"),
+                            );
+                            ui.label("Start:");
+                            ui.text_edit_singleline(&mut item.start_date);
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.weekly_incomes.remove(idx);
+                    self.save_config();
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_weekly_name);
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_weekly_amount)
+                            .speed(5.0)
+                            .prefix("$"),
+                    );
+                    ui.label("Start:");
+                    ui.text_edit_singleline(&mut self.new_weekly_start);
+                    if ui.button("+ Add").clicked() {
+                        let date_str = self.new_weekly_start.trim().to_string();
+                        if let Err(err) = CivilDate::parse_ymd(&date_str) {
+                            self.status_msg = format!("Invalid date: {err}");
+                        } else {
+                            let name = if self.new_weekly_name.trim().is_empty() {
+                                "Weekly Income".to_string()
+                            } else {
+                                self.new_weekly_name.trim().to_string()
+                            };
+                            self.cfg.weekly_incomes.push(WeeklyIncomeRule {
+                                name,
+                                amount: self.new_weekly_amount.abs(),
+                                start_date: date_str,
+                            });
+                            self.save_config();
+                        }
+                    }
+                });
+            });
+
+            ui.collapsing("Social Security Income", |ui| {
+                ui.label("Payment date derived from the beneficiary's birth day-of-month (SSA post-1997 schedule):");
+                ui.label("  • Birth day 1–10  → 2nd Wednesday of every month");
+                ui.label("  • Birth day 11–20 → 3rd Wednesday of every month");
+                ui.label("  • Birth day 21–31 → 4th Wednesday of every month");
+                ui.label("Tick \"Fixed day\" for SSI (1st) or pre-May-1997 filers (3rd).");
+
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.social_security_incomes.iter_mut().enumerate() {
+                    ui.push_id(("ss", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("[Social Security]");
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(5.0)
+                                    .prefix("$"),
+                            );
+
+                            match item.payment_day_override {
+                                Some(day) => {
+                                    ui.label("Fixed day:");
+                                    let mut d = day;
+                                    if ui
+                                        .add(egui::DragValue::new(&mut d).range(1..=31))
+                                        .changed()
+                                    {
+                                        item.payment_day_override = Some(d);
+                                    }
+                                    ui.label(format!("→ {day}"));
+                                }
+                                None => {
+                                    ui.label("Birth day:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut item.birth_day).range(1..=31),
+                                    );
+                                    let ordinal = ss_wednesday_ordinal(item.birth_day);
+                                    ui.label(format!(
+                                        "→ {} Wed",
+                                        ss_ordinal_desc(ordinal)
+                                    ));
+                                }
+                            }
+
+                            let mut has_override = item.payment_day_override.is_some();
+                            if ui.checkbox(&mut has_override, "Fixed day").changed() {
+                                if has_override {
+                                    item.payment_day_override =
+                                        Some(item.payment_day_override.unwrap_or(3));
+                                } else {
+                                    item.payment_day_override = None;
+                                }
+                            }
+
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.social_security_incomes.remove(idx);
+                    self.save_config();
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_ss_name);
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_ss_amount)
+                            .speed(5.0)
+                            .prefix("$"),
+                    );
+
+                    if self.new_ss_override_enabled {
+                        ui.label("Day:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.new_ss_override_day).range(1..=31),
+                        );
+                    } else {
+                        ui.label("Birth day:");
+                        ui.add(egui::DragValue::new(&mut self.new_ss_birth_day).range(1..=31));
+                    }
+                    ui.checkbox(&mut self.new_ss_override_enabled, "Fixed day");
+
+                    if ui.button("+ Add").clicked() {
+                        let name = if self.new_ss_name.trim().is_empty() {
+                            "Social Security".to_string()
+                        } else {
+                            self.new_ss_name.trim().to_string()
+                        };
+                        let override_val = if self.new_ss_override_enabled {
+                            Some(self.new_ss_override_day.clamp(1, 31))
+                        } else {
+                            None
+                        };
+                        self.cfg.social_security_incomes.push(SocialSecurityRule {
+                            name,
+                            amount: self.new_ss_amount.abs(),
+                            birth_day: self.new_ss_birth_day.clamp(1, 31),
+                            payment_day_override: override_val,
+                        });
+                        self.save_config();
+                    }
+                });
+            });
+
+            ui.collapsing("Fixed Payments (Monthly Bills)", |ui| {
+                ui.label("Recurring monthly bills (subtracted from balance).");
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.fixed_payments.iter_mut().enumerate() {
+                    ui.push_id(("fixed", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("[Fixed Payment]");
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(5.0)
+                                    .prefix("$"),
+                            );
+                            ui.label("Day:");
+                            ui.add(egui::DragValue::new(&mut item.day_of_month).range(1..=31));
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.fixed_payments.remove(idx);
+                    self.save_config();
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_fixed_name);
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_fixed_amount)
+                            .speed(5.0)
+                            .prefix("$"),
+                    );
+                    ui.label("Day:");
+                    ui.add(egui::DragValue::new(&mut self.new_fixed_day).range(1..=31));
+                    if ui.button("+ Add").clicked() {
+                        let name = if self.new_fixed_name.trim().is_empty() {
+                            "Bill".to_string()
+                        } else {
+                            self.new_fixed_name.trim().to_string()
+                        };
+                        self.cfg.fixed_payments.push(FixedPaymentRule {
+                            name,
+                            amount: self.new_fixed_amount.abs(),
+                            day_of_month: self.new_fixed_day,
+                        });
+                        self.save_config();
+                    }
+                });
+            });
+
+            ui.collapsing("Yearly Payments", |ui| {
+                ui.label("Annual expenses. Feb 29 clamps to Feb 28 in non-leap years.");
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.yearly_payments.iter_mut().enumerate() {
+                    ui.push_id(("yearly", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("[Yearly Payment]");
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(5.0)
+                                    .prefix("$"),
+                            );
+                            ui.label("Month:");
+                            ui.add(egui::DragValue::new(&mut item.month).range(1..=12));
+                            ui.label("Day:");
+                            ui.add(egui::DragValue::new(&mut item.day).range(1..=31));
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.yearly_payments.remove(idx);
+                    self.save_config();
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_yearly_name);
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_yearly_amount)
+                            .speed(5.0)
+                            .prefix("$"),
+                    );
+                    ui.label("Month:");
+                    ui.add(egui::DragValue::new(&mut self.new_yearly_month).range(1..=12));
+                    ui.label("Day:");
+                    ui.add(egui::DragValue::new(&mut self.new_yearly_day).range(1..=31));
+                    if ui.button("+ Add").clicked() {
+                        let name = if self.new_yearly_name.trim().is_empty() {
+                            "Yearly Payment".to_string()
+                        } else {
+                            self.new_yearly_name.trim().to_string()
+                        };
+                        self.cfg.yearly_payments.push(YearlyPaymentRule {
+                            name,
+                            amount: self.new_yearly_amount.abs(),
+                            month: self.new_yearly_month,
+                            day: self.new_yearly_day,
+                        });
+                        self.save_config();
+                    }
+                });
+            });
+
+            ui.collapsing("Biweekly Income", |ui| {
+                ui.label("Income every 14 days starting from a specific YYYY-MM-DD date.");
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.biweekly_incomes.iter_mut().enumerate() {
+                    ui.push_id(("biweekly", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("[Biweekly Income]");
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(5.0)
+                                    .prefix("$"),
+                            );
+                            ui.label("Start:");
+                            ui.text_edit_singleline(&mut item.start_date);
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.biweekly_incomes.remove(idx);
+                    self.save_config();
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_biweekly_name);
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_biweekly_amount)
+                            .speed(5.0)
+                            .prefix("$"),
+                    );
+                    ui.label("Start:");
+                    ui.text_edit_singleline(&mut self.new_biweekly_start);
+                    if ui.button("+ Add").clicked() {
+                        let date_str = self.new_biweekly_start.trim().to_string();
+                        if let Err(err) = CivilDate::parse_ymd(&date_str) {
+                            self.status_msg = format!("Invalid date: {err}");
+                        } else {
+                            let name = if self.new_biweekly_name.trim().is_empty() {
+                                "Biweekly Income".to_string()
+                            } else {
+                                self.new_biweekly_name.trim().to_string()
+                            };
+                            self.cfg.biweekly_incomes.push(BiweeklyIncomeRule {
+                                name,
+                                amount: self.new_biweekly_amount.abs(),
+                                start_date: date_str,
+                            });
+                            self.save_config();
+                        }
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.collapsing("Quick Reference", |ui| {
+                ui.label("• Positive amounts are income/deposits; negative amounts are payments/withdrawals.");
+                ui.label("• Day 31 automatically clamps to the last day of shorter months.");
+                ui.label("• Semimonthly rules fire on two fixed days each month, both independently clamped.");
+                ui.label("• Weekly rules fire on start_date and every 7 days from then on.");
+                ui.label("• Biweekly rules fire on start_date and every 14 days from then on.");
+                ui.label("• Social Security: birth day 1–10 → 2nd Wed, 11–20 → 3rd Wed, 21–31 → 4th Wed. Use \"Fixed day\" for SSI (1st) or pre-1997 filers (3rd).");
+                ui.label("• Low-balance warning: set \"Warn below\" on the Daily Balances tab. A banner appears when any projected day falls below that value, and low balance cells turn red.");
+                ui.label("• Daily Balances previews; Calendar shows scheduled days with *.");
+                ui.label("• Click a date in Daily Balances to highlight it and every row after it.");
+            });
+        });
+    }
+}
+
+impl eframe::App for FinanceGuiApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.apply_font_scale(ctx);
+
+        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+            self.draw_top_bar(ui);
+        });
+        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+            ui.label(&self.status_msg);
+        });
+        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
+            Tab::Balances => self.draw_balances_tab(ui),
+            Tab::Calendar => self.draw_calendar_tab(ui),
+            Tab::RulesAndGuides => self.draw_rules_and_guides_tab(ui),
+        });
+
+        if self.needs_save && !ctx.input(|i| i.pointer.any_down()) {
+            self.save_config();
+        }
+    }
+}
+
+pub fn run_gui(
+    config_path: String,
+    cfg: FinanceConfig,
+    today: CivilDate,
+) -> Result<(), String> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Cashdays",
+        options,
+        Box::new(move |_cc| Ok(Box::new(FinanceGuiApp::new(config_path, cfg, today)))),
+    )
+    .map_err(|e| format!("GUI error: {e}"))
+}
