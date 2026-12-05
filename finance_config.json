@@ -134,32 +134,7 @@
       "day": 14
     }
   ],
-  "semiannual_payments": [
-    {
-      "name": "Auto insurance",
-      "amount": 400.0,
-      "start_month": 4,
-      "day": 15
-    },
-    {
-      "name": "Auto insurance",
-      "amount": 400.0,
-      "start_month": 6,
-      "day": 1
-    },
-    {
-      "name": "Auto insurance",
-      "amount": 400.0,
-      "start_month": 10,
-      "day": 1
-    },
-    {
-      "name": "Auto insurance",
-      "amount": 400.0,
-      "start_month": 8,
-      "day": 31
-    }
-  ],
+  "semiannual_payments": [],
   "quarterly_payments": [],
   "biweekly_incomes": [
     {
