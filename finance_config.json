@@ -134,26 +134,33 @@
       "day": 14
     }
   ],
-  "quarterly_payments": [
+  "semiannual_payments": [
     {
-      "name": "estimated taxes",
-      "amount": 1500.0,
-      "start_month": 1,
+      "name": "Auto insurance",
+      "amount": 400.0,
+      "start_month": 4,
       "day": 15
     },
     {
-      "name": "estimated taxes",
-      "amount": 1500.0,
-      "start_month": 3,
+      "name": "Auto insurance",
+      "amount": 400.0,
+      "start_month": 6,
       "day": 1
     },
     {
-      "name": "estimated taxes",
-      "amount": 1500.0,
-      "start_month": 2,
-      "day": 29
+      "name": "Auto insurance",
+      "amount": 400.0,
+      "start_month": 10,
+      "day": 1
+    },
+    {
+      "name": "Auto insurance",
+      "amount": 400.0,
+      "start_month": 8,
+      "day": 31
     }
   ],
+  "quarterly_payments": [],
   "biweekly_incomes": [
     {
       "name": "Kris",

@@ -31,6 +31,8 @@ pub struct FinanceConfig {
     #[serde(default)]
     pub yearly_payments: Vec<YearlyPaymentRule>,
     #[serde(default)]
+    pub semiannual_payments: Vec<SemiannualPaymentRule>,
+    #[serde(default)]
     pub quarterly_payments: Vec<QuarterlyPaymentRule>,
     #[serde(default)]
     pub biweekly_incomes: Vec<BiweeklyIncomeRule>,
@@ -77,6 +79,7 @@ impl Default for FinanceConfig {
                 month: 3,
                 day: 15,
             }],
+            semiannual_payments: Vec::new(),
             quarterly_payments: Vec::new(),
             biweekly_incomes: vec![BiweeklyIncomeRule {
                 name: "Biweekly Paycheck".to_string(),
@@ -126,6 +129,16 @@ pub struct YearlyPaymentRule {
     pub name: String,
     pub amount: f64,
     pub month: u32,
+    pub day: u32,
+}
+
+/// Fires every 6 months starting from `start_month` (which is one of the two
+/// months it fires in each year). `day` clamps to month-end.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemiannualPaymentRule {
+    pub name: String,
+    pub amount: f64,
+    pub start_month: u32,
     pub day: u32,
 }
 
@@ -255,6 +268,20 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
             if scheduled == date {
                 items.push(ScheduledItem {
                     label: format!("[Yearly Payment] {}", r.name),
+                    delta: -r.amount.abs(),
+                });
+            }
+        }
+    }
+
+    for r in &cfg.semiannual_payments {
+        // Fires in the two months where (month - start_month) is a multiple of 6.
+        let diff = (date.month as i32 - r.start_month.clamp(1, 12) as i32).rem_euclid(6);
+        if diff == 0 {
+            let scheduled = CivilDate::clamped(date.year, date.month, r.day);
+            if scheduled == date {
+                items.push(ScheduledItem {
+                    label: format!("[Semiannual Payment] {}", r.name),
                     delta: -r.amount.abs(),
                 });
             }
