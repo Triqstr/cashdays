@@ -1280,9 +1280,28 @@ impl FinanceGuiApp {
                 ui.label("• Semiannual rules fire in start_month and again 6 months later; day clamps to month-end.");
                 ui.label("• Quarterly rules fire in start_month and every 3 months after; day clamps to month-end.");
                 ui.label("• Social Security: birth day 1–10 → 2nd Wed, 11–20 → 3rd Wed, 21–31 → 4th Wed. Use \"Fixed day\" for SSI (1st) or pre-1997 filers (3rd).");
-                ui.label("• Low-balance warning: set \"Warn below\" on the Daily Balances tab. A banner appears when any projected day falls below that value, and low balance cells turn red.");
+                ui.label("• Low-balance warning: set \"Warn below\" on the Daily Balances tab.");
                 ui.label("• Daily Balances previews; Calendar shows scheduled days with *.");
                 ui.label("• Click a date in Daily Balances to highlight it and every row after it.");
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label(egui::RichText::new("Variable bills (electric, water, gas)").strong());
+
+                ui.label("These bills change amount every month, so don't try to model them exactly. Use the estimate-plus-adjustment pattern:");
+                ui.label("1. Enter the bill as a Fixed Payment using a conservative estimate — the upper end of the typical range. Example: electric that varies $100–$140 → Fixed Payment at $135, day 10.");
+                ui.label("2. When the actual bill arrives and differs meaningfully (say > $15), add a One-Off item on the bill date for the difference. Bill came in at $118 → add a +$17 Deposit on that date. The projection reconciles to the actual without editing the original rule.");
+                ui.label("3. If the baseline drifts (rates rose, usage changed), update the Fixed Payment amount once a year — not every month. A $15 error on one bill is fine; projections are for spotting trends, not tracking to the penny.");
+
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Predictable seasonal swings").strong());
+                ui.label("If winter heating is consistent year to year, split into two rules: a base-rate Fixed Payment for the off-season, and a higher winter Fixed Payment for the winter window. Example: $120 all year, plus a +$60 winter delta as a second Fixed Payment active Dec 1 – Feb 28.");
+                ui.label("(from/to fields are coming in the next update — for now, use the estimate-plus-adjustment pattern above.)");
+
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("What not to do").strong());
+                ui.label("Don't create 12 date-bounded rules per year for a variable bill. It's bookkeeping the tool should spare you, and it's fragile — one forgotten entry and the projection is wrong.");
+                ui.label("Truly volatile bills (variable-rate gas, occasional huge water bills) are best modeled as: rough Fixed Payment for baseline + one-off adjustment when the actual is known.");
             });
         });
     }
