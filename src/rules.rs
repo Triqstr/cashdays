@@ -1,4 +1,3 @@
-
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::CivilDate;
@@ -33,6 +32,8 @@ pub struct FinanceConfig {
     pub yearly_payments: Vec<YearlyPaymentRule>,
     #[serde(default)]
     pub biweekly_incomes: Vec<BiweeklyIncomeRule>,
+    #[serde(default)]
+    pub biweekly_payments: Vec<BiweeklyPaymentRule>,
     #[serde(default)]
     pub social_security_incomes: Vec<SocialSecurityRule>,
     #[serde(default)]
@@ -79,6 +80,7 @@ impl Default for FinanceConfig {
                 amount: 950.00,
                 start_date: "2026-12-11".to_string(),
             }],
+            biweekly_payments: Vec::new(),
             social_security_incomes: Vec::new(),
             one_off_items: Vec::new(),
             font_color: default_font_color(),
@@ -126,6 +128,13 @@ pub struct YearlyPaymentRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BiweeklyIncomeRule {
+    pub name: String,
+    pub amount: f64,
+    pub start_date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BiweeklyPaymentRule {
     pub name: String,
     pub amount: f64,
     pub start_date: String,
@@ -246,6 +255,17 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
             items.push(ScheduledItem {
                 label: format!("[Biweekly Income] {}", r.name),
                 delta: r.amount.abs(),
+            });
+        }
+    }
+
+    for r in &cfg.biweekly_payments {
+        let anchor = CivilDate::parse_ymd(&r.start_date)?;
+        let diff_days = date.to_days() - anchor.to_days();
+        if diff_days >= 0 && diff_days % 14 == 0 {
+            items.push(ScheduledItem {
+                label: format!("[Biweekly Payment] {}", r.name),
+                delta: -r.amount.abs(),
             });
         }
     }

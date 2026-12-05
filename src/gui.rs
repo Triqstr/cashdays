@@ -3,9 +3,9 @@ use eframe::egui;
 use crate::calendar::{days_in_month, month_name, CivilDate};
 use crate::ledger::{project_daily_balances, DailyRow};
 use crate::rules::{
-    items_on_date, ss_wednesday_ordinal, BiweeklyIncomeRule, FinanceConfig, FixedPaymentRule,
-    MonthlyIncomeRule, OneOffItem, SemimonthlyIncomeRule, SocialSecurityRule, WeeklyIncomeRule,
-    YearlyPaymentRule,
+    items_on_date, ss_wednesday_ordinal, BiweeklyIncomeRule, BiweeklyPaymentRule, FinanceConfig,
+    FixedPaymentRule, MonthlyIncomeRule, OneOffItem, SemimonthlyIncomeRule, SocialSecurityRule,
+    WeeklyIncomeRule, YearlyPaymentRule,
 };
 
 fn ss_ordinal_desc(ordinal: u32) -> &'static str {
@@ -71,6 +71,10 @@ pub struct FinanceGuiApp {
     new_biweekly_amount: f64,
     new_biweekly_start: String,
 
+    new_biweekly_payment_name: String,
+    new_biweekly_payment_amount: f64,
+    new_biweekly_payment_start: String,
+
     new_oneoff_name: String,
     new_oneoff_amount: f64,
     new_oneoff_date: String,
@@ -123,6 +127,10 @@ impl FinanceGuiApp {
             new_biweekly_name: "New Biweekly Pay".to_string(),
             new_biweekly_amount: 800.0,
             new_biweekly_start: default_date.clone(),
+
+            new_biweekly_payment_name: "New Biweekly Payment".to_string(),
+            new_biweekly_payment_amount: 200.0,
+            new_biweekly_payment_start: default_date.clone(),
 
             new_oneoff_name: "Skipped Savings Deposit".to_string(),
             new_oneoff_amount: 150.0,
@@ -304,7 +312,6 @@ impl FinanceGuiApp {
 
         match projection {
             Ok(rows) => {
-                // ── Low-balance banner ────────────────────────────────
                 let below: Vec<&DailyRow> = rows
                     .iter()
                     .filter(|r| r.ending_balance < threshold)
@@ -1060,6 +1067,64 @@ impl FinanceGuiApp {
                 });
             });
 
+            ui.collapsing("Biweekly Payments", |ui| {
+                ui.label("Payments every 14 days starting from a specific YYYY-MM-DD date. Subtracted from balance. Useful for child support, alimony, or 14-day installment plans.");
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.biweekly_payments.iter_mut().enumerate() {
+                    ui.push_id(("biweekly_payment", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("[Biweekly Payment]");
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(5.0)
+                                    .prefix("$"),
+                            );
+                            ui.label("Start:");
+                            ui.text_edit_singleline(&mut item.start_date);
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.biweekly_payments.remove(idx);
+                    self.save_config();
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_biweekly_payment_name);
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_biweekly_payment_amount)
+                            .speed(5.0)
+                            .prefix("$"),
+                    );
+                    ui.label("Start:");
+                    ui.text_edit_singleline(&mut self.new_biweekly_payment_start);
+                    if ui.button("+ Add").clicked() {
+                        let date_str = self.new_biweekly_payment_start.trim().to_string();
+                        if let Err(err) = CivilDate::parse_ymd(&date_str) {
+                            self.status_msg = format!("Invalid date: {err}");
+                        } else {
+                            let name = if self.new_biweekly_payment_name.trim().is_empty() {
+                                "Biweekly Payment".to_string()
+                            } else {
+                                self.new_biweekly_payment_name.trim().to_string()
+                            };
+                            self.cfg.biweekly_payments.push(BiweeklyPaymentRule {
+                                name,
+                                amount: self.new_biweekly_payment_amount.abs(),
+                                start_date: date_str,
+                            });
+                            self.save_config();
+                        }
+                    }
+                });
+            });
+
             ui.add_space(12.0);
             ui.separator();
             ui.collapsing("Quick Reference", |ui| {
@@ -1067,7 +1132,7 @@ impl FinanceGuiApp {
                 ui.label("• Day 31 automatically clamps to the last day of shorter months.");
                 ui.label("• Semimonthly rules fire on two fixed days each month, both independently clamped.");
                 ui.label("• Weekly rules fire on start_date and every 7 days from then on.");
-                ui.label("• Biweekly rules fire on start_date and every 14 days from then on.");
+                ui.label("• Biweekly rules (income or payment) fire on start_date and every 14 days from then on.");
                 ui.label("• Social Security: birth day 1–10 → 2nd Wed, 11–20 → 3rd Wed, 21–31 → 4th Wed. Use \"Fixed day\" for SSI (1st) or pre-1997 filers (3rd).");
                 ui.label("• Low-balance warning: set \"Warn below\" on the Daily Balances tab. A banner appears when any projected day falls below that value, and low balance cells turn red.");
                 ui.label("• Daily Balances previews; Calendar shows scheduled days with *.");
