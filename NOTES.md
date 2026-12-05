@@ -4,4 +4,7 @@ Flatpak ID: deferred until release-ready; plan is io.github.<yourusername>.Cashd
 
 Config: set anchor_date once so projections run continuously year to year.
 
-Known future work: add #[serde(default)] before renaming any config field; the one-off / monthly / fixed / yearly / biweekly loops use ui.push_id to avoid widget ID collisions.
+Known future work: add #[serde(default)] before renaming any config field; the one-off / monthly / fixed / yearly / biweekly 
+loops use ui.push_id to avoid widget ID collisions.
+
+Need to add: more accounts

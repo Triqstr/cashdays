@@ -134,6 +134,26 @@
       "day": 14
     }
   ],
+  "quarterly_payments": [
+    {
+      "name": "estimated taxes",
+      "amount": 1500.0,
+      "start_month": 1,
+      "day": 15
+    },
+    {
+      "name": "estimated taxes",
+      "amount": 1500.0,
+      "start_month": 3,
+      "day": 1
+    },
+    {
+      "name": "estimated taxes",
+      "amount": 1500.0,
+      "start_month": 2,
+      "day": 29
+    }
+  ],
   "biweekly_incomes": [
     {
       "name": "Kris",
