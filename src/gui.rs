@@ -29,6 +29,7 @@ fn parse_opt_date(s: &str, field: &str) -> Result<Option<String>, String> {
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
     Balances,
+    Transactions,
     Calendar,
     Agenda,
 }
@@ -45,13 +46,12 @@ pub struct FinanceGuiApp {
     status_msg: String,
     needs_save: bool,
     highlight_from: Option<CivilDate>,
+    confirm_reset: bool,
 
-    // Search & Sum state
     sum_search: String,
     sum_start: String,
     sum_end: String,
-    
-    // Start Date editing state
+
     anchor_date_str: String,
     initial_anchor_date: CivilDate,
     editing_start_date: bool,
@@ -132,7 +132,7 @@ impl FinanceGuiApp {
         let default_date = today.fmt_ymd();
         let anchor_str = cfg.anchor_date.clone().unwrap_or_else(|| today.fmt_ymd());
         let initial_anchor = CivilDate::parse_ymd(&anchor_str).unwrap_or(today);
-        
+
         Self {
             config_path, cfg, today,
             tab: Tab::Balances,
@@ -143,6 +143,8 @@ impl FinanceGuiApp {
             status_msg: "Ready".to_string(),
             needs_save: false,
             highlight_from: None,
+            confirm_reset: false,
+
             sum_search: String::new(),
             sum_start: String::new(),
             sum_end: String::new(),
@@ -263,6 +265,7 @@ impl FinanceGuiApp {
             ui.heading("Cashdays");
             ui.separator();
             ui.selectable_value(&mut self.tab, Tab::Balances, "Daily Balances");
+            ui.selectable_value(&mut self.tab, Tab::Transactions, "Transactions");
             ui.selectable_value(&mut self.tab, Tab::Calendar, "Perpetual Calendar");
             ui.selectable_value(&mut self.tab, Tab::Agenda, "Agenda");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -281,8 +284,77 @@ impl FinanceGuiApp {
         });
     }
 
+    fn draw_transactions_tab(&mut self, ui: &mut egui::Ui) {
+        let start = if self.cfg.track_today {
+            self.today
+        } else {
+            match &self.cfg.anchor_date {
+                Some(s) => {
+                    let parsed = CivilDate::parse_ymd(s).unwrap_or(self.today);
+                    if parsed < self.initial_anchor_date { self.initial_anchor_date } else { parsed }
+                },
+                None => self.today,
+            }
+        };
+
+        ui.horizontal(|ui| {
+            ui.heading("All Transactions");
+            ui.label(format!("({} days starting from {})", self.days_ahead, start.fmt_ymd()));
+        });
+        ui.separator();
+
+        let mut all_items: Vec<(CivilDate, crate::rules::ScheduledItem)> = Vec::new();
+
+        for offset in 0..=self.days_ahead {
+            let d = start.add_days(offset);
+            if let Ok(items) = items_on_date(&self.cfg, d) {
+                for item in items {
+                    all_items.push((d, item));
+                }
+            }
+        }
+
+        all_items.sort_by(|a, b| a.0.cmp(&b.0));
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("transactions_grid")
+                .striped(true)
+                .num_columns(4)
+                .spacing([20.0, 8.0])
+                .show(ui, |ui| {
+                    ui.strong("Date");
+                    ui.strong("Description");
+                    ui.strong("Amount");
+                    ui.strong("Cleared");
+                    ui.end_row();
+
+                    for (date, item) in all_items {
+                        let key = format!("{}|{}", item.label, date.fmt_ymd());
+                        let mut is_cleared = self.cfg.cleared_transactions.contains(&key);
+
+                        ui.label(date.fmt_ymd());
+                        ui.label(item.name);
+                        if item.delta >= 0.0 {
+                            ui.colored_label(egui::Color32::LIGHT_GREEN, format!("+${:.2}", item.delta));
+                        } else {
+                            ui.colored_label(egui::Color32::LIGHT_RED, format!("-${:.2}", item.delta.abs()));
+                        }
+
+                        if ui.checkbox(&mut is_cleared, "").changed() {
+                            if is_cleared {
+                                self.cfg.cleared_transactions.insert(key);
+                            } else {
+                                self.cfg.cleared_transactions.remove(&key);
+                            }
+                            self.needs_save = true;
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
     fn draw_balances_tab(&mut self, ui: &mut egui::Ui) {
-        // Row 1: Balances and projection settings
         ui.horizontal(|ui| {
             ui.label("Starting Balance:");
             if ui.add(egui::DragValue::new(&mut self.cfg.starting_balance).speed(5.0).prefix("$")).changed() { self.needs_save = true; }
@@ -290,7 +362,7 @@ impl FinanceGuiApp {
             ui.label("Warn below:");
             if ui.add(egui::DragValue::new(&mut self.cfg.low_balance_threshold).speed(5.0).prefix("$")).changed() { self.needs_save = true; }
             ui.separator();
-            
+
             ui.label("Days to show:");
             let mut days_u32 = self.days_ahead.max(1) as u32;
             if ui.add(egui::DragValue::new(&mut days_u32).range(1..=3650)).changed() { self.days_ahead = days_u32 as i64; }
@@ -298,7 +370,6 @@ impl FinanceGuiApp {
             if ui.button("Save Balance").clicked() { self.save_config(); }
         });
 
-        // Row 2: History Start and Highlighting
         ui.horizontal(|ui| {
             if ui.checkbox(&mut self.cfg.track_today, "Track Today").changed() {
                 if !self.cfg.track_today {
@@ -338,9 +409,9 @@ impl FinanceGuiApp {
                     self.cfg.track_today = false;
                 }
             }
-            
+
             ui.separator();
-            
+
             match self.highlight_from {
                 Some(d) => {
                     ui.label(format!("Highlighted from {}", d.fmt_ymd()));
@@ -349,20 +420,19 @@ impl FinanceGuiApp {
                 None => { ui.label("Click any date to highlight it and every row after it."); }
             }
 
-            // ── Right-aligned Donation Button ──
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let icon = egui::Image::new(egui::include_image!("../cashdays.png"))
                     .max_size(egui::vec2(40.0, 40.0));
-                    
+
                 let donate_btn = ui.add(
                     egui::Button::image(icon)
                         .frame(false)
                 ).on_hover_text("Support Cashdays on Ko-fi");
-                
+
                 if donate_btn.clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab("https://ko-fi.com/futureflow"));
                 }
-                
+
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new("Donate>>>").strong().color(egui::Color32::LIGHT_GREEN));
             });
@@ -370,7 +440,6 @@ impl FinanceGuiApp {
 
         ui.separator();
 
-        // --- SEARCH & SUM BAR ---
         ui.horizontal(|ui| {
             ui.label("Sum by name:");
             ui.add(
@@ -379,7 +448,7 @@ impl FinanceGuiApp {
                     .desired_width(120.0)
                     .id_source("sum_search_input"),
             );
-            
+
             ui.separator();
             ui.label("From:");
             ui.add(
@@ -396,7 +465,6 @@ impl FinanceGuiApp {
                     .id_source("sum_end_input"),
             );
 
-            // ── Days left in month ──
             let total_days = days_in_month(self.today.year, self.today.month);
             if let Ok(end_of_month) = CivilDate::new(self.today.year, self.today.month, total_days) {
                 let days_left = end_of_month.to_days() - self.today.to_days();
@@ -409,7 +477,7 @@ impl FinanceGuiApp {
 
             if !self.sum_search.is_empty() {
                 let search = self.sum_search.to_lowercase();
-                
+
                 let start_date = if self.sum_start.trim().is_empty() {
                     if self.cfg.track_today {
                         self.today
@@ -422,7 +490,7 @@ impl FinanceGuiApp {
                 } else {
                     CivilDate::parse_ymd(&self.sum_start).unwrap_or(self.today)
                 };
-                
+
                 let end_date = if self.sum_end.trim().is_empty() {
                     start_date.add_days(self.days_ahead)
                 } else {
@@ -584,13 +652,11 @@ impl FinanceGuiApp {
         ui.separator();
 
         egui::ScrollArea::vertical().show(ui, |ui| {
-            // ── ONE-OFF ──
             ui.collapsing("One-Off Deposits & Withdrawals", |ui| {
                 ui.label("Adds a single deposit (+) or withdrawal (-) on a specific YYYY-MM-DD date.");
-                
-                // Create a scroll area specifically for the list of one-offs
+
                 egui::ScrollArea::vertical()
-                    .max_height(250.0) // Once it hits 250 pixels tall, it will scroll internally
+                    .max_height(250.0)
                     .show(ui, |ui| {
                         let mut remove_idx: Option<usize> = None;
                         for (idx, item) in self.cfg.one_off_items.iter_mut().enumerate() {
@@ -608,7 +674,7 @@ impl FinanceGuiApp {
                         }
                         if let Some(idx) = remove_idx { self.cfg.one_off_items.remove(idx); self.save_config(); }
                     });
-                
+
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("Item:");
@@ -637,7 +703,6 @@ impl FinanceGuiApp {
                 });
             });
 
-            // ── MONTHLY INCOME ──
             ui.collapsing("Monthly Income", |ui| {
                 ui.label("Recurring income once per calendar month; day clamps to month-end.");
                 let mut remove_idx: Option<usize> = None;
@@ -691,7 +756,6 @@ impl FinanceGuiApp {
                 });
             });
 
-            // ── SEMIMONTHLY INCOME ──
             ui.collapsing("Semimonthly Income (Twice a Month)", |ui| {
                 ui.label("Income paid twice per month on two fixed days (e.g. 1st & 15th). Each day clamps to month-end independently.");
                 let mut remove_idx: Option<usize> = None;
@@ -748,7 +812,6 @@ impl FinanceGuiApp {
                 });
             });
 
-            // ── WEEKLY INCOME ──
             ui.collapsing("Weekly Income", |ui| {
                 ui.label("Income every 7 days starting from a specific YYYY-MM-DD date.");
                 let mut remove_idx: Option<usize> = None;
@@ -805,7 +868,6 @@ impl FinanceGuiApp {
                 });
             });
 
-            // ── SOCIAL SECURITY ──
             ui.collapsing("Social Security Income", |ui| {
                 ui.label("Payment date derived from the beneficiary's birth day-of-month (SSA post-1997 schedule):");
                 ui.label("  • Birth day 1–10  → 2nd Wednesday of every month");
@@ -885,7 +947,6 @@ impl FinanceGuiApp {
                 });
             });
 
-            // ── FIXED PAYMENTS ──
             ui.collapsing("Fixed Payments (Monthly Bills)", |ui| {
                 ui.label("Recurring monthly bills. For variable bills, use a conservative estimate and add a one-off adjustment when the actual bill arrives.");
                 let mut remove_idx: Option<usize> = None;
@@ -938,7 +999,6 @@ impl FinanceGuiApp {
                 });
             });
 
-            // ── YEARLY PAYMENTS ──
             ui.collapsing("Yearly Payments", |ui| {
                 ui.label("Annual expenses. Feb 29 clamps to Feb 28 in non-leap years.");
                 let mut remove_idx: Option<usize> = None;
@@ -995,7 +1055,6 @@ impl FinanceGuiApp {
                 });
             });
 
-            // ── SEMIANNUAL PAYMENTS ──
             ui.collapsing("Semiannual Payments (Twice a Year)", |ui| {
                 ui.label("Expenses that recur every 6 months. Set Start Month to either firing month; it fires in that month and again 6 months later.");
                 let mut remove_idx: Option<usize> = None;
@@ -1052,7 +1111,6 @@ impl FinanceGuiApp {
                 });
             });
 
-            // ── QUARTERLY PAYMENTS ──
             ui.collapsing("Quarterly Payments", |ui| {
                 ui.label("Expenses that recur every 3 months (property tax, insurance, HOA, estimated quarterly taxes).");
                 let mut remove_idx: Option<usize> = None;
@@ -1109,7 +1167,6 @@ impl FinanceGuiApp {
                 });
             });
 
-            // ── BIWEEKLY INCOME ──
             ui.collapsing("Biweekly Income", |ui| {
                 ui.label("Income every 14 days from an anchor date.");
                 let mut remove_idx: Option<usize> = None;
@@ -1166,7 +1223,6 @@ impl FinanceGuiApp {
                 });
             });
 
-            // ── BIWEEKLY PAYMENTS ──
             ui.collapsing("Biweekly Payments", |ui| {
                 ui.label("Payments every 14 days. Child support, alimony, 14-day installments.");
                 let mut remove_idx: Option<usize> = None;
@@ -1223,7 +1279,6 @@ impl FinanceGuiApp {
                 });
             });
 
-            // ── QUICK REFERENCE ──
             ui.add_space(12.0);
             ui.separator();
             ui.collapsing("Quick Reference", |ui| {
@@ -1242,7 +1297,6 @@ impl FinanceGuiApp {
                 ui.add_space(8.0);
                 ui.separator();
                 ui.label(egui::RichText::new("Variable bills (electric, water, gas)").strong());
-
                 ui.label("These bills change amount every month, so don't try to model them exactly. Use the estimate-plus-adjustment pattern:");
                 ui.label("1. Enter the bill as a Fixed Payment using a conservative estimate — the upper end of the typical range. Example: electric that varies $100–$140 → Fixed Payment at $135, day 10.");
                 ui.label("2. When the actual bill arrives and differs meaningfully (say > $15), add a One-Off item on the bill date for the difference. Bill came in at $118 → add a +$17 Deposit on that date. The projection reconciles to the actual without editing the original rule.");
@@ -1250,15 +1304,74 @@ impl FinanceGuiApp {
 
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("Predictable seasonal swings").strong());
-                ui.label("If winter heating is consistent year to year, split into two rules: a base-rate Fixed Payment for the off-season, and a higher winter Fixed Payment for the winter window. Example: $120 all year, plus a +$60 winter delta as a second Fixed Payment active Dec 1 – Feb 28.");
-                ui.label("(from/to fields are coming in the next update — for now, use the estimate-plus-adjustment pattern above.)");
+                ui.label("If winter heating is consistent year to year, split into two rules: a base-rate Fixed Payment for the off-season, and a higher winter Fixed Payment for the winter window.");
+                ui.label("Use the From and To fields on the winter Fixed Payment rule to limit it to Dec 1 – Feb 28.");
 
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("What not to do").strong());
                 ui.label("Don't create 12 date-bounded rules per year for a variable bill. It's bookkeeping the tool should spare you, and it's fragile — one forgotten entry and the projection is wrong.");
                 ui.label("Truly volatile bills (variable-rate gas, occasional huge water bills) are best modeled as: rough Fixed Payment for baseline + one-off adjustment when the actual is known.");
             });
+
+            ui.add_space(20.0);
+            ui.separator();
+            ui.label(egui::RichText::new("Danger Zone").strong().color(egui::Color32::LIGHT_RED));
+            ui.horizontal(|ui| {
+                if ui.button("Reset All Data / Start New").clicked() {
+                    self.confirm_reset = true;
+                }
+                ui.label("This will permanently erase all your rules and transactions so you can start fresh.");
+            });
         });
+    }
+
+    fn draw_reset_window(&mut self, ctx: &egui::Context) {
+        if self.confirm_reset {
+            let mut is_open = true;
+            let mut perform_reset = false;
+            let mut cancel = false;
+
+            egui::Window::new("Confirm Reset")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut is_open)
+                .show(ctx, |ui| {
+                    ui.label(egui::RichText::new("Are you absolutely sure?").strong().color(egui::Color32::LIGHT_RED));
+                    ui.label("This will permanently erase all your rules, one-off transactions, and cleared checkboxes.");
+                    ui.label("Your font color and size will be preserved.");
+                    ui.add_space(10.0);
+
+                    ui.horizontal(|ui| {
+                        if ui.button("Yes, Erase Everything").clicked() {
+                            perform_reset = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+
+            if perform_reset {
+                let old_color = self.cfg.font_color;
+                let old_scale = self.cfg.font_scale;
+
+                self.cfg = FinanceConfig::default();
+
+                self.cfg.font_color = old_color;
+                self.cfg.font_scale = old_scale;
+
+                self.cfg.anchor_date = None;
+                self.cfg.track_today = false;
+                self.anchor_date_str = self.today.fmt_ymd();
+                self.initial_anchor_date = self.today;
+
+                self.save_config();
+                self.status_msg = "All data has been reset.".to_string();
+                self.confirm_reset = false;
+            } else if cancel || !is_open {
+                self.confirm_reset = false;
+            }
+        }
     }
 }
 
@@ -1269,9 +1382,13 @@ impl eframe::App for FinanceGuiApp {
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| { ui.label(&self.status_msg); });
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::Balances => self.draw_balances_tab(ui),
+            Tab::Transactions => self.draw_transactions_tab(ui),
             Tab::Calendar => self.draw_calendar_tab(ui),
             Tab::Agenda => self.draw_agenda_tab(ui),
         });
+
+        self.draw_reset_window(ctx);
+
         if self.needs_save && !ctx.input(|i| i.pointer.any_down()) { self.save_config(); }
     }
 }
@@ -1285,7 +1402,7 @@ pub fn run_gui(
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
         ..Default::default()
     };
-    
+
     eframe::run_native(
         "Cashdays",
         options,
