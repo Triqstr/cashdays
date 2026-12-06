@@ -53,7 +53,7 @@ pub struct FinanceGuiApp {
     
     // Remembered Start Date
     anchor_date_str: String,
-    initial_anchor_date: String,
+    initial_anchor_date: CivilDate,
 
     new_monthly_name: String,
     new_monthly_amount: f64,
@@ -130,6 +130,7 @@ impl FinanceGuiApp {
     pub fn new(config_path: String, cfg: FinanceConfig, today: CivilDate) -> Self {
         let default_date = today.fmt_ymd();
         let anchor_str = cfg.anchor_date.clone().unwrap_or_else(|| today.fmt_ymd());
+        let initial_anchor = CivilDate::parse_ymd(&anchor_str).unwrap_or(today);
         
         Self {
             config_path, cfg, today,
@@ -144,8 +145,8 @@ impl FinanceGuiApp {
             sum_search: String::new(),
             sum_start: String::new(),
             sum_end: String::new(),
-            anchor_date_str: anchor_str.clone(),
-            initial_anchor_date: anchor_str,
+            anchor_date_str: anchor_str,
+            initial_anchor_date: initial_anchor,
 
             new_monthly_name: "New Monthly Income".to_string(),
             new_monthly_amount: 1000.0,
@@ -255,6 +256,15 @@ impl FinanceGuiApp {
         self.cal_month = (total.rem_euclid(12) + 1) as u32;
     }
 
+    fn shift_date_month(&self, date: CivilDate, delta_months: i32) -> CivilDate {
+        let total = (date.year * 12 + (date.month as i32 - 1)) + delta_months;
+        let new_year = total.div_euclid(12);
+        let new_month = (total.rem_euclid(12) + 1) as u32;
+        let days = days_in_month(new_year, new_month);
+        let new_day = date.day.clamp(1, days);
+        CivilDate::new(new_year, new_month, new_day).unwrap_or(date)
+    }
+
     fn draw_top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("Cashdays");
@@ -299,8 +309,7 @@ impl FinanceGuiApp {
         ui.horizontal(|ui| {
             if ui.checkbox(&mut self.cfg.track_today, "Track Today").changed() {
                 if !self.cfg.track_today {
-                    // When unchecking, revert to the original start date
-                    self.anchor_date_str = self.initial_anchor_date.clone();
+                    self.anchor_date_str = self.initial_anchor_date.fmt_ymd();
                     self.cfg.anchor_date = Some(self.anchor_date_str.clone());
                 }
                 self.needs_save = true;
@@ -312,7 +321,32 @@ impl FinanceGuiApp {
                 let mut today_str = self.today.fmt_ymd();
                 ui.add_enabled(false, egui::TextEdit::singleline(&mut today_str).desired_width(100.0));
             } else {
-                if ui.add(egui::TextEdit::singleline(&mut self.anchor_date_str).desired_width(100.0)).changed() {
+                let current_start = CivilDate::parse_ymd(&self.anchor_date_str).unwrap_or(self.initial_anchor_date);
+                
+                let mut start_str = self.anchor_date_str.clone();
+                if ui.add(egui::TextEdit::singleline(&mut start_str).desired_width(100.0)).changed() {
+                    if let Ok(parsed) = CivilDate::parse_ymd(&start_str) {
+                        if parsed < self.initial_anchor_date {
+                            self.status_msg = "Cannot view before the original start date.".to_string();
+                        } else {
+                            self.anchor_date_str = start_str;
+                            self.cfg.anchor_date = Some(self.anchor_date_str.clone());
+                            self.needs_save = true;
+                        }
+                    }
+                }
+
+                // Prev / Next buttons
+                if ui.add_enabled(current_start > self.initial_anchor_date, egui::Button::new("<")).on_hover_text("Previous Month").clicked() {
+                    let new_date = self.shift_date_month(current_start, -1);
+                    let clamped = if new_date < self.initial_anchor_date { self.initial_anchor_date } else { new_date };
+                    self.anchor_date_str = clamped.fmt_ymd();
+                    self.cfg.anchor_date = Some(self.anchor_date_str.clone());
+                    self.needs_save = true;
+                }
+                if ui.button(">").on_hover_text("Next Month").clicked() {
+                    let new_date = self.shift_date_month(current_start, 1);
+                    self.anchor_date_str = new_date.fmt_ymd();
                     self.cfg.anchor_date = Some(self.anchor_date_str.clone());
                     self.needs_save = true;
                 }
@@ -320,7 +354,7 @@ impl FinanceGuiApp {
 
             if ui.button("Reset").on_hover_text("Reset to the original start date").clicked() {
                 self.cfg.track_today = false;
-                self.anchor_date_str = self.initial_anchor_date.clone();
+                self.anchor_date_str = self.initial_anchor_date.fmt_ymd();
                 self.cfg.anchor_date = Some(self.anchor_date_str.clone());
                 self.needs_save = true;
             }
@@ -452,7 +486,10 @@ impl FinanceGuiApp {
             self.today
         } else {
             match &self.cfg.anchor_date {
-                Some(s) => CivilDate::parse_ymd(s).unwrap_or(self.today),
+                Some(s) => {
+                    let parsed = CivilDate::parse_ymd(s).unwrap_or(self.today);
+                    if parsed < self.initial_anchor_date { self.initial_anchor_date } else { parsed }
+                },
                 None => self.today,
             }
         };
@@ -570,21 +607,28 @@ impl FinanceGuiApp {
             // ── ONE-OFF ──
             ui.collapsing("One-Off Deposits & Withdrawals", |ui| {
                 ui.label("Adds a single deposit (+) or withdrawal (-) on a specific YYYY-MM-DD date.");
-                let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.one_off_items.iter_mut().enumerate() {
-                    ui.push_id(("oneoff", idx), |ui| {
-                        ui.horizontal(|ui| {
-                            let kind = if item.amount >= 0.0 { "Deposit" } else { "Withdrawal" };
-                            ui.label(format!("[{kind}]"));
-                            ui.text_edit_singleline(&mut item.name);
-                            ui.add(egui::DragValue::new(&mut item.amount).speed(5.0).prefix("$"));
-                            ui.label("Date:");
-                            ui.text_edit_singleline(&mut item.date);
-                            if ui.button("Remove").clicked() { remove_idx = Some(idx); }
-                        });
+                
+                // Create a scroll area specifically for the list of one-offs
+                egui::ScrollArea::vertical()
+                    .max_height(250.0) // Once it hits 250 pixels tall, it will scroll internally
+                    .show(ui, |ui| {
+                        let mut remove_idx: Option<usize> = None;
+                        for (idx, item) in self.cfg.one_off_items.iter_mut().enumerate() {
+                            ui.push_id(("oneoff", idx), |ui| {
+                                ui.horizontal(|ui| {
+                                    let kind = if item.amount >= 0.0 { "Deposit" } else { "Withdrawal" };
+                                    ui.label(format!("[{kind}]"));
+                                    ui.text_edit_singleline(&mut item.name);
+                                    ui.add(egui::DragValue::new(&mut item.amount).speed(5.0).prefix("$"));
+                                    ui.label("Date:");
+                                    ui.text_edit_singleline(&mut item.date);
+                                    if ui.button("Remove").clicked() { remove_idx = Some(idx); }
+                                });
+                            });
+                        }
+                        if let Some(idx) = remove_idx { self.cfg.one_off_items.remove(idx); self.save_config(); }
                     });
-                }
-                if let Some(idx) = remove_idx { self.cfg.one_off_items.remove(idx); self.save_config(); }
+                
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("Item:");
