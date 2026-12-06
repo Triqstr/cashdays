@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 
 use crate::calendar::CivilDate;
 
@@ -18,10 +17,6 @@ pub struct FinanceConfig {
     pub low_balance_threshold: f64,
     #[serde(default)]
     pub anchor_date: Option<String>,
-    #[serde(default)]
-    pub track_today: bool,
-    #[serde(default)]
-    pub cleared_transactions: HashSet<String>, // NEW: Tracks cleared items
     #[serde(default)]
     pub monthly_incomes: Vec<MonthlyIncomeRule>,
     #[serde(default)]
@@ -56,8 +51,6 @@ impl Default for FinanceConfig {
             starting_balance: 1200.00,
             low_balance_threshold: 0.0,
             anchor_date: None,
-            track_today: false,
-            cleared_transactions: HashSet::new(),
             monthly_incomes: vec![MonthlyIncomeRule {
                 name: "Monthly Pension / Stipend".to_string(),
                 amount: 1850.00,
@@ -74,6 +67,7 @@ impl Default for FinanceConfig {
                     day_of_month: 10,
                     from_date: None,
                     to_date: None,
+                    skip_dates: Vec::new(),
                 },
                 FixedPaymentRule {
                     name: "Phone Plan".to_string(),
@@ -81,6 +75,7 @@ impl Default for FinanceConfig {
                     day_of_month: 20,
                     from_date: None,
                     to_date: None,
+                    skip_dates: Vec::new(),
                 },
             ],
             yearly_payments: vec![YearlyPaymentRule {
@@ -152,6 +147,8 @@ pub struct FixedPaymentRule {
     pub from_date: Option<String>,
     #[serde(default)]
     pub to_date: Option<String>,
+    #[serde(default)]
+    pub skip_dates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -235,7 +232,6 @@ pub struct OneOffItem {
 #[derive(Debug, Clone)]
 pub struct ScheduledItem {
     pub label: String,
-    pub name: String,
     pub delta: f64,
 }
 
@@ -276,7 +272,6 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
         if scheduled == date {
             items.push(ScheduledItem {
                 label: format!("[Monthly Income] {}", r.name),
-                name: r.name.clone(),
                 delta: r.amount.abs(),
             });
         }
@@ -290,7 +285,6 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
         if fires {
             items.push(ScheduledItem {
                 label: format!("[Semimonthly Income] {}", r.name),
-                name: r.name.clone(),
                 delta: r.amount.abs(),
             });
         }
@@ -303,7 +297,6 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
         if diff_days >= 0 && diff_days % 7 == 0 {
             items.push(ScheduledItem {
                 label: format!("[Weekly Income] {}", r.name),
-                name: r.name.clone(),
                 delta: r.amount.abs(),
             });
         }
@@ -315,7 +308,9 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
             let scheduled = CivilDate::clamped(date.year, date.month, override_day);
             scheduled == date
         } else {
-            if date.weekday_sun0() != 3 { false } else {
+            if date.weekday_sun0() != 3 {
+                false
+            } else {
                 let ordinal = (date.day - 1) / 7 + 1;
                 ordinal == ss_wednesday_ordinal(r.birth_day)
             }
@@ -323,7 +318,6 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
         if fires {
             items.push(ScheduledItem {
                 label: format!("[Social Security] {}", r.name),
-                name: r.name.clone(),
                 delta: r.amount.abs(),
             });
         }
@@ -331,11 +325,11 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
 
     for r in &cfg.fixed_payments {
         if !date_in_window(date, &r.from_date, &r.to_date)? { continue; }
+        if r.skip_dates.contains(&date.fmt_ymd()) { continue; }
         let scheduled = CivilDate::clamped(date.year, date.month, r.day_of_month);
         if scheduled == date {
             items.push(ScheduledItem {
                 label: format!("[Fixed Payment] {}", r.name),
-                name: r.name.clone(),
                 delta: -r.amount.abs(),
             });
         }
@@ -348,7 +342,6 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
             if scheduled == date {
                 items.push(ScheduledItem {
                     label: format!("[Yearly Payment] {}", r.name),
-                    name: r.name.clone(),
                     delta: -r.amount.abs(),
                 });
             }
@@ -363,7 +356,6 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
             if scheduled == date {
                 items.push(ScheduledItem {
                     label: format!("[Semiannual Payment] {}", r.name),
-                    name: r.name.clone(),
                     delta: -r.amount.abs(),
                 });
             }
@@ -378,7 +370,6 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
             if scheduled == date {
                 items.push(ScheduledItem {
                     label: format!("[Quarterly Payment] {}", r.name),
-                    name: r.name.clone(),
                     delta: -r.amount.abs(),
                 });
             }
@@ -392,7 +383,6 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
         if diff_days >= 0 && diff_days % 14 == 0 {
             items.push(ScheduledItem {
                 label: format!("[Biweekly Income] {}", r.name),
-                name: r.name.clone(),
                 delta: r.amount.abs(),
             });
         }
@@ -405,7 +395,6 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
         if diff_days >= 0 && diff_days % 14 == 0 {
             items.push(ScheduledItem {
                 label: format!("[Biweekly Payment] {}", r.name),
-                name: r.name.clone(),
                 delta: -r.amount.abs(),
             });
         }
@@ -414,10 +403,13 @@ pub fn items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Schedul
     for item in &cfg.one_off_items {
         let dt = CivilDate::parse_ymd(&item.date)?;
         if dt == date {
-            let tag = if item.amount >= 0.0 { "[One-Off Deposit]" } else { "[One-Off Withdrawal]" };
+            let tag = if item.amount >= 0.0 {
+                "[One-Off Deposit]"
+            } else {
+                "[One-Off Withdrawal]"
+            };
             items.push(ScheduledItem {
                 label: format!("{tag} {}", item.name),
-                name: item.name.clone(),
                 delta: item.amount,
             });
         }
