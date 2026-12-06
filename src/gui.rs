@@ -54,6 +54,20 @@ fn make_account_id(existing: &[AccountInfo], base: &str) -> String {
     format!("account{}", existing.len() + 1)
 }
 
+/// A transaction-table cell that can be clicked/dragged to select its row.
+fn tx_cell(ui: &mut egui::Ui, text: egui::RichText, selected: bool) -> egui::Response {
+    let text = if selected {
+        text.background_color(egui::Color32::from_rgb(45, 85, 130))
+    } else {
+        text
+    };
+    ui.add(
+        egui::Label::new(text)
+            .selectable(false)
+            .sense(egui::Sense::click_and_drag()),
+    )
+}
+
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
     Balances,
@@ -79,6 +93,10 @@ pub struct FinanceGuiApp {
     transaction_filter_account_id: Option<String>,
     /// Target account for new rules added from the Agenda tab.
     add_to_account_id: String,
+    /// Transactions selected (by clear-key) for the running sum on the Transactions tab.
+    tx_selected: std::collections::HashSet<String>,
+    /// Row index where the current drag-selection started.
+    tx_drag_anchor: Option<usize>,
 
     new_account_name: String,
     new_account_starting: f64,
@@ -180,6 +198,8 @@ impl FinanceGuiApp {
             balance_filter_account_id: None,
             transaction_filter_account_id: None,
             add_to_account_id: first_id.clone(),
+            tx_selected: std::collections::HashSet::new(),
+            tx_drag_anchor: None,
 
             new_account_name: String::new(),
             new_account_starting: 0.0,
@@ -810,6 +830,57 @@ impl FinanceGuiApp {
             }
         }
 
+        // ── Selection summary (drag across rows to sum amounts) ──
+        let mut sel_count = 0usize;
+        let mut sel_income = 0.0f64;
+        let mut sel_expense = 0.0f64;
+        for (date, _acct, account_id, label, delta) in &tx_list {
+            let key = transaction_clear_key(&date.fmt_ymd(), account_id, label, *delta);
+            if self.tx_selected.contains(&key) {
+                sel_count += 1;
+                if *delta >= 0.0 {
+                    sel_income += *delta;
+                } else {
+                    sel_expense += *delta;
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            if sel_count == 0 {
+                ui.label(
+                    "Drag across rows (or click one) to sum amounts. Ctrl+click adds/removes a row.",
+                );
+            } else {
+                ui.strong(format!("Selected: {sel_count}"));
+                ui.separator();
+                ui.colored_label(
+                    egui::Color32::LIGHT_GREEN,
+                    format!("Income: +${:.2}", sel_income),
+                );
+                ui.separator();
+                ui.colored_label(
+                    egui::Color32::LIGHT_RED,
+                    format!("Expenses: -${:.2}", sel_expense.abs()),
+                );
+                ui.separator();
+                let net = sel_income + sel_expense;
+                ui.strong(format!(
+                    "Net: {}${:.2}",
+                    if net >= 0.0 { "+" } else { "-" },
+                    net.abs()
+                ));
+                if ui.button("Clear").clicked() {
+                    self.tx_selected.clear();
+                }
+            }
+        });
+        ui.separator();
+
+        let mut row_keys: Vec<String> = Vec::new();
+        let mut row_rects: Vec<egui::Rect> = Vec::new();
+        let mut drag_started_idx: Option<usize> = None;
+        let mut clicked: Option<(usize, bool)> = None;
+
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("transactions_grid")
                 .striped(true)
@@ -851,19 +922,20 @@ impl FinanceGuiApp {
                             }
                         });
 
-                        ui.label(date_str);
-                        ui.label(acct);
+                        let is_sel = self.tx_selected.contains(&key);
+
+                        let r_date = tx_cell(ui, egui::RichText::new(date_str), is_sel);
+                        let r_acct = tx_cell(ui, egui::RichText::new(acct), is_sel);
                         let clean = if let Some(pos) = label.find("] ") {
                             &label[pos + 2..]
                         } else {
                             &label
                         };
-                        let desc = if is_cleared {
-                            egui::RichText::new(clean).strikethrough()
-                        } else {
-                            egui::RichText::new(clean)
-                        };
-                        ui.label(desc);
+                        let mut desc = egui::RichText::new(clean);
+                        if is_cleared {
+                            desc = desc.strikethrough();
+                        }
+                        let r_desc = tx_cell(ui, desc, is_sel);
 
                         let amount_str = if delta >= 0.0 {
                             format!("+${:.2}", delta)
@@ -877,11 +949,72 @@ impl FinanceGuiApp {
                         } else {
                             egui::Color32::LIGHT_RED
                         };
-                        ui.colored_label(color, amount_str);
+                        let r_amt =
+                            tx_cell(ui, egui::RichText::new(amount_str).color(color), is_sel);
                         ui.end_row();
+
+                        row_keys.push(key.clone());
+                        row_rects.push(r_date.rect.union(r_amt.rect));
+                        for r in [&r_date, &r_acct, &r_desc, &r_amt] {
+                            if r.drag_started() {
+                                drag_started_idx = Some(idx);
+                            }
+                            if r.clicked() {
+                                clicked = Some((idx, ui.input(|i| i.modifiers.command)));
+                            }
+                        }
                     }
                 });
         });
+
+        // ── Apply click / drag selection ──
+        if let Some((i, ctrl)) = clicked {
+            if let Some(k) = row_keys.get(i) {
+                if ctrl {
+                    if !self.tx_selected.remove(k) {
+                        self.tx_selected.insert(k.clone());
+                    }
+                } else if self.tx_selected.len() == 1 && self.tx_selected.contains(k) {
+                    self.tx_selected.clear();
+                } else {
+                    self.tx_selected.clear();
+                    self.tx_selected.insert(k.clone());
+                }
+            }
+        }
+        if let Some(i) = drag_started_idx {
+            if let Some(k) = row_keys.get(i) {
+                self.tx_drag_anchor = Some(i);
+                self.tx_selected.clear();
+                self.tx_selected.insert(k.clone());
+            }
+        }
+        let (pointer_pos, primary_down) =
+            ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down()));
+        if primary_down {
+            if let (Some(anchor), Some(pos)) = (self.tx_drag_anchor, pointer_pos) {
+                if anchor < row_keys.len() && !row_rects.is_empty() {
+                    let cur = if pos.y < row_rects[0].min.y {
+                        0
+                    } else if pos.y > row_rects[row_rects.len() - 1].max.y {
+                        row_rects.len() - 1
+                    } else {
+                        row_rects
+                            .iter()
+                            .position(|r| pos.y >= r.min.y - 4.0 && pos.y <= r.max.y + 4.0)
+                            .unwrap_or(anchor)
+                    };
+                    let (lo, hi) = (anchor.min(cur), anchor.max(cur));
+                    self.tx_selected.clear();
+                    for k in &row_keys[lo..=hi] {
+                        self.tx_selected.insert(k.clone());
+                    }
+                    ui.ctx().request_repaint();
+                }
+            }
+        } else {
+            self.tx_drag_anchor = None;
+        }
     }
 
     fn draw_calendar_tab(&mut self, ui: &mut egui::Ui) {
