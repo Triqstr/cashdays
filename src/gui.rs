@@ -51,9 +51,10 @@ pub struct FinanceGuiApp {
     sum_start: String,
     sum_end: String,
     
-    // Remembered Start Date
+    // Start Date editing state
     anchor_date_str: String,
     initial_anchor_date: CivilDate,
+    editing_start_date: bool,
 
     new_monthly_name: String,
     new_monthly_amount: f64,
@@ -147,6 +148,7 @@ impl FinanceGuiApp {
             sum_end: String::new(),
             anchor_date_str: anchor_str,
             initial_anchor_date: initial_anchor,
+            editing_start_date: false,
 
             new_monthly_name: "New Monthly Income".to_string(),
             new_monthly_amount: 1000.0,
@@ -256,15 +258,6 @@ impl FinanceGuiApp {
         self.cal_month = (total.rem_euclid(12) + 1) as u32;
     }
 
-    fn shift_date_month(&self, date: CivilDate, delta_months: i32) -> CivilDate {
-        let total = (date.year * 12 + (date.month as i32 - 1)) + delta_months;
-        let new_year = total.div_euclid(12);
-        let new_month = (total.rem_euclid(12) + 1) as u32;
-        let days = days_in_month(new_year, new_month);
-        let new_day = date.day.clamp(1, days);
-        CivilDate::new(new_year, new_month, new_day).unwrap_or(date)
-    }
-
     fn draw_top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("Cashdays");
@@ -312,51 +305,38 @@ impl FinanceGuiApp {
                     self.anchor_date_str = self.initial_anchor_date.fmt_ymd();
                     self.cfg.anchor_date = Some(self.anchor_date_str.clone());
                 }
+                self.editing_start_date = false;
                 self.needs_save = true;
             }
 
-            ui.label("View Start:");
-            
+            ui.label("Start Date:");
+
             if self.cfg.track_today {
-                let mut today_str = self.today.fmt_ymd();
-                ui.add_enabled(false, egui::TextEdit::singleline(&mut today_str).desired_width(100.0));
-            } else {
-                let current_start = CivilDate::parse_ymd(&self.anchor_date_str).unwrap_or(self.initial_anchor_date);
-                
+                ui.label(egui::RichText::new("Today").strong().color(egui::Color32::LIGHT_BLUE));
+            } else if self.editing_start_date {
                 let mut start_str = self.anchor_date_str.clone();
                 if ui.add(egui::TextEdit::singleline(&mut start_str).desired_width(100.0)).changed() {
-                    if let Ok(parsed) = CivilDate::parse_ymd(&start_str) {
-                        if parsed < self.initial_anchor_date {
-                            self.status_msg = "Cannot view before the original start date.".to_string();
-                        } else {
-                            self.anchor_date_str = start_str;
-                            self.cfg.anchor_date = Some(self.anchor_date_str.clone());
-                            self.needs_save = true;
-                        }
+                    if let Ok(_) = CivilDate::parse_ymd(&start_str) {
+                        self.anchor_date_str = start_str;
+                        self.cfg.anchor_date = Some(self.anchor_date_str.clone());
+                        self.needs_save = true;
                     }
                 }
-
-                // Prev / Next buttons
-                if ui.add_enabled(current_start > self.initial_anchor_date, egui::Button::new("<")).on_hover_text("Previous Month").clicked() {
-                    let new_date = self.shift_date_month(current_start, -1);
-                    let clamped = if new_date < self.initial_anchor_date { self.initial_anchor_date } else { new_date };
-                    self.anchor_date_str = clamped.fmt_ymd();
+                if ui.button("Save").clicked() {
+                    self.editing_start_date = false;
+                }
+                if ui.button("Reset").on_hover_text("Reset to original").clicked() {
+                    self.anchor_date_str = self.initial_anchor_date.fmt_ymd();
                     self.cfg.anchor_date = Some(self.anchor_date_str.clone());
+                    self.editing_start_date = false;
                     self.needs_save = true;
                 }
-                if ui.button(">").on_hover_text("Next Month").clicked() {
-                    let new_date = self.shift_date_month(current_start, 1);
-                    self.anchor_date_str = new_date.fmt_ymd();
-                    self.cfg.anchor_date = Some(self.anchor_date_str.clone());
-                    self.needs_save = true;
+            } else {
+                ui.label(egui::RichText::new(&self.anchor_date_str).strong().color(egui::Color32::LIGHT_BLUE));
+                if ui.button("Change").clicked() {
+                    self.editing_start_date = true;
+                    self.cfg.track_today = false;
                 }
-            }
-
-            if ui.button("Reset").on_hover_text("Reset to the original start date").clicked() {
-                self.cfg.track_today = false;
-                self.anchor_date_str = self.initial_anchor_date.fmt_ymd();
-                self.cfg.anchor_date = Some(self.anchor_date_str.clone());
-                self.needs_save = true;
             }
             
             ui.separator();
