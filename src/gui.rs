@@ -271,6 +271,7 @@ impl FinanceGuiApp {
     }
 
     fn draw_balances_tab(&mut self, ui: &mut egui::Ui) {
+                   // Row 1: Balances and projection settings
         ui.horizontal(|ui| {
             ui.label("Starting Balance:");
             if ui.add(egui::DragValue::new(&mut self.cfg.starting_balance).speed(5.0).prefix("$")).changed() { self.needs_save = true; }
@@ -278,12 +279,27 @@ impl FinanceGuiApp {
             ui.label("Warn below:");
             if ui.add(egui::DragValue::new(&mut self.cfg.low_balance_threshold).speed(5.0).prefix("$")).changed() { self.needs_save = true; }
             ui.separator();
-            ui.label("Days Ahead:");
+            
+            ui.label("Days to show:");
             let mut days_u32 = self.days_ahead.max(1) as u32;
             if ui.add(egui::DragValue::new(&mut days_u32).range(1..=3650)).changed() { self.days_ahead = days_u32 as i64; }
             ui.checkbox(&mut self.show_all_days, "Show every day");
             if ui.button("Save Balance").clicked() { self.save_config(); }
+        });
+
+        // Row 2: History Start and Highlighting
+        ui.horizontal(|ui| {
+            ui.label("View Start:");
+            let mut start_str = match &self.cfg.anchor_date {
+                Some(s) => s.clone(),
+                None => self.today.fmt_ymd(),
+            };
+            if ui.add(egui::TextEdit::singleline(&mut start_str).desired_width(100.0)).changed() {
+                self.cfg.anchor_date = Some(start_str);
+                self.needs_save = true;
+            }
             ui.separator();
+            
             match self.highlight_from {
                 Some(d) => {
                     ui.label(format!("Highlighted from {}", d.fmt_ymd()));
@@ -292,7 +308,6 @@ impl FinanceGuiApp {
                 None => { ui.label("Click any date to highlight it and every row after it."); }
             }
         });
-
         ui.separator();
 
         // --- SEARCH & SUM BAR ---
