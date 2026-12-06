@@ -302,7 +302,7 @@ impl FinanceGuiApp {
                 egui::TextEdit::singleline(&mut self.sum_search)
                     .hint_text("e.g., Electric")
                     .desired_width(120.0)
-                    .id_source("sum_search_input"), // Fixes text input focus issues
+                    .id_source("sum_search_input"),
             );
             
             ui.separator();
@@ -321,10 +321,20 @@ impl FinanceGuiApp {
                     .id_source("sum_end_input"),
             );
 
+            // ── Days left in month ──
+            let total_days = days_in_month(self.today.year, self.today.month);
+            if let Ok(end_of_month) = CivilDate::new(self.today.year, self.today.month, total_days) {
+                let days_left = end_of_month.to_days() - self.today.to_days();
+                ui.separator();
+                ui.colored_label(
+                    egui::Color32::LIGHT_BLUE,
+                    format!("{} days left in month", days_left),
+                );
+            }
+
             if !self.sum_search.is_empty() {
                 let search = self.sum_search.to_lowercase();
                 
-                // Determine date range: use manual dates if provided, otherwise default to projection window
                 let start_date = if self.sum_start.trim().is_empty() {
                     match &self.cfg.anchor_date {
                         Some(s) => CivilDate::parse_ymd(s).unwrap_or(self.today),
@@ -345,7 +355,6 @@ impl FinanceGuiApp {
                     let mut pos = 0.0;
                     let mut neg = 0.0;
 
-                    // Sum matching items directly (faster than building the whole projection table)
                     for offset in 0..=days {
                         let d = start_date.add_days(offset);
                         if let Ok(items) = items_on_date(&self.cfg, d) {
