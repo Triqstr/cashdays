@@ -50,6 +50,10 @@ pub struct FinanceGuiApp {
     sum_search: String,
     sum_start: String,
     sum_end: String,
+    
+    // Remembered Start Date
+    anchor_date_str: String,
+    initial_anchor_date: String,
 
     new_monthly_name: String,
     new_monthly_amount: f64,
@@ -125,6 +129,8 @@ pub struct FinanceGuiApp {
 impl FinanceGuiApp {
     pub fn new(config_path: String, cfg: FinanceConfig, today: CivilDate) -> Self {
         let default_date = today.fmt_ymd();
+        let anchor_str = cfg.anchor_date.clone().unwrap_or_else(|| today.fmt_ymd());
+        
         Self {
             config_path, cfg, today,
             tab: Tab::Balances,
@@ -138,6 +144,8 @@ impl FinanceGuiApp {
             sum_search: String::new(),
             sum_start: String::new(),
             sum_end: String::new(),
+            anchor_date_str: anchor_str.clone(),
+            initial_anchor_date: anchor_str,
 
             new_monthly_name: "New Monthly Income".to_string(),
             new_monthly_amount: 1000.0,
@@ -289,15 +297,34 @@ impl FinanceGuiApp {
 
         // Row 2: History Start and Highlighting
         ui.horizontal(|ui| {
-            ui.label("View Start:");
-            let mut start_str = match &self.cfg.anchor_date {
-                Some(s) => s.clone(),
-                None => self.today.fmt_ymd(),
-            };
-            if ui.add(egui::TextEdit::singleline(&mut start_str).desired_width(100.0)).changed() {
-                self.cfg.anchor_date = Some(start_str);
+            if ui.checkbox(&mut self.cfg.track_today, "Track Today").changed() {
+                if !self.cfg.track_today {
+                    // When unchecking, revert to the original start date
+                    self.anchor_date_str = self.initial_anchor_date.clone();
+                    self.cfg.anchor_date = Some(self.anchor_date_str.clone());
+                }
                 self.needs_save = true;
             }
+
+            ui.label("View Start:");
+            
+            if self.cfg.track_today {
+                let mut today_str = self.today.fmt_ymd();
+                ui.add_enabled(false, egui::TextEdit::singleline(&mut today_str).desired_width(100.0));
+            } else {
+                if ui.add(egui::TextEdit::singleline(&mut self.anchor_date_str).desired_width(100.0)).changed() {
+                    self.cfg.anchor_date = Some(self.anchor_date_str.clone());
+                    self.needs_save = true;
+                }
+            }
+
+            if ui.button("Reset").on_hover_text("Reset to the original start date").clicked() {
+                self.cfg.track_today = false;
+                self.anchor_date_str = self.initial_anchor_date.clone();
+                self.cfg.anchor_date = Some(self.anchor_date_str.clone());
+                self.needs_save = true;
+            }
+            
             ui.separator();
             
             match self.highlight_from {
@@ -310,7 +337,6 @@ impl FinanceGuiApp {
 
             // ── Right-aligned Donation Button ──
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // 1. First item drawn (far right): The Image Button
                 let icon = egui::Image::new(egui::include_image!("../cashdays.png"))
                     .max_size(egui::vec2(40.0, 40.0));
                     
@@ -323,8 +349,7 @@ impl FinanceGuiApp {
                     ui.ctx().open_url(egui::OpenUrl::new_tab("https://ko-fi.com/futureflow"));
                 }
                 
-                // 2. Move the text over to accommodate the larger icon
-                ui.add_space(10.0); // Adds a gap between the icon and the text
+                ui.add_space(10.0);
                 ui.label(egui::RichText::new("Donate>>>").strong().color(egui::Color32::LIGHT_GREEN));
             });
         });
@@ -372,9 +397,13 @@ impl FinanceGuiApp {
                 let search = self.sum_search.to_lowercase();
                 
                 let start_date = if self.sum_start.trim().is_empty() {
-                    match &self.cfg.anchor_date {
-                        Some(s) => CivilDate::parse_ymd(s).unwrap_or(self.today),
-                        None => self.today,
+                    if self.cfg.track_today {
+                        self.today
+                    } else {
+                        match &self.cfg.anchor_date {
+                            Some(s) => CivilDate::parse_ymd(s).unwrap_or(self.today),
+                            None => self.today,
+                        }
                     }
                 } else {
                     CivilDate::parse_ymd(&self.sum_start).unwrap_or(self.today)
@@ -419,9 +448,13 @@ impl FinanceGuiApp {
         });
         ui.separator();
 
-        let start = match &self.cfg.anchor_date {
-            Some(s) => CivilDate::parse_ymd(s).unwrap_or(self.today),
-            None => self.today,
+        let start = if self.cfg.track_today {
+            self.today
+        } else {
+            match &self.cfg.anchor_date {
+                Some(s) => CivilDate::parse_ymd(s).unwrap_or(self.today),
+                None => self.today,
+            }
         };
         let threshold = self.cfg.low_balance_threshold;
         let projection = project_daily_balances(&self.cfg, self.today, start, self.days_ahead);

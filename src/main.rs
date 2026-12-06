@@ -13,9 +13,6 @@ use guides::print_guide;
 use ledger::{print_daily_ledger, project_daily_balances};
 use rules::{items_on_date, FinanceConfig};
 
-/// Returns the correct path for the config file.
-/// Uses XDG_CONFIG_HOME (which Flatpak redirects to ~/.var/app/...) 
-/// or defaults to ~/.config/cashdays/finance_config.json.
 fn get_config_path() -> String {
     let base = std::env::var("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
@@ -68,7 +65,6 @@ fn main() {
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     
-    // Get the Flatpak-safe path and load the config
     let config_path = get_config_path();
     let cfg = load_or_init_config(&config_path)?;
 
@@ -107,16 +103,19 @@ fn run() -> Result<(), String> {
     }
 
     if positional.is_empty() && !force_cli {
-        // Pass the resolved config_path into the GUI
         return gui::run_gui(config_path, cfg, today);
     }
 
     let cmd = positional.first().map(|s| s.as_str()).unwrap_or("balance");
     match cmd {
         "balance" => {
-            let start = match &cfg.anchor_date {
-                Some(s) => CivilDate::parse_ymd(s)?,
-                None => today,
+            let start = if cfg.track_today {
+                today
+            } else {
+                match &cfg.anchor_date {
+                    Some(s) => CivilDate::parse_ymd(s)?,
+                    None => today,
+                }
             };
             let rows = project_daily_balances(&cfg, today, start, days_ahead)?;
             print_daily_ledger(&rows, show_all_days);

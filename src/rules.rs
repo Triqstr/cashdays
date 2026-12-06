@@ -18,6 +18,8 @@ pub struct FinanceConfig {
     #[serde(default)]
     pub anchor_date: Option<String>,
     #[serde(default)]
+    pub track_today: bool,
+    #[serde(default)]
     pub monthly_incomes: Vec<MonthlyIncomeRule>,
     #[serde(default)]
     pub semimonthly_incomes: Vec<SemimonthlyIncomeRule>,
@@ -51,6 +53,7 @@ impl Default for FinanceConfig {
             starting_balance: 1200.00,
             low_balance_threshold: 0.0,
             anchor_date: None,
+            track_today: false,
             monthly_incomes: vec![MonthlyIncomeRule {
                 name: "Monthly Pension / Stipend".to_string(),
                 amount: 1850.00,
