@@ -1,3 +1,7 @@
 /target/
 *.swp
 *~
+finance_config.json
+/target
+build-dir/
+.flatpak-builder/
