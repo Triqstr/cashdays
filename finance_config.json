@@ -15,97 +15,120 @@
     {
       "name": "Utilities / Internet: Spectrum",
       "amount": 80.0,
-      "day_of_month": 22
+      "day_of_month": 22,
+      "skip_dates": [
+        "2026-12-22"
+      ]
     },
     {
       "name": "Phone Plan: Tello",
       "amount": 22.97,
-      "day_of_month": 30
+      "day_of_month": 30,
+      "skip_dates": []
     },
     {
       "name": "Auto Insurance: State Farm",
       "amount": 150.76,
-      "day_of_month": 2
+      "day_of_month": 2,
+      "skip_dates": []
     },
     {
       "name": "Streaming: Hulu",
       "amount": 14.22,
-      "day_of_month": 3
+      "day_of_month": 3,
+      "skip_dates": []
     },
     {
       "name": "Cell-Emma: Straight Talk",
       "amount": 52.0,
-      "day_of_month": 3
+      "day_of_month": 3,
+      "skip_dates": []
     },
     {
       "name": "Cell-Johnny:",
       "amount": 40.0,
-      "day_of_month": 3
+      "day_of_month": 3,
+      "skip_dates": []
     },
     {
       "name": "Utilities: Water-Mama",
       "amount": 60.0,
-      "day_of_month": 4
+      "day_of_month": 4,
+      "skip_dates": []
     },
     {
       "name": "Loan-bed bug-Mama",
       "amount": 60.0,
-      "day_of_month": 4
+      "day_of_month": 4,
+      "skip_dates": []
     },
     {
       "name": "Hospital-WTH",
       "amount": 15.0,
-      "day_of_month": 5
+      "day_of_month": 5,
+      "skip_dates": []
     },
     {
       "name": "Hospital-WTH-My Chart",
       "amount": 15.0,
-      "day_of_month": 5
+      "day_of_month": 5,
+      "skip_dates": []
     },
     {
       "name": "Savings",
       "amount": 80.0,
-      "day_of_month": 5
+      "day_of_month": 5,
+      "skip_dates": []
     },
     {
       "name": "Auto Insurance-Johnny",
       "amount": 161.44,
-      "day_of_month": 7
+      "day_of_month": 7,
+      "skip_dates": []
     },
     {
       "name": "Streaming/Shopping-Amazon",
       "amount": 7.65,
-      "day_of_month": 16
+      "day_of_month": 16,
+      "skip_dates": [
+        "2026-12-16"
+      ]
     },
     {
       "name": "Rent-Johnny to Mama",
       "amount": 100.0,
-      "day_of_month": 17
+      "day_of_month": 17,
+      "skip_dates": []
     },
     {
       "name": "Loan-Gleason Bank-old Dakota",
       "amount": 120.0,
-      "day_of_month": 23
+      "day_of_month": 23,
+      "skip_dates": []
     },
     {
       "name": "Loaan=Gleason Bank-Buick/Impala",
       "amount": 131.0,
-      "day_of_month": 23
+      "day_of_month": 23,
+      "skip_dates": []
     },
     {
       "name": "Loaan=Mama-bed bug",
       "amount": 9.0,
-      "day_of_month": 23
+      "day_of_month": 23,
+      "skip_dates": []
     },
     {
       "name": "Savings",
       "amount": 100.0,
-      "day_of_month": 24
+      "day_of_month": 24,
+      "skip_dates": []
     },
     {
       "name": "Cremation Club",
       "amount": 13.99,
-      "day_of_month": 30
+      "day_of_month": 30,
+      "skip_dates": []
     }
   ],
   "yearly_payments": [

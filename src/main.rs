@@ -13,19 +13,7 @@ use guides::print_guide;
 use ledger::{print_daily_ledger, project_daily_balances};
 use rules::{items_on_date, FinanceConfig};
 
-fn get_config_path() -> String {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| {
-            let mut p = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".to_string()));
-            p.push(".config");
-            p
-        });
-    let mut dir = base.join("cashdays");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.push("finance_config.json");
-    dir.to_string_lossy().into_owned()
-}
+const CONFIG_PATH: &str = "finance_config.json";
 
 fn load_or_init_config(path: &str) -> Result<FinanceConfig, String> {
     if !Path::new(path).exists() {
@@ -64,9 +52,7 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    
-    let config_path = get_config_path();
-    let cfg = load_or_init_config(&config_path)?;
+    let cfg = load_or_init_config(CONFIG_PATH)?;
 
     let mut today = local_today_date();
     let mut positional = Vec::new();
@@ -103,19 +89,15 @@ fn run() -> Result<(), String> {
     }
 
     if positional.is_empty() && !force_cli {
-        return gui::run_gui(config_path, cfg, today);
+        return gui::run_gui(CONFIG_PATH.to_string(), cfg, today);
     }
 
     let cmd = positional.first().map(|s| s.as_str()).unwrap_or("balance");
     match cmd {
         "balance" => {
-            let start = if cfg.track_today {
-                today
-            } else {
-                match &cfg.anchor_date {
-                    Some(s) => CivilDate::parse_ymd(s)?,
-                    None => today,
-                }
+            let start = match &cfg.anchor_date {
+                Some(s) => CivilDate::parse_ymd(s)?,
+                None => today,
             };
             let rows = project_daily_balances(&cfg, today, start, days_ahead)?;
             print_daily_ledger(&rows, show_all_days);
