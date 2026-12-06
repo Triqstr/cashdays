@@ -10,8 +10,8 @@ use std::path::Path;
 
 use calendar::{local_today_date, print_perpetual_month, CivilDate};
 use guides::print_guide;
-use ledger::{print_daily_ledger, project_daily_balances};
-use rules::{items_on_date, FinanceConfig};
+use ledger::{print_daily_ledger, project_total_balances};
+use rules::{all_items_on_date, FinanceConfig};
 
 const CONFIG_PATH: &str = "finance_config.json";
 
@@ -20,27 +20,23 @@ fn load_or_init_config(path: &str) -> Result<FinanceConfig, String> {
         let default_cfg = FinanceConfig::default();
         let json = serde_json::to_string_pretty(&default_cfg)
             .map_err(|e| format!("Failed to serialize default config: {e}"))?;
-        fs::write(path, json)
-            .map_err(|e| format!("Failed to write default '{path}': {e}"))?;
+        fs::write(path, json).map_err(|e| format!("Failed to write default '{path}': {e}"))?;
         println!("Created starter config at '{path}'.");
     }
-    let raw = fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read '{path}': {e}"))?;
-    serde_json::from_str(&raw)
-        .map_err(|e| format!("Failed to parse '{path}': {e}"))
+    let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read '{path}': {e}"))?;
+    let mut cfg: FinanceConfig =
+        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse '{path}': {e}"))?;
+    cfg.ensure_accounts();
+    Ok(cfg)
 }
 
 fn print_help() {
     println!("Cashdays v0.1.0 - Personal Finance Calendar (Rust)");
-    println!("\nDefault:");
-    println!("  cargo run                    Launch desktop GUI window");
+    println!("\nDefault:\n  cargo run                    Launch desktop GUI");
     println!("\nCLI Commands:");
     println!("  balance [--days N] [--all-days] [--today YYYY-MM-DD]");
-    println!("      Show present and future daily balances (default: 45 days ahead).");
     println!("  cal [YYYY MM] [--today YYYY-MM-DD]");
-    println!("      Show perpetual calendar for any month/year (default: current month).");
     println!("  guide [all|monthly|fixed|yearly|biweekly]");
-    println!("      Print user guide for each rule type.");
 }
 
 fn main() {
@@ -63,22 +59,19 @@ fn run() -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--cli" => {
-                force_cli = true;
-            }
+            "--cli" => force_cli = true,
             "--today" => {
                 i += 1;
-                let val = args.get(i).ok_or("--today requires YYYY-MM-DD")?;
-                today = CivilDate::parse_ymd(val)?;
+                today = CivilDate::parse_ymd(
+                    args.get(i).ok_or("--today requires YYYY-MM-DD")?
+                )?;
             }
             "--days" => {
                 i += 1;
-                let val = args.get(i).ok_or("--days requires an integer")?;
-                days_ahead = val.parse::<i64>().map_err(|_| format!("Invalid --days '{val}'"))?;
+                let v = args.get(i).ok_or("--days requires an integer")?;
+                days_ahead = v.parse().map_err(|_| format!("Invalid --days '{v}'"))?;
             }
-            "--all-days" => {
-                show_all_days = true;
-            }
+            "--all-days" => show_all_days = true,
             "-h" | "--help" => {
                 print_help();
                 return Ok(());
@@ -99,26 +92,25 @@ fn run() -> Result<(), String> {
                 Some(s) => CivilDate::parse_ymd(s)?,
                 None => today,
             };
-            let rows = project_daily_balances(&cfg, today, start, days_ahead)?;
+            let rows = project_total_balances(&cfg, today, start, days_ahead)?;
             print_daily_ledger(&rows, show_all_days);
         }
         "cal" => {
-            let year: i32 = if let Some(y_str) = positional.get(1) {
-                y_str.parse().map_err(|_| format!("Invalid year '{y_str}'"))?
+            let year: i32 = if let Some(y) = positional.get(1) {
+                y.parse().map_err(|_| format!("Invalid year '{y}'"))?
             } else {
                 today.year
             };
-            let month: u32 = if let Some(m_str) = positional.get(2) {
-                m_str.parse().map_err(|_| format!("Invalid month '{m_str}'"))?
+            let month: u32 = if let Some(m) = positional.get(2) {
+                m.parse().map_err(|_| format!("Invalid month '{m}'"))?
             } else {
                 today.month
             };
-
             let total = calendar::days_in_month(year, month);
             let mut event_days = Vec::new();
             for d in 1..=total {
                 let dt = CivilDate::new(year, month, d)?;
-                if !items_on_date(&cfg, dt)?.is_empty() {
+                if !all_items_on_date(&cfg, dt)?.is_empty() {
                     event_days.push(d);
                 }
             }
@@ -132,6 +124,5 @@ fn run() -> Result<(), String> {
             return Err(format!("Unknown command '{other}'. Run with --help for usage."));
         }
     }
-
     Ok(())
 }
