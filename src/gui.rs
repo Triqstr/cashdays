@@ -205,7 +205,7 @@ impl FinanceGuiApp {
             new_biweekly_payment_from: String::new(),
             new_biweekly_payment_to: String::new(),
 
-            new_oneoff_name: "Skipped Savings Deposit".to_string(),
+            new_oneoff_name: "New Transaction".to_string(),
             new_oneoff_amount: 150.0,
             new_oneoff_date: default_date,
         }
@@ -271,7 +271,7 @@ impl FinanceGuiApp {
     }
 
     fn draw_balances_tab(&mut self, ui: &mut egui::Ui) {
-                   // Row 1: Balances and projection settings
+        // Row 1: Balances and projection settings
         ui.horizontal(|ui| {
             ui.label("Starting Balance:");
             if ui.add(egui::DragValue::new(&mut self.cfg.starting_balance).speed(5.0).prefix("$")).changed() { self.needs_save = true; }
@@ -307,7 +307,28 @@ impl FinanceGuiApp {
                 }
                 None => { ui.label("Click any date to highlight it and every row after it."); }
             }
+
+            // ── Right-aligned Donation Button ──
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // 1. First item drawn (far right): The Image Button
+                let icon = egui::Image::new(egui::include_image!("../cashdays.png"))
+                    .max_size(egui::vec2(40.0, 40.0));
+                    
+                let donate_btn = ui.add(
+                    egui::Button::image(icon)
+                        .frame(false)
+                ).on_hover_text("Support Cashdays on Ko-fi");
+                
+                if donate_btn.clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://ko-fi.com/futureflow"));
+                }
+                
+                // 2. Move the text over to accommodate the larger icon
+                ui.add_space(10.0); // Adds a gap between the icon and the text
+                ui.label(egui::RichText::new("Donate>>>").strong().color(egui::Color32::LIGHT_GREEN));
+            });
         });
+
         ui.separator();
 
         // --- SEARCH & SUM BAR ---
@@ -1198,11 +1219,23 @@ impl eframe::App for FinanceGuiApp {
     }
 }
 
-pub fn run_gui(config_path: String, cfg: FinanceConfig, today: CivilDate) -> Result<(), String> {
+pub fn run_gui(
+    config_path: String,
+    cfg: FinanceConfig,
+    today: CivilDate,
+) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
         ..Default::default()
     };
-    eframe::run_native("Cashdays", options, Box::new(move |_cc| Ok(Box::new(FinanceGuiApp::new(config_path, cfg, today)))))
-        .map_err(|e| format!("GUI error: {e}"))
+    
+    eframe::run_native(
+        "Cashdays",
+        options,
+        Box::new(move |cc| {
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            Ok(Box::new(FinanceGuiApp::new(config_path, cfg, today)))
+        }),
+    )
+    .map_err(|e| format!("GUI error: {e}"))
 }
