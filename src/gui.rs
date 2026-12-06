@@ -11,6 +11,8 @@ use crate::rules::{
     SocialSecurityRule, TransferRule, WeeklyIncomeRule, YearlyPaymentRule,
 };
 
+const DONATE_URL: &str = "https://ko-fi.com/futureflow";
+
 fn ss_ordinal_desc(ordinal: u32) -> &'static str {
     match ordinal {
         1 => "1st",
@@ -360,6 +362,28 @@ impl FinanceGuiApp {
         });
     }
 
+    /// Row two: "Donate>>>" text plus the app icon, both linking to Ko-fi.
+    fn draw_donate_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Right-to-left: the first item added is the rightmost.
+                let icon = ui
+                    .add(
+                        egui::Image::new(egui::include_image!("../cashdays.png"))
+                            .max_height(32.0)
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(DONATE_URL);
+                if icon.clicked() {
+                    ui.ctx()
+                        .output_mut(|o| o.open_url = Some(egui::OpenUrl::new_tab(DONATE_URL)));
+                }
+                ui.hyperlink_to("Donate>>>", DONATE_URL);
+            });
+        });
+    }
+
     fn draw_balances_tab(&mut self, ui: &mut egui::Ui) {
         let accounts_snapshot: Vec<(String, String)> = self
             .cfg
@@ -627,7 +651,7 @@ impl FinanceGuiApp {
     fn render_single_rows(&mut self, ui: &mut egui::Ui, rows: &[AccountDayEntry], threshold: f64) {
         const W_DATE: f32 = 92.0;
         const W_MARKER: f32 = 60.0;
-const W_NET: f32 = 80.0;
+        const W_NET: f32 = 80.0;
         const W_BAL: f32 = 100.0;
         const ROW_H: f32 = 20.0;
         let highlight_color = egui::Color32::from_rgb(45, 85, 130);
@@ -2370,6 +2394,10 @@ impl eframe::App for FinanceGuiApp {
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             self.draw_top_bar(ui);
         });
+        // Row two: Donate link + icon
+        egui::TopBottomPanel::top("donate_bar").show(ctx, |ui| {
+            self.draw_donate_bar(ui);
+        });
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.label(&self.status_msg);
         });
@@ -2394,7 +2422,11 @@ pub fn run_gui(config_path: String, cfg: FinanceConfig, today: CivilDate) -> Res
     eframe::run_native(
         "Cashdays",
         options,
-        Box::new(move |_cc| Ok(Box::new(FinanceGuiApp::new(config_path, cfg, today)))),
+        Box::new(move |cc| {
+            // Needed so egui::Image can load the embedded PNG.
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            Ok(Box::new(FinanceGuiApp::new(config_path, cfg, today)))
+        }),
     )
     .map_err(|e| format!("GUI error: {e}"))
 }
