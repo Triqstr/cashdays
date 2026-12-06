@@ -61,6 +61,8 @@ pub struct FinanceConfig {
     pub social_security_incomes: Vec<SocialSecurityRule>,
     #[serde(default)]
     pub one_off_items: Vec<OneOffItem>,
+    #[serde(default)]
+    pub cleared_transactions: Vec<String>,
     #[serde(default = "default_font_color")]
     pub font_color: [u8; 3],
     #[serde(default = "default_font_scale")]
@@ -179,6 +181,7 @@ impl Default for FinanceConfig {
             biweekly_payments: Vec::new(),
             social_security_incomes: Vec::new(),
             one_off_items: Vec::new(),
+            cleared_transactions: Vec::new(),
             font_color: default_font_color(),
             font_scale: default_font_scale(),
         }
@@ -336,6 +339,10 @@ pub struct OneOffItem {
 pub struct ScheduledItem {
     pub label: String,
     pub delta: f64,
+}
+
+pub fn transaction_clear_key(date_ymd: &str, account_id: &str, label: &str, delta: f64) -> String {
+    format!("{date_ymd}|{account_id}|{label}|{delta:.2}")
 }
 
 pub fn ss_wednesday_ordinal(birth_day: u32) -> u32 {
