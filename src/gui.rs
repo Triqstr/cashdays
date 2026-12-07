@@ -100,6 +100,10 @@ pub struct FinanceGuiApp {
     tx_drag_anchor: Option<usize>,
     /// Shared vertical scroll offset for the two halves of the all-accounts table.
     multi_scroll_y: f32,
+    /// Horizontal scroll offset shared by the (frozen) header and the data of the right half.
+    multi_scroll_x: f32,
+    /// Content width of the right half's data, so the header can be padded to match.
+    multi_content_w: f32,
     /// Text typed into the Anchor date box (committed to cfg only when valid).
     anchor_buf: String,
     /// When true, the next Daily Balances frame scrolls the today row into view.
@@ -213,6 +217,8 @@ impl FinanceGuiApp {
             tx_selected: std::collections::HashSet::new(),
             tx_drag_anchor: None,
             multi_scroll_y: 0.0,
+            multi_scroll_x: 0.0,
+            multi_content_w: 0.0,
             anchor_buf,
             scroll_to_today: true,
             open_anchor_section: false,
@@ -680,8 +686,12 @@ impl FinanceGuiApp {
         let avail_h = ui.available_height().max(120.0);
         let right_w = (ui.available_width() - left_w - 12.0).max(160.0);
         let want_y = self.multi_scroll_y;
+        let want_x = self.multi_scroll_x;
+        let content_w = self.multi_content_w;
         let mut left_y = want_y;
         let mut right_y = want_y;
+        let mut right_x = want_x;
+        let mut new_content_w = content_w;
 
         ui.horizontal_top(|ui| {
             // ── Left: pinned columns ──
@@ -689,6 +699,27 @@ impl FinanceGuiApp {
                 egui::vec2(left_w, avail_h),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
+                    // Frozen header (outside the scroll area).
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [W_DATE, ROW_H],
+                            egui::Label::new(egui::RichText::new("Date").strong()),
+                        );
+                        ui.add_sized(
+                            [W_MARKER, ROW_H],
+                            egui::Label::new(egui::RichText::new("Marker").strong()),
+                        );
+                        ui.add_sized(
+                            [W_NET, ROW_H],
+                            egui::Label::new(egui::RichText::new("Net").strong()),
+                        );
+                        ui.add_sized(
+                            [W_BAL, ROW_H],
+                            egui::Label::new(egui::RichText::new("Total").strong()),
+                        );
+                    });
+                    ui.separator();
+
                     let out = egui::ScrollArea::vertical()
                         .id_salt("multi_rows_left")
                         .auto_shrink([false, false])
@@ -697,26 +728,6 @@ impl FinanceGuiApp {
                         )
                         .vertical_scroll_offset(want_y)
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add_sized(
-                                    [W_DATE, ROW_H],
-                                    egui::Label::new(egui::RichText::new("Date").strong()),
-                                );
-                                ui.add_sized(
-                                    [W_MARKER, ROW_H],
-                                    egui::Label::new(egui::RichText::new("Marker").strong()),
-                                );
-                                ui.add_sized(
-                                    [W_NET, ROW_H],
-                                    egui::Label::new(egui::RichText::new("Net").strong()),
-                                );
-                                ui.add_sized(
-                                    [W_BAL, ROW_H],
-                                    egui::Label::new(egui::RichText::new("Total").strong()),
-                                );
-                            });
-                            ui.separator();
-
                             for row in &visible {
                                 let below = row.total_balance < threshold;
                                 egui::Frame::new().fill(fill_for(row.date)).show(ui, |ui| {
@@ -778,11 +789,18 @@ impl FinanceGuiApp {
                 egui::vec2(right_w, avail_h),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    let out = egui::ScrollArea::both()
-                        .id_salt("multi_rows_right")
-                        .auto_shrink([false, false])
-                        .vertical_scroll_offset(want_y)
+                    // Frozen header: a horizontal-only scroll area slaved to the data's
+                    // horizontal offset, so it follows sideways scrolling but never moves
+                    // vertically.
+                    egui::ScrollArea::horizontal()
+                        .id_salt("multi_rows_right_hdr")
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                        )
+                        .horizontal_scroll_offset(want_x)
                         .show(ui, |ui| {
+                            ui.set_min_width(content_w);
                             ui.horizontal(|ui| {
                                 for (_, name) in accounts {
                                     ui.add_sized(
@@ -794,8 +812,15 @@ impl FinanceGuiApp {
                                 }
                                 ui.strong("Scheduled Items");
                             });
-                            ui.separator();
+                        });
+                    ui.separator();
 
+                    let out = egui::ScrollArea::both()
+                        .id_salt("multi_rows_right")
+                        .auto_shrink([false, false])
+                        .horizontal_scroll_offset(want_x)
+                        .vertical_scroll_offset(want_y)
+                        .show(ui, |ui| {
                             for row in &visible {
                                 egui::Frame::new().fill(fill_for(row.date)).show(ui, |ui| {
                                     ui.horizontal(|ui| {
@@ -822,6 +847,8 @@ impl FinanceGuiApp {
                             }
                         });
                     right_y = out.state.offset.y;
+                    right_x = out.state.offset.x;
+                    new_content_w = out.content_size.x;
                 },
             );
         });
@@ -836,6 +863,13 @@ impl FinanceGuiApp {
         };
         if (new_y - want_y).abs() > 0.5 {
             self.multi_scroll_y = new_y;
+            ui.ctx().request_repaint();
+        }
+
+        // Header follows the data's horizontal position.
+        if (right_x - want_x).abs() > 0.5 || (new_content_w - content_w).abs() > 0.5 {
+            self.multi_scroll_x = right_x;
+            self.multi_content_w = new_content_w;
             ui.ctx().request_repaint();
         }
 
@@ -870,28 +904,29 @@ impl FinanceGuiApp {
         let want_scroll_today = self.scroll_to_today;
         let mut today_clicked = false;
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    [W_DATE, ROW_H],
-                    egui::Label::new(egui::RichText::new("Date").strong()),
-                );
-                ui.add_sized(
-                    [W_MARKER, ROW_H],
-                    egui::Label::new(egui::RichText::new("Marker").strong()),
-                );
-                ui.add_sized(
-                    [W_NET, ROW_H],
-                    egui::Label::new(egui::RichText::new("Net").strong()),
-                );
-                ui.add_sized(
-                    [W_BAL, ROW_H],
-                    egui::Label::new(egui::RichText::new("Balance").strong()),
-                );
-                ui.strong("Scheduled Items");
-            });
-            ui.separator();
+        // Frozen header (outside the scroll area).
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [W_DATE, ROW_H],
+                egui::Label::new(egui::RichText::new("Date").strong()),
+            );
+            ui.add_sized(
+                [W_MARKER, ROW_H],
+                egui::Label::new(egui::RichText::new("Marker").strong()),
+            );
+            ui.add_sized(
+                [W_NET, ROW_H],
+                egui::Label::new(egui::RichText::new("Net").strong()),
+            );
+            ui.add_sized(
+                [W_BAL, ROW_H],
+                egui::Label::new(egui::RichText::new("Balance").strong()),
+            );
+            ui.strong("Scheduled Items");
+        });
+        ui.separator();
 
+        egui::ScrollArea::vertical().show(ui, |ui| {
             for row in rows {
                 let has_events = !row.notes.is_empty();
                 if !self.show_all_days && !row.is_today && !has_events {
@@ -2586,28 +2621,34 @@ impl FinanceGuiApp {
             // ─── Quick Reference ──────────────────────────────────────
             ui.add_space(12.0);
             ui.separator();
-            ui.collapsing("Quick Reference", |ui| {
+            ui.collapsing("Quick References", |ui| {
+                ui.label(
+                    "All input areas have an Add or Remove button. Be sure to click Add when \
+                     entering transactions.",
+                );
+                ui.add_space(4.0);
                 ui.label("• Positive amounts are income; negative are withdrawals.");
                 ui.label("• Day 31 clamps to month-end.");
-                ui.label("• Semimonthly fires on two fixed days.");
+                ui.label("• Semimonthly fires on two fixed days, set by client.");
                 ui.label("• Weekly = every 7 days; Biweekly = every 14 days from start.");
                 ui.label("• Semiannual = every 6 months; Quarterly = every 3 months from start_month.");
                 ui.label("• Social Security: birth 1–10 → 2nd Wed, 11–20 → 3rd Wed, 21–31 → 4th Wed. Use \"Fixed day\" for SSI (1st) or pre-1997 (3rd).");
-                ui.label("• Low-balance warning: set \"Warn below\".");
+                ui.label("• Low-balance warning: set \"Warn below\" on Daily Balance tab.");
                 ui.label("• Click a date in Daily Balances to highlight it and every row after.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Effective Dates (From / To)").strong());
-                ui.label("Any rule can fire only within a window. Use for COLA updates, rent increases, subscriptions.");
+                ui.label("Enter a start date for a bill in From and an end date in To. Use for COLA updates, rent increases, subscriptions.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Multiple Accounts").strong());
-                ui.label("Each rule has an Account dropdown. Switch accounts per row, or use the top-of-tab 'Adding new rules to' selector.");
-                ui.label("Transfers move money between two accounts on a specific date. They don't change your total balance.");
+                ui.label("Each rule (transaction whether One-Off, Fixed Payments or whichever) has an Account dropdown. Switch accounts per row, or use the top-of-tab 'Adding new rules to' selector.");
+                ui.label("Transfers move money between two accounts on a specific date. They don't change your total balance (total of all accounts).");
+                ui.label("There may be times you have to make corrections to an account with a One-Off Deposit or Withdrawal.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Variable bills").strong());
                 ui.label("Enter the bill as a Fixed Payment using a conservative estimate. When the actual arrives, add a One-Off for the difference. Update the baseline once a year.");
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("Skipping a bill for one month").strong());
-                ui.label("Under Fixed Payments, add the specific date to the Skips list.");
+                ui.label("Under Fixed Payments, add the specific date to the Skips list and click + Skip.");
             });
 
             // ─── Danger zone ──────────────────────────────────────────
