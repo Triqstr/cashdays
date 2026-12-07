@@ -106,6 +106,8 @@ pub struct FinanceGuiApp {
     scroll_to_today: bool,
     /// When true, the Agenda "Anchor Date" section is forced open on its next draw.
     open_anchor_section: bool,
+    /// Shows the "clear all one-off entries" confirmation popup.
+    confirm_clear_oneoffs: bool,
 
     new_account_name: String,
     new_account_starting: Cents,
@@ -214,6 +216,7 @@ impl FinanceGuiApp {
             anchor_buf,
             scroll_to_today: true,
             open_anchor_section: false,
+            confirm_clear_oneoffs: false,
 
             new_account_name: String::new(),
             new_account_starting: 0,
@@ -290,7 +293,7 @@ impl FinanceGuiApp {
             new_biweekly_payment_from: String::new(),
             new_biweekly_payment_to: String::new(),
 
-            new_oneoff_name: "Skipped Savings Deposit".to_string(),
+            new_oneoff_name: "New Item".to_string(),
             new_oneoff_amount: 15000,
             new_oneoff_date: default_date,
         }
@@ -2606,7 +2609,79 @@ impl FinanceGuiApp {
                 ui.label(egui::RichText::new("Skipping a bill for one month").strong());
                 ui.label("Under Fixed Payments, add the specific date to the Skips list.");
             });
+
+            // ─── Danger zone ──────────────────────────────────────────
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(6.0);
+            let n_oneoffs = self.cfg.one_off_items.len();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        n_oneoffs > 0,
+                        egui::Button::new(
+                            egui::RichText::new("Clear All One-Off Deposits & Withdrawals")
+                                .color(egui::Color32::LIGHT_RED),
+                        ),
+                    )
+                    .on_hover_text("Permanently delete every one-off entry you have added")
+                    .clicked()
+                {
+                    self.confirm_clear_oneoffs = true;
+                }
+                ui.label(format!("({n_oneoffs} entries)"));
+            });
+            ui.add_space(8.0);
         });
+
+        if self.confirm_clear_oneoffs {
+            let n = self.cfg.one_off_items.len();
+            let mut close = false;
+            let mut wipe = false;
+            egui::Window::new("Clear all one-off entries?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ui.ctx(), |ui| {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        format!(
+                            "⚠ This will permanently delete all {n} one-off deposits and \
+                             withdrawals. This cannot be undone."
+                        ),
+                    );
+                    ui.label("Recurring rules, transfers, and accounts are not affected.");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(
+                                egui::RichText::new("Yes, delete them all")
+                                    .color(egui::Color32::LIGHT_RED),
+                            )
+                            .clicked()
+                        {
+                            wipe = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            if wipe {
+                let n = self.cfg.one_off_items.len();
+                self.cfg.one_off_items.clear();
+                // Also drop their "cleared" check marks so no stale keys linger.
+                self.cfg
+                    .cleared_transactions
+                    .retain(|k| !k.contains("|[One-Off Deposit] ") && !k.contains("|[One-Off Withdrawal] "));
+                self.status_msg = format!("Deleted {n} one-off entries");
+                self.save_config();
+                close = true;
+            }
+            if close {
+                self.confirm_clear_oneoffs = false;
+            }
+        }
     }
 
     /// Shared account dropdown helper (mutates account_id in place, flips needs_save).
