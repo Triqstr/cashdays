@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use crate::calendar::{days_in_month, month_name, CivilDate};
+use crate::money::{drag_fmt, drag_parse, fmt_dollars, fmt_signed, Cents};
 use crate::ledger::{
     project_account_balances, project_total_balances, AccountDailyRow, AccountDayEntry,
 };
@@ -97,37 +98,41 @@ pub struct FinanceGuiApp {
     tx_selected: std::collections::HashSet<String>,
     /// Row index where the current drag-selection started.
     tx_drag_anchor: Option<usize>,
+    /// Shared vertical scroll offset for the two halves of the all-accounts table.
+    multi_scroll_y: f32,
+    /// Text typed into the Anchor date box (committed to cfg only when valid).
+    anchor_buf: String,
 
     new_account_name: String,
-    new_account_starting: f64,
+    new_account_starting: Cents,
 
     new_transfer_name: String,
     new_transfer_from: String,
     new_transfer_to: String,
-    new_transfer_amount: f64,
+    new_transfer_amount: Cents,
     new_transfer_date: String,
 
     new_monthly_name: String,
-    new_monthly_amount: f64,
+    new_monthly_amount: Cents,
     new_monthly_day: u32,
     new_monthly_from: String,
     new_monthly_to: String,
 
     new_semimonthly_name: String,
-    new_semimonthly_amount: f64,
+    new_semimonthly_amount: Cents,
     new_semimonthly_day_a: u32,
     new_semimonthly_day_b: u32,
     new_semimonthly_from: String,
     new_semimonthly_to: String,
 
     new_weekly_name: String,
-    new_weekly_amount: f64,
+    new_weekly_amount: Cents,
     new_weekly_start: String,
     new_weekly_from: String,
     new_weekly_to: String,
 
     new_ss_name: String,
-    new_ss_amount: f64,
+    new_ss_amount: Cents,
     new_ss_birth_day: u32,
     new_ss_override_enabled: bool,
     new_ss_override_day: u32,
@@ -135,46 +140,46 @@ pub struct FinanceGuiApp {
     new_ss_to: String,
 
     new_fixed_name: String,
-    new_fixed_amount: f64,
+    new_fixed_amount: Cents,
     new_fixed_day: u32,
     new_fixed_from: String,
     new_fixed_to: String,
 
     new_yearly_name: String,
-    new_yearly_amount: f64,
+    new_yearly_amount: Cents,
     new_yearly_month: u32,
     new_yearly_day: u32,
     new_yearly_from: String,
     new_yearly_to: String,
 
     new_semiannual_name: String,
-    new_semiannual_amount: f64,
+    new_semiannual_amount: Cents,
     new_semiannual_start_month: u32,
     new_semiannual_day: u32,
     new_semiannual_from: String,
     new_semiannual_to: String,
 
     new_quarterly_name: String,
-    new_quarterly_amount: f64,
+    new_quarterly_amount: Cents,
     new_quarterly_start_month: u32,
     new_quarterly_day: u32,
     new_quarterly_from: String,
     new_quarterly_to: String,
 
     new_biweekly_name: String,
-    new_biweekly_amount: f64,
+    new_biweekly_amount: Cents,
     new_biweekly_start: String,
     new_biweekly_from: String,
     new_biweekly_to: String,
 
     new_biweekly_payment_name: String,
-    new_biweekly_payment_amount: f64,
+    new_biweekly_payment_amount: Cents,
     new_biweekly_payment_start: String,
     new_biweekly_payment_from: String,
     new_biweekly_payment_to: String,
 
     new_oneoff_name: String,
-    new_oneoff_amount: f64,
+    new_oneoff_amount: Cents,
     new_oneoff_date: String,
 }
 
@@ -183,6 +188,7 @@ impl FinanceGuiApp {
         cfg.ensure_accounts();
         let first_id = cfg.accounts[0].id.clone();
         let default_date = today.fmt_ymd();
+        let anchor_buf = cfg.anchor_date.clone().unwrap_or_default();
         Self {
             config_path,
             cfg,
@@ -200,37 +206,39 @@ impl FinanceGuiApp {
             add_to_account_id: first_id.clone(),
             tx_selected: std::collections::HashSet::new(),
             tx_drag_anchor: None,
+            multi_scroll_y: 0.0,
+            anchor_buf,
 
             new_account_name: String::new(),
-            new_account_starting: 0.0,
+            new_account_starting: 0,
 
             new_transfer_name: "Transfer".to_string(),
             new_transfer_from: first_id.clone(),
             new_transfer_to: first_id.clone(),
-            new_transfer_amount: 100.0,
+            new_transfer_amount: 10000,
             new_transfer_date: default_date.clone(),
 
             new_monthly_name: "New Monthly Income".to_string(),
-            new_monthly_amount: 1000.0,
+            new_monthly_amount: 100000,
             new_monthly_day: 1,
             new_monthly_from: String::new(),
             new_monthly_to: String::new(),
 
             new_semimonthly_name: "New Semimonthly Pay".to_string(),
-            new_semimonthly_amount: 1000.0,
+            new_semimonthly_amount: 100000,
             new_semimonthly_day_a: 1,
             new_semimonthly_day_b: 15,
             new_semimonthly_from: String::new(),
             new_semimonthly_to: String::new(),
 
             new_weekly_name: "New Weekly Pay".to_string(),
-            new_weekly_amount: 500.0,
+            new_weekly_amount: 50000,
             new_weekly_start: default_date.clone(),
             new_weekly_from: String::new(),
             new_weekly_to: String::new(),
 
             new_ss_name: "New Social Security".to_string(),
-            new_ss_amount: 1500.0,
+            new_ss_amount: 150000,
             new_ss_birth_day: 1,
             new_ss_override_enabled: false,
             new_ss_override_day: 3,
@@ -238,46 +246,46 @@ impl FinanceGuiApp {
             new_ss_to: String::new(),
 
             new_fixed_name: "New Bill".to_string(),
-            new_fixed_amount: 100.0,
+            new_fixed_amount: 10000,
             new_fixed_day: 15,
             new_fixed_from: String::new(),
             new_fixed_to: String::new(),
 
             new_yearly_name: "New Yearly Bill".to_string(),
-            new_yearly_amount: 200.0,
+            new_yearly_amount: 20000,
             new_yearly_month: 6,
             new_yearly_day: 1,
             new_yearly_from: String::new(),
             new_yearly_to: String::new(),
 
             new_semiannual_name: "New Semiannual Bill".to_string(),
-            new_semiannual_amount: 400.0,
+            new_semiannual_amount: 40000,
             new_semiannual_start_month: 4,
             new_semiannual_day: 15,
             new_semiannual_from: String::new(),
             new_semiannual_to: String::new(),
 
             new_quarterly_name: "New Quarterly Bill".to_string(),
-            new_quarterly_amount: 300.0,
+            new_quarterly_amount: 30000,
             new_quarterly_start_month: 1,
             new_quarterly_day: 15,
             new_quarterly_from: String::new(),
             new_quarterly_to: String::new(),
 
             new_biweekly_name: "New Biweekly Pay".to_string(),
-            new_biweekly_amount: 800.0,
+            new_biweekly_amount: 80000,
             new_biweekly_start: default_date.clone(),
             new_biweekly_from: String::new(),
             new_biweekly_to: String::new(),
 
             new_biweekly_payment_name: "New Biweekly Payment".to_string(),
-            new_biweekly_payment_amount: 200.0,
+            new_biweekly_payment_amount: 20000,
             new_biweekly_payment_start: default_date.clone(),
             new_biweekly_payment_from: String::new(),
             new_biweekly_payment_to: String::new(),
 
             new_oneoff_name: "Skipped Savings Deposit".to_string(),
-            new_oneoff_amount: 150.0,
+            new_oneoff_amount: 15000,
             new_oneoff_date: default_date,
         }
     }
@@ -382,9 +390,49 @@ impl FinanceGuiApp {
         });
     }
 
-    /// Row two: "Donate>>>" text plus the app icon, both linking to Ko-fi.
+    /// Row two: Anchor date box on the left, "Donate>>>" text plus the app icon on the right.
     fn draw_donate_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            // ── Anchor date ──
+            ui.label("Anchor date:");
+            let edit = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.anchor_buf)
+                        .desired_width(110.0)
+                        .hint_text("YYYY-MM-DD"),
+                )
+                .on_hover_text(
+                    "Date your starting balances are true as of. Leave blank to start from today.\n\
+                     Projections begin on this date, and Days Ahead counts from it.",
+                );
+            if edit.changed() {
+                let t = self.anchor_buf.trim().to_string();
+                if t.is_empty() {
+                    self.cfg.anchor_date = None;
+                    self.needs_save = true;
+                } else if CivilDate::parse_ymd(&t).is_ok() {
+                    self.cfg.anchor_date = Some(t);
+                    self.needs_save = true;
+                }
+            }
+            if ui.button("Today").on_hover_text("Anchor to today's date").clicked() {
+                self.anchor_buf = self.today.fmt_ymd();
+                self.cfg.anchor_date = Some(self.anchor_buf.clone());
+                self.needs_save = true;
+            }
+            if ui.button("Clear").on_hover_text("Start from today each time").clicked() {
+                self.anchor_buf.clear();
+                self.cfg.anchor_date = None;
+                self.needs_save = true;
+            }
+            let t = self.anchor_buf.trim();
+            if !t.is_empty() && CivilDate::parse_ymd(t).is_err() {
+                ui.colored_label(egui::Color32::LIGHT_RED, "invalid date (use YYYY-MM-DD)");
+            } else if self.cfg.anchor_date.is_none() {
+                ui.label("(starting from today)");
+            }
+
+            // ── Donate (right side) ──
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Right-to-left: the first item added is the rightmost.
                 let icon = ui
@@ -396,8 +444,7 @@ impl FinanceGuiApp {
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(DONATE_URL);
                 if icon.clicked() {
-                    ui.ctx()
-                        .output_mut(|o| o.open_url = Some(egui::OpenUrl::new_tab(DONATE_URL)));
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(DONATE_URL));
                 }
                 ui.hyperlink_to("Donate>>>", DONATE_URL);
             });
@@ -417,7 +464,7 @@ impl FinanceGuiApp {
             None => None,
         };
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Show:");
             let selected_label = showing_account
                 .as_ref()
@@ -447,32 +494,20 @@ impl FinanceGuiApp {
                     .iter()
                     .find(|a| &a.name == name)
                     .map(|a| a.starting_balance)
-                    .unwrap_or(0.0);
-                ui.label(format!("Starting balance: ${:.2}", bal));
+                    .unwrap_or(0);
+                ui.label(format!("Starting balance: {}", fmt_dollars(bal)));
+                ui.separator();
             } else {
-                ui.label("Starting balances:");
-                for a in self.cfg.accounts.iter_mut() {
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut a.starting_balance)
-                                .speed(5.0)
-                                .prefix("$")
-                                .max_decimals(2),
-                        )
-                        .changed()
-                    {
-                        self.needs_save = true;
-                    }
-                    ui.label(format!("({})", a.name));
-                }
+                ui.label("Starting balances: see Agenda > Accounts");
+                ui.separator();
             }
-            ui.separator();
             ui.label("Warn below:");
             if ui
                 .add(
                     egui::DragValue::new(&mut self.cfg.low_balance_threshold)
-                        .speed(5.0)
-                        .prefix("$"),
+                        .speed(500.0)
+                        .custom_formatter(drag_fmt)
+                        .custom_parser(drag_parse),
                 )
                 .changed()
             {
@@ -523,8 +558,8 @@ impl FinanceGuiApp {
                     ui.colored_label(
                         egui::Color32::LIGHT_RED,
                         format!(
-                            "⚠ Total projected to drop below ${:.2} on {}.",
-                            threshold,
+                            "⚠ Total projected to drop below {} on {}.",
+                            fmt_dollars(threshold),
                             first.date.fmt_ymd()
                         ),
                     );
@@ -540,8 +575,8 @@ impl FinanceGuiApp {
                     ui.colored_label(
                         egui::Color32::LIGHT_RED,
                         format!(
-                            "⚠ Projected to drop below ${:.2} on {}.",
-                            threshold,
+                            "⚠ Projected to drop below {} on {}.",
+                            fmt_dollars(threshold),
                             first.date.fmt_ymd()
                         ),
                     );
@@ -564,7 +599,7 @@ impl FinanceGuiApp {
         ui: &mut egui::Ui,
         rows: &[AccountDailyRow],
         accounts: &[(String, String)],
-        threshold: f64,
+        threshold: Cents,
     ) {
         const W_DATE: f32 = 92.0;
         const W_MARKER: f32 = 60.0;
@@ -573,102 +608,188 @@ impl FinanceGuiApp {
         const ROW_H: f32 = 20.0;
         let highlight_color = egui::Color32::from_rgb(45, 85, 130);
 
-        egui::ScrollArea::both().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    [W_DATE, ROW_H],
-                    egui::Label::new(egui::RichText::new("Date").strong()),
-                );
-                ui.add_sized(
-                    [W_MARKER, ROW_H],
-                    egui::Label::new(egui::RichText::new("Marker").strong()),
-                );
-                ui.add_sized(
-                    [W_NET, ROW_H],
-                    egui::Label::new(egui::RichText::new("Net").strong()),
-                );
-                ui.add_sized(
-                    [W_BAL, ROW_H],
-                    egui::Label::new(egui::RichText::new("Total").strong()),
-                );
-                for (_, name) in accounts {
-                    ui.add_sized(
-                        [W_BAL, ROW_H],
-                        egui::Label::new(egui::RichText::new(name).strong()),
-                    );
-                }
-                ui.strong("Scheduled Items");
-            });
-            ui.separator();
-
-            for row in rows {
-                let has_events = !row.notes.is_empty();
-                if !self.show_all_days && !row.is_today && !has_events {
-                    continue;
-                }
-                let is_highlighted = self.highlight_from.map_or(false, |h| row.date >= h);
-                let fill = if is_highlighted {
-                    highlight_color
-                } else {
-                    egui::Color32::TRANSPARENT
-                };
-                let below = row.total_balance < threshold;
-
-                egui::Frame::new().fill(fill).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let dr = ui.add_sized(
-                            [W_DATE, ROW_H],
-                            egui::Label::new(row.date.fmt_ymd()).sense(egui::Sense::click()),
-                        );
-                        if dr.clicked() {
-                            self.highlight_from = if self.highlight_from == Some(row.date) {
-                                None
-                            } else {
-                                Some(row.date)
-                            };
-                        }
-                        if dr.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-
-                        ui.add_sized(
-                            [W_MARKER, ROW_H],
-                            egui::Label::new(if row.is_today { "TODAY" } else { "" }),
-                        );
-                        ui.add_sized(
-                            [W_NET, ROW_H],
-                            egui::Label::new(format!("{:+.2}", row.total_net_change)),
-                        );
-                        let total_text = if below {
-                            egui::RichText::new(format!("${:.2}", row.total_balance))
-                                .color(egui::Color32::LIGHT_RED)
-                                .strong()
-                        } else {
-                            egui::RichText::new(format!("${:.2}", row.total_balance))
-                        };
-                        ui.add_sized([W_BAL, ROW_H], egui::Label::new(total_text));
-                        for bal in &row.account_balances {
-                            let txt = if *bal < threshold && threshold > f64::NEG_INFINITY {
-                                egui::RichText::new(format!("${:.2}", bal))
-                                    .color(egui::Color32::LIGHT_RED)
-                            } else {
-                                egui::RichText::new(format!("${:.2}", bal))
-                            };
-                            ui.add_sized([W_BAL, ROW_H], egui::Label::new(txt));
-                        }
-                        let events = if row.notes.is_empty() {
-                            "-".to_string()
-                        } else {
-                            row.notes.join("; ")
-                        };
-                        ui.add(egui::Label::new(events).wrap());
-                    });
-                });
+        let show_all = self.show_all_days;
+        let highlight_from = self.highlight_from;
+        let visible: Vec<&AccountDailyRow> = rows
+            .iter()
+            .filter(|r| show_all || r.is_today || !r.notes.is_empty())
+            .collect();
+        let fill_for = |date: CivilDate| -> egui::Color32 {
+            if highlight_from.map_or(false, |h| date >= h) {
+                highlight_color
+            } else {
+                egui::Color32::TRANSPARENT
             }
+        };
+        let mut clicked_date: Option<CivilDate> = None;
+
+        // Two side-by-side scroll areas kept at the same vertical offset:
+        //  - left: Date / Marker / Net / Total (stays put while scrolling sideways)
+        //  - right: one column per account + scheduled items (scrolls both ways)
+        let spacing_x = ui.spacing().item_spacing.x;
+        let left_w = W_DATE + W_MARKER + W_NET + W_BAL + 3.0 * spacing_x + 6.0;
+        let avail_h = ui.available_height().max(120.0);
+        let right_w = (ui.available_width() - left_w - 12.0).max(160.0);
+        let want_y = self.multi_scroll_y;
+        let mut left_y = want_y;
+        let mut right_y = want_y;
+
+        ui.horizontal_top(|ui| {
+            // ── Left: pinned columns ──
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_w, avail_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    let out = egui::ScrollArea::vertical()
+                        .id_salt("multi_rows_left")
+                        .auto_shrink([false, false])
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                        )
+                        .vertical_scroll_offset(want_y)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [W_DATE, ROW_H],
+                                    egui::Label::new(egui::RichText::new("Date").strong()),
+                                );
+                                ui.add_sized(
+                                    [W_MARKER, ROW_H],
+                                    egui::Label::new(egui::RichText::new("Marker").strong()),
+                                );
+                                ui.add_sized(
+                                    [W_NET, ROW_H],
+                                    egui::Label::new(egui::RichText::new("Net").strong()),
+                                );
+                                ui.add_sized(
+                                    [W_BAL, ROW_H],
+                                    egui::Label::new(egui::RichText::new("Total").strong()),
+                                );
+                            });
+                            ui.separator();
+
+                            for row in &visible {
+                                let below = row.total_balance < threshold;
+                                egui::Frame::new().fill(fill_for(row.date)).show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let dr = ui.add_sized(
+                                            [W_DATE, ROW_H],
+                                            egui::Label::new(row.date.fmt_ymd())
+                                                .sense(egui::Sense::click()),
+                                        );
+                                        if dr.clicked() {
+                                            clicked_date = Some(row.date);
+                                        }
+                                        if dr.hovered() {
+                                            ui.ctx()
+                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        ui.add_sized(
+                                            [W_MARKER, ROW_H],
+                                            egui::Label::new(if row.is_today {
+                                                "TODAY"
+                                            } else {
+                                                ""
+                                            }),
+                                        );
+                                        ui.add_sized(
+                                            [W_NET, ROW_H],
+                                            egui::Label::new(fmt_signed(row.total_net_change)),
+                                        );
+                                        let total_text = if below {
+                                            egui::RichText::new(fmt_dollars(row.total_balance))
+                                                .color(egui::Color32::LIGHT_RED)
+                                                .strong()
+                                        } else {
+                                            egui::RichText::new(fmt_dollars(row.total_balance))
+                                        };
+                                        ui.add_sized([W_BAL, ROW_H], egui::Label::new(total_text));
+                                    });
+                                });
+                            }
+                        });
+                    left_y = out.state.offset.y;
+                },
+            );
+
+            ui.add_space(8.0);
+
+            // ── Right: per-account columns + scheduled items ──
+            ui.allocate_ui_with_layout(
+                egui::vec2(right_w, avail_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    let out = egui::ScrollArea::both()
+                        .id_salt("multi_rows_right")
+                        .auto_shrink([false, false])
+                        .vertical_scroll_offset(want_y)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for (_, name) in accounts {
+                                    ui.add_sized(
+                                        [W_BAL, ROW_H],
+                                        egui::Label::new(egui::RichText::new(name).strong())
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(name);
+                                }
+                                ui.strong("Scheduled Items");
+                            });
+                            ui.separator();
+
+                            for row in &visible {
+                                egui::Frame::new().fill(fill_for(row.date)).show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for bal in &row.account_balances {
+                                            let txt = if *bal < threshold {
+                                                egui::RichText::new(fmt_dollars(*bal))
+                                                    .color(egui::Color32::LIGHT_RED)
+                                            } else {
+                                                egui::RichText::new(fmt_dollars(*bal))
+                                            };
+                                            ui.add_sized([W_BAL, ROW_H], egui::Label::new(txt));
+                                        }
+                                        let events = if row.notes.is_empty() {
+                                            "-".to_string()
+                                        } else {
+                                            row.notes.join("; ")
+                                        };
+                                        ui.add(
+                                            egui::Label::new(events)
+                                                .wrap_mode(egui::TextWrapMode::Extend),
+                                        );
+                                    });
+                                });
+                            }
+                        });
+                    right_y = out.state.offset.y;
+                },
+            );
         });
+
+        // Keep both halves at the same scroll position: follow whichever one moved.
+        let new_y = if (right_y - want_y).abs() > 0.5 {
+            right_y
+        } else if (left_y - want_y).abs() > 0.5 {
+            left_y
+        } else {
+            want_y
+        };
+        if (new_y - want_y).abs() > 0.5 {
+            self.multi_scroll_y = new_y;
+            ui.ctx().request_repaint();
+        }
+
+        if let Some(d) = clicked_date {
+            self.highlight_from = if self.highlight_from == Some(d) {
+                None
+            } else {
+                Some(d)
+            };
+        }
     }
 
-    fn render_single_rows(&mut self, ui: &mut egui::Ui, rows: &[AccountDayEntry], threshold: f64) {
+    fn render_single_rows(&mut self, ui: &mut egui::Ui, rows: &[AccountDayEntry], threshold: Cents) {
         const W_DATE: f32 = 92.0;
         const W_MARKER: f32 = 60.0;
         const W_NET: f32 = 80.0;
@@ -733,14 +854,14 @@ impl FinanceGuiApp {
                         );
                         ui.add_sized(
                             [W_NET, ROW_H],
-                            egui::Label::new(format!("{:+.2}", row.net_change)),
+                            egui::Label::new(fmt_signed(row.net_change)),
                         );
                         let bal_text = if below {
-                            egui::RichText::new(format!("${:.2}", row.ending_balance))
+                            egui::RichText::new(fmt_dollars(row.ending_balance))
                                 .color(egui::Color32::LIGHT_RED)
                                 .strong()
                         } else {
-                            egui::RichText::new(format!("${:.2}", row.ending_balance))
+                            egui::RichText::new(fmt_dollars(row.ending_balance))
                         };
                         ui.add_sized([W_BAL, ROW_H], egui::Label::new(bal_text));
                         let events = if row.notes.is_empty() {
@@ -808,7 +929,7 @@ impl FinanceGuiApp {
         });
         ui.separator();
 
-        let mut tx_list: Vec<(CivilDate, String, String, String, f64)> = Vec::new();
+        let mut tx_list: Vec<(CivilDate, String, String, String, Cents)> = Vec::new();
         for offset in 0..=self.days_ahead {
             let d = start.add_days(offset);
             if let Ok(items) = all_items_on_date(&self.cfg, d) {
@@ -832,13 +953,13 @@ impl FinanceGuiApp {
 
         // ── Selection summary (drag across rows to sum amounts) ──
         let mut sel_count = 0usize;
-        let mut sel_income = 0.0f64;
-        let mut sel_expense = 0.0f64;
+        let mut sel_income: Cents = 0;
+        let mut sel_expense: Cents = 0;
         for (date, _acct, account_id, label, delta) in &tx_list {
             let key = transaction_clear_key(&date.fmt_ymd(), account_id, label, *delta);
             if self.tx_selected.contains(&key) {
                 sel_count += 1;
-                if *delta >= 0.0 {
+                if *delta >= 0 {
                     sel_income += *delta;
                 } else {
                     sel_expense += *delta;
@@ -855,19 +976,19 @@ impl FinanceGuiApp {
                 ui.separator();
                 ui.colored_label(
                     egui::Color32::LIGHT_GREEN,
-                    format!("Income: +${:.2}", sel_income),
+                    format!("Income: +{}", fmt_dollars(sel_income)),
                 );
                 ui.separator();
                 ui.colored_label(
                     egui::Color32::LIGHT_RED,
-                    format!("Expenses: -${:.2}", sel_expense.abs()),
+                    format!("Expenses: -{}", fmt_dollars(sel_expense.abs())),
                 );
                 ui.separator();
                 let net = sel_income + sel_expense;
                 ui.strong(format!(
-                    "Net: {}${:.2}",
-                    if net >= 0.0 { "+" } else { "-" },
-                    net.abs()
+                    "Net: {}{}",
+                    if net >= 0 { "+" } else { "-" },
+                    fmt_dollars(net.abs())
                 ));
                 if ui.button("Clear").clicked() {
                     self.tx_selected.clear();
@@ -937,14 +1058,14 @@ impl FinanceGuiApp {
                         }
                         let r_desc = tx_cell(ui, desc, is_sel);
 
-                        let amount_str = if delta >= 0.0 {
-                            format!("+${:.2}", delta)
+                        let amount_str = if delta >= 0 {
+                            format!("+{}", fmt_dollars(delta))
                         } else {
-                            format!("-${:.2}", delta.abs())
+                            format!("-{}", fmt_dollars(delta.abs()))
                         };
                         let color = if is_cleared {
                             egui::Color32::GRAY
-                        } else if delta >= 0.0 {
+                        } else if delta >= 0 {
                             egui::Color32::LIGHT_GREEN
                         } else {
                             egui::Color32::LIGHT_RED
@@ -1155,8 +1276,9 @@ impl FinanceGuiApp {
                             if ui
                                 .add(
                                     egui::DragValue::new(&mut acc.starting_balance)
-                                        .speed(5.0)
-                                        .prefix("$"),
+                                        .speed(500.0)
+                                        .custom_formatter(drag_fmt)
+                                        .custom_parser(drag_parse),
                                 )
                                 .changed()
                             {
@@ -1179,8 +1301,9 @@ impl FinanceGuiApp {
                     ui.label("Starting:");
                     ui.add(
                         egui::DragValue::new(&mut self.new_account_starting)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     if ui.button("+ Add Account").clicked() {
                         let name = self.new_account_name.trim().to_string();
@@ -1201,7 +1324,7 @@ impl FinanceGuiApp {
                                 starting_balance: self.new_account_starting,
                             });
                             self.new_account_name.clear();
-                            self.new_account_starting = 0.0;
+                            self.new_account_starting = 0;
                             self.status_msg = format!("Added account '{}'", name);
                             self.needs_save = true;
                         }
@@ -1256,7 +1379,7 @@ impl FinanceGuiApp {
                                     }
                                 });
                             if ui
-                                .add(egui::DragValue::new(&mut t.amount).speed(5.0).prefix("$"))
+                                .add(egui::DragValue::new(&mut t.amount).speed(500.0).custom_formatter(drag_fmt).custom_parser(drag_parse))
                                 .changed()
                             {
                                 self.needs_save = true;
@@ -1297,8 +1420,9 @@ impl FinanceGuiApp {
                         });
                     ui.add(
                         egui::DragValue::new(&mut self.new_transfer_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     ui.label("on");
                     ui.text_edit_singleline(&mut self.new_transfer_date);
@@ -1333,7 +1457,7 @@ impl FinanceGuiApp {
                 for (idx, item) in self.cfg.one_off_items.iter_mut().enumerate() {
                     ui.push_id(("oneoff", idx), |ui| {
                         ui.horizontal(|ui| {
-                            let kind = if item.amount >= 0.0 {
+                            let kind = if item.amount >= 0 {
                                 "Deposit"
                             } else {
                                 "Withdrawal"
@@ -1349,8 +1473,9 @@ impl FinanceGuiApp {
                             ui.text_edit_singleline(&mut item.name);
                             ui.add(
                                 egui::DragValue::new(&mut item.amount)
-                                    .speed(5.0)
-                                    .prefix("$"),
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
                             );
                             ui.label("Date:");
                             ui.text_edit_singleline(&mut item.date);
@@ -1371,8 +1496,9 @@ impl FinanceGuiApp {
                     ui.text_edit_singleline(&mut self.new_oneoff_name);
                     ui.add(
                         egui::DragValue::new(&mut self.new_oneoff_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     ui.label("Date:");
                     ui.text_edit_singleline(&mut self.new_oneoff_date);
@@ -1435,8 +1561,9 @@ impl FinanceGuiApp {
                             ui.text_edit_singleline(&mut item.name);
                             ui.add(
                                 egui::DragValue::new(&mut item.amount)
-                                    .speed(5.0)
-                                    .prefix("$"),
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
                             );
                             ui.label("Day:");
                             ui.add(egui::DragValue::new(&mut item.day_of_month).range(1..=31));
@@ -1463,8 +1590,9 @@ impl FinanceGuiApp {
                     ui.text_edit_singleline(&mut self.new_monthly_name);
                     ui.add(
                         egui::DragValue::new(&mut self.new_monthly_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     ui.label("Day:");
                     ui.add(egui::DragValue::new(&mut self.new_monthly_day).range(1..=31));
@@ -1517,8 +1645,9 @@ impl FinanceGuiApp {
                             ui.text_edit_singleline(&mut item.name);
                             ui.add(
                                 egui::DragValue::new(&mut item.amount)
-                                    .speed(5.0)
-                                    .prefix("$"),
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
                             );
                             ui.label("Days:");
                             ui.add(egui::DragValue::new(&mut item.day_of_month_a).range(1..=31));
@@ -1547,8 +1676,9 @@ impl FinanceGuiApp {
                     ui.text_edit_singleline(&mut self.new_semimonthly_name);
                     ui.add(
                         egui::DragValue::new(&mut self.new_semimonthly_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     ui.label("Days:");
                     ui.add(egui::DragValue::new(&mut self.new_semimonthly_day_a).range(1..=31));
@@ -1602,8 +1732,9 @@ impl FinanceGuiApp {
                             ui.text_edit_singleline(&mut item.name);
                             ui.add(
                                 egui::DragValue::new(&mut item.amount)
-                                    .speed(5.0)
-                                    .prefix("$"),
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
                             );
                             ui.label("Start:");
                             ui.text_edit_singleline(&mut item.start_date);
@@ -1630,8 +1761,9 @@ impl FinanceGuiApp {
                     ui.text_edit_singleline(&mut self.new_weekly_name);
                     ui.add(
                         egui::DragValue::new(&mut self.new_weekly_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     ui.label("Start:");
                     ui.text_edit_singleline(&mut self.new_weekly_start);
@@ -1687,8 +1819,9 @@ impl FinanceGuiApp {
                             ui.text_edit_singleline(&mut item.name);
                             ui.add(
                                 egui::DragValue::new(&mut item.amount)
-                                    .speed(5.0)
-                                    .prefix("$"),
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
                             );
                             match item.payment_day_override {
                                 Some(day) => {
@@ -1741,8 +1874,9 @@ impl FinanceGuiApp {
                     ui.text_edit_singleline(&mut self.new_ss_name);
                     ui.add(
                         egui::DragValue::new(&mut self.new_ss_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     if self.new_ss_override_enabled {
                         ui.label("Day:");
@@ -1804,8 +1938,9 @@ impl FinanceGuiApp {
                             ui.text_edit_singleline(&mut item.name);
                             ui.add(
                                 egui::DragValue::new(&mut item.amount)
-                                    .speed(5.0)
-                                    .prefix("$"),
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
                             );
                             ui.label("Day:");
                             ui.add(egui::DragValue::new(&mut item.day_of_month).range(1..=31));
@@ -1872,8 +2007,9 @@ impl FinanceGuiApp {
                     ui.text_edit_singleline(&mut self.new_fixed_name);
                     ui.add(
                         egui::DragValue::new(&mut self.new_fixed_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     ui.label("Day:");
                     ui.add(egui::DragValue::new(&mut self.new_fixed_day).range(1..=31));
@@ -1924,8 +2060,9 @@ impl FinanceGuiApp {
                             ui.text_edit_singleline(&mut item.name);
                             ui.add(
                                 egui::DragValue::new(&mut item.amount)
-                                    .speed(5.0)
-                                    .prefix("$"),
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
                             );
                             ui.label("Month:");
                             ui.add(egui::DragValue::new(&mut item.month).range(1..=12));
@@ -1954,8 +2091,9 @@ impl FinanceGuiApp {
                     ui.text_edit_singleline(&mut self.new_yearly_name);
                     ui.add(
                         egui::DragValue::new(&mut self.new_yearly_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     ui.label("Month:");
                     ui.add(egui::DragValue::new(&mut self.new_yearly_month).range(1..=12));
@@ -2008,8 +2146,9 @@ impl FinanceGuiApp {
                             ui.text_edit_singleline(&mut item.name);
                             ui.add(
                                 egui::DragValue::new(&mut item.amount)
-                                    .speed(5.0)
-                                    .prefix("$"),
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
                             );
                             ui.label("Start Month:");
                             ui.add(egui::DragValue::new(&mut item.start_month).range(1..=12));
@@ -2038,8 +2177,9 @@ impl FinanceGuiApp {
                     ui.text_edit_singleline(&mut self.new_semiannual_name);
                     ui.add(
                         egui::DragValue::new(&mut self.new_semiannual_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     ui.label("Start Month:");
                     ui.add(
@@ -2094,8 +2234,9 @@ impl FinanceGuiApp {
                             ui.text_edit_singleline(&mut item.name);
                             ui.add(
                                 egui::DragValue::new(&mut item.amount)
-                                    .speed(5.0)
-                                    .prefix("$"),
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
                             );
                             ui.label("Start Month:");
                             ui.add(egui::DragValue::new(&mut item.start_month).range(1..=12));
@@ -2124,8 +2265,9 @@ impl FinanceGuiApp {
                     ui.text_edit_singleline(&mut self.new_quarterly_name);
                     ui.add(
                         egui::DragValue::new(&mut self.new_quarterly_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     ui.label("Start Month:");
                     ui.add(
@@ -2180,8 +2322,9 @@ impl FinanceGuiApp {
                             ui.text_edit_singleline(&mut item.name);
                             ui.add(
                                 egui::DragValue::new(&mut item.amount)
-                                    .speed(5.0)
-                                    .prefix("$"),
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
                             );
                             ui.label("Start:");
                             ui.text_edit_singleline(&mut item.start_date);
@@ -2208,8 +2351,9 @@ impl FinanceGuiApp {
                     ui.text_edit_singleline(&mut self.new_biweekly_name);
                     ui.add(
                         egui::DragValue::new(&mut self.new_biweekly_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     ui.label("Start:");
                     ui.text_edit_singleline(&mut self.new_biweekly_start);
@@ -2264,8 +2408,9 @@ impl FinanceGuiApp {
                             ui.text_edit_singleline(&mut item.name);
                             ui.add(
                                 egui::DragValue::new(&mut item.amount)
-                                    .speed(5.0)
-                                    .prefix("$"),
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
                             );
                             ui.label("Start:");
                             ui.text_edit_singleline(&mut item.start_date);
@@ -2292,8 +2437,9 @@ impl FinanceGuiApp {
                     ui.text_edit_singleline(&mut self.new_biweekly_payment_name);
                     ui.add(
                         egui::DragValue::new(&mut self.new_biweekly_payment_amount)
-                            .speed(5.0)
-                            .prefix("$"),
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
                     );
                     ui.label("Start:");
                     ui.text_edit_singleline(&mut self.new_biweekly_payment_start);

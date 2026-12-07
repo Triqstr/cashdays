@@ -2,6 +2,7 @@ mod calendar;
 mod guides;
 mod gui;
 mod ledger;
+mod money;
 mod rules;
 
 use std::env;
@@ -24,9 +25,28 @@ fn load_or_init_config(path: &str) -> Result<FinanceConfig, String> {
         println!("Created starter config at '{path}'.");
     }
     let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read '{path}': {e}"))?;
-    let mut cfg: FinanceConfig =
+    let mut value: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| format!("Failed to parse '{path}': {e}"))?;
+
+    // Old config files stored amounts as decimal dollars. Convert them to integer cents,
+    // keeping a backup of the original file the first time.
+    let migrated = rules::migrate_legacy_config(&mut value);
+
+    let mut cfg: FinanceConfig = serde_json::from_value(value)
+        .map_err(|e| format!("Failed to parse '{path}': {e}"))?;
     cfg.ensure_accounts();
+
+    if migrated {
+        let backup = format!("{path}.bak-before-cents");
+        if !Path::new(&backup).exists() {
+            fs::write(&backup, &raw)
+                .map_err(|e| format!("Could not back up '{path}' to '{backup}': {e}"))?;
+        }
+        let json = serde_json::to_string_pretty(&cfg)
+            .map_err(|e| format!("Failed to serialize migrated config: {e}"))?;
+        fs::write(path, json).map_err(|e| format!("Failed to write migrated '{path}': {e}"))?;
+        println!("Upgraded '{path}' to integer-cents format (backup: '{backup}').");
+    }
     Ok(cfg)
 }
 

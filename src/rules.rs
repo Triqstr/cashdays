@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::CivilDate;
+use crate::money::{legacy_dollars_to_cents, Cents};
+
+/// Config file format version. 1 = old (amounts were decimal dollars as floats),
+/// 2 = amounts are whole cents stored as integers.
+pub const CONFIG_VERSION: u32 = 2;
 
 fn default_font_color() -> [u8; 3] {
     [0x7c, 0xc8, 0xff]
@@ -14,7 +19,7 @@ fn default_font_scale() -> f32 {
 pub struct AccountInfo {
     pub id: String,
     pub name: String,
-    pub starting_balance: f64,
+    pub starting_balance: Cents,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,17 +27,20 @@ pub struct TransferRule {
     pub name: String,
     pub from_account: String,
     pub to_account: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub date: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FinanceConfig {
+    /// File format version (see `CONFIG_VERSION`). Missing in old files.
+    #[serde(default)]
+    pub version: u32,
     /// Legacy single-account starting balance. Only used during migration.
     #[serde(default)]
-    pub starting_balance: f64,
+    pub starting_balance: Cents,
     #[serde(default)]
-    pub low_balance_threshold: f64,
+    pub low_balance_threshold: Cents,
     #[serde(default)]
     pub anchor_date: Option<String>,
     #[serde(default)]
@@ -74,17 +82,17 @@ impl FinanceConfig {
     /// Migrates legacy single-account configs by creating a `Main` account.
     pub fn ensure_accounts(&mut self) {
         if self.accounts.is_empty() {
-            let start = if self.starting_balance != 0.0 {
+            let start = if self.starting_balance != 0 {
                 self.starting_balance
             } else {
-                1200.0
+                120_000
             };
             self.accounts.push(AccountInfo {
                 id: "main".to_string(),
                 name: "Main".to_string(),
                 starting_balance: start,
             });
-            self.starting_balance = 0.0;
+            self.starting_balance = 0;
         }
 
         let default_id = self.accounts[0].id.clone();
@@ -120,19 +128,20 @@ impl Default for FinanceConfig {
     fn default() -> Self {
         let main_id = "main".to_string();
         Self {
-            starting_balance: 0.0,
-            low_balance_threshold: 0.0,
+            version: CONFIG_VERSION,
+            starting_balance: 0,
+            low_balance_threshold: 0,
             anchor_date: None,
             accounts: vec![AccountInfo {
                 id: main_id.clone(),
                 name: "Main".to_string(),
-                starting_balance: 1200.00,
+                starting_balance: 120_000,
             }],
             transfers: Vec::new(),
             monthly_incomes: vec![MonthlyIncomeRule {
                 account_id: main_id.clone(),
                 name: "Monthly Pension / Stipend".to_string(),
-                amount: 1850.00,
+                amount: 185_000,
                 day_of_month: 1,
                 from_date: None,
                 to_date: None,
@@ -143,7 +152,7 @@ impl Default for FinanceConfig {
                 FixedPaymentRule {
                     account_id: main_id.clone(),
                     name: "Utilities / Internet".to_string(),
-                    amount: 145.00,
+                    amount: 14_500,
                     day_of_month: 10,
                     from_date: None,
                     to_date: None,
@@ -152,7 +161,7 @@ impl Default for FinanceConfig {
                 FixedPaymentRule {
                     account_id: main_id.clone(),
                     name: "Phone Plan".to_string(),
-                    amount: 25.00,
+                    amount: 2_500,
                     day_of_month: 20,
                     from_date: None,
                     to_date: None,
@@ -162,7 +171,7 @@ impl Default for FinanceConfig {
             yearly_payments: vec![YearlyPaymentRule {
                 account_id: main_id.clone(),
                 name: "Annual Vehicle Registration / Insurance".to_string(),
-                amount: 240.00,
+                amount: 24_000,
                 month: 3,
                 day: 15,
                 from_date: None,
@@ -173,7 +182,7 @@ impl Default for FinanceConfig {
             biweekly_incomes: vec![BiweeklyIncomeRule {
                 account_id: main_id,
                 name: "Biweekly Paycheck".to_string(),
-                amount: 950.00,
+                amount: 95_000,
                 start_date: "2026-12-11".to_string(),
                 from_date: None,
                 to_date: None,
@@ -193,7 +202,7 @@ pub struct MonthlyIncomeRule {
     #[serde(default)]
     pub account_id: String,
     pub name: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub day_of_month: u32,
     #[serde(default)]
     pub from_date: Option<String>,
@@ -206,7 +215,7 @@ pub struct SemimonthlyIncomeRule {
     #[serde(default)]
     pub account_id: String,
     pub name: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub day_of_month_a: u32,
     pub day_of_month_b: u32,
     #[serde(default)]
@@ -220,7 +229,7 @@ pub struct WeeklyIncomeRule {
     #[serde(default)]
     pub account_id: String,
     pub name: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub start_date: String,
     #[serde(default)]
     pub from_date: Option<String>,
@@ -233,7 +242,7 @@ pub struct FixedPaymentRule {
     #[serde(default)]
     pub account_id: String,
     pub name: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub day_of_month: u32,
     #[serde(default)]
     pub from_date: Option<String>,
@@ -248,7 +257,7 @@ pub struct YearlyPaymentRule {
     #[serde(default)]
     pub account_id: String,
     pub name: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub month: u32,
     pub day: u32,
     #[serde(default)]
@@ -262,7 +271,7 @@ pub struct SemiannualPaymentRule {
     #[serde(default)]
     pub account_id: String,
     pub name: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub start_month: u32,
     pub day: u32,
     #[serde(default)]
@@ -276,7 +285,7 @@ pub struct QuarterlyPaymentRule {
     #[serde(default)]
     pub account_id: String,
     pub name: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub start_month: u32,
     pub day: u32,
     #[serde(default)]
@@ -290,7 +299,7 @@ pub struct BiweeklyIncomeRule {
     #[serde(default)]
     pub account_id: String,
     pub name: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub start_date: String,
     #[serde(default)]
     pub from_date: Option<String>,
@@ -303,7 +312,7 @@ pub struct BiweeklyPaymentRule {
     #[serde(default)]
     pub account_id: String,
     pub name: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub start_date: String,
     #[serde(default)]
     pub from_date: Option<String>,
@@ -316,7 +325,7 @@ pub struct SocialSecurityRule {
     #[serde(default)]
     pub account_id: String,
     pub name: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub birth_day: u32,
     #[serde(default)]
     pub payment_day_override: Option<u32>,
@@ -331,18 +340,18 @@ pub struct OneOffItem {
     #[serde(default)]
     pub account_id: String,
     pub name: String,
-    pub amount: f64,
+    pub amount: Cents,
     pub date: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct ScheduledItem {
     pub label: String,
-    pub delta: f64,
+    pub delta: Cents,
 }
 
-pub fn transaction_clear_key(date_ymd: &str, account_id: &str, label: &str, delta: f64) -> String {
-    format!("{date_ymd}|{account_id}|{label}|{delta:.2}")
+pub fn transaction_clear_key(date_ymd: &str, account_id: &str, label: &str, delta: Cents) -> String {
+    format!("{date_ymd}|{account_id}|{label}|{delta}")
 }
 
 pub fn ss_wednesday_ordinal(birth_day: u32) -> u32 {
@@ -508,7 +517,7 @@ pub fn items_for_account(
 
     for item in cfg.one_off_items.iter().filter(|i| m(&i.account_id)) {
         if CivilDate::parse_ymd(&item.date)? == date {
-            let tag = if item.amount >= 0.0 { "[One-Off Deposit]" } else { "[One-Off Withdrawal]" };
+            let tag = if item.amount >= 0 { "[One-Off Deposit]" } else { "[One-Off Withdrawal]" };
             items.push(ScheduledItem {
                 label: format!("{tag} {}", item.name),
                 delta: item.amount,
@@ -542,4 +551,140 @@ pub fn all_items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Tag
 pub fn transfers_on_date<'a>(cfg: &'a FinanceConfig, date: CivilDate) -> Vec<&'a TransferRule> {
     let ymd = date.fmt_ymd();
     cfg.transfers.iter().filter(|t| t.date == ymd).collect()
+}
+
+/// Keys whose numeric value is money.
+const MONEY_KEYS: [&str; 3] = ["amount", "starting_balance", "low_balance_threshold"];
+
+fn convert_money_in_place(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(map) => {
+            for (k, val) in map.iter_mut() {
+                if MONEY_KEYS.contains(&k.as_str()) {
+                    if let Some(x) = val.as_f64() {
+                        *val = serde_json::Value::from(legacy_dollars_to_cents(x));
+                        continue;
+                    }
+                }
+                convert_money_in_place(val);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for it in items {
+                convert_money_in_place(it);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Upgrades an OLD config (amounts as decimal dollars, no `version`) to the integer-cents format
+/// in place. Returns true if anything was converted. New-format files are left untouched.
+///
+/// Cleared-transaction keys end in the amount (`...|-145.00`); those are converted too so rows
+/// you already marked cleared stay cleared.
+pub fn migrate_legacy_config(v: &mut serde_json::Value) -> bool {
+    let version = v.get("version").and_then(|x| x.as_u64()).unwrap_or(1);
+    if version >= CONFIG_VERSION as u64 {
+        return false;
+    }
+    convert_money_in_place(v);
+    if let Some(arr) = v.get_mut("cleared_transactions").and_then(|x| x.as_array_mut()) {
+        for item in arr.iter_mut() {
+            if let Some(key) = item.as_str() {
+                if let Some((head, last)) = key.rsplit_once('|') {
+                    if let Ok(x) = last.parse::<f64>() {
+                        *item = serde_json::Value::from(format!(
+                            "{head}|{}",
+                            legacy_dollars_to_cents(x)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("version".to_string(), serde_json::Value::from(CONFIG_VERSION));
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn legacy_json() -> serde_json::Value {
+        serde_json::json!({
+            "starting_balance": 0.0,
+            "low_balance_threshold": 250.5,
+            "accounts": [
+                {"id": "main", "name": "Main", "starting_balance": 1200.0},
+                {"id": "sav", "name": "Savings", "starting_balance": 0.1}
+            ],
+            "monthly_incomes": [
+                {"account_id": "main", "name": "Pension", "amount": 1850, "day_of_month": 1}
+            ],
+            "fixed_payments": [
+                {"account_id": "main", "name": "Phone", "amount": 24.99, "day_of_month": 20}
+            ],
+            "transfers": [
+                {"name": "t", "from_account": "main", "to_account": "sav", "amount": 33.33, "date": "2026-12-20"}
+            ],
+            "one_off_items": [
+                {"account_id": "main", "name": "Refund", "amount": -12.5, "date": "2026-12-12"}
+            ],
+            "cleared_transactions": [
+                "2026-12-10|main|[Fixed Payment] Rent|-600.00",
+                "2026-12-01|main|[Monthly Income] A | B|1850.00"
+            ]
+        })
+    }
+
+    #[test]
+    fn migrates_old_float_dollars_to_integer_cents() {
+        let mut v = legacy_json();
+        assert!(migrate_legacy_config(&mut v));
+        let cfg: FinanceConfig = serde_json::from_value(v).unwrap();
+        assert_eq!(cfg.version, CONFIG_VERSION);
+        assert_eq!(cfg.low_balance_threshold, 25_050);
+        assert_eq!(cfg.accounts[0].starting_balance, 120_000);
+        assert_eq!(cfg.accounts[1].starting_balance, 10);
+        assert_eq!(cfg.monthly_incomes[0].amount, 185_000);
+        assert_eq!(cfg.fixed_payments[0].amount, 2_499);
+        assert_eq!(cfg.transfers[0].amount, 3_333);
+        assert_eq!(cfg.one_off_items[0].amount, -1_250);
+        assert_eq!(cfg.cleared_transactions[0], "2026-12-10|main|[Fixed Payment] Rent|-60000");
+        // a label containing '|' still converts only the trailing amount
+        assert_eq!(cfg.cleared_transactions[1], "2026-12-01|main|[Monthly Income] A | B|185000");
+    }
+
+    #[test]
+    fn migration_is_not_applied_twice() {
+        let mut v = legacy_json();
+        assert!(migrate_legacy_config(&mut v));
+        let once = v.clone();
+        assert!(!migrate_legacy_config(&mut v));
+        assert_eq!(v, once);
+    }
+
+    #[test]
+    fn default_config_round_trips_as_integers() {
+        let cfg = FinanceConfig::default();
+        let text = serde_json::to_string_pretty(&cfg).unwrap();
+        assert!(text.contains("\"version\": 2"));
+        assert!(text.contains("185000"));
+        assert!(!text.contains("185000.0"));
+        let back: FinanceConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.monthly_incomes[0].amount, 185_000);
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(!migrate_legacy_config(&mut v));
+    }
+
+    #[test]
+    fn clear_key_uses_integer_cents() {
+        assert_eq!(
+            transaction_clear_key("2026-12-10", "main", "Rent", -60_000),
+            "2026-12-10|main|Rent|-60000"
+        );
+    }
 }
