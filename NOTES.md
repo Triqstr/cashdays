@@ -7,7 +7,9 @@ Config: set anchor_date once so projections run continuously year to year.
 Known future work: add #[serde(default)] before renaming any config field; the one-off / monthly / fixed / yearly / biweekly 
 loops use ui.push_id to avoid widget ID collisions.
 
-Need to add: Hide cleared on Transactions,  config-location change and the Flathub checks 
+Need to add: Hide cleared on Transactions,  config-location change and the Flathub checks, The Anchor Date needs to move to Agenda 
+after being set for the first time. In it's place should be a button that says Change Anchor Date, which allows one to change 
+the start date in case that feature may be needed. 
 
 
 
@@ -20,6 +22,11 @@ flatpak install --user -y ./Cashdays.flatpak
 Other projects: Appointments calendar, To do list, Money owed, weight loss tracker, 
 
 git log --oneline
+Start here
+Check Anchor Date to be sure it doesn't change.
+For Flathub, your app ID io.github.cashdays.Cashdays means the repo must live under a GitHub account or org named cashdays, 
+for example github.com/cashdays/cashdays. If your GitHub username is something else, we'd need to change the app ID or 
+create that org. Put this in your next chat so the manifest and metainfo are built on the right ID and repo URL.
 
 
 Use the prompt next!!!
