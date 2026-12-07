@@ -102,6 +102,10 @@ pub struct FinanceGuiApp {
     multi_scroll_y: f32,
     /// Text typed into the Anchor date box (committed to cfg only when valid).
     anchor_buf: String,
+    /// When true, the next Daily Balances frame scrolls the today row into view.
+    scroll_to_today: bool,
+    /// When true, the Agenda "Anchor Date" section is forced open on its next draw.
+    open_anchor_section: bool,
 
     new_account_name: String,
     new_account_starting: Cents,
@@ -208,6 +212,8 @@ impl FinanceGuiApp {
             tx_drag_anchor: None,
             multi_scroll_y: 0.0,
             anchor_buf,
+            scroll_to_today: true,
+            open_anchor_section: false,
 
             new_account_name: String::new(),
             new_account_starting: 0,
@@ -390,48 +396,62 @@ impl FinanceGuiApp {
         });
     }
 
-    /// Row two: Anchor date box on the left, "Donate>>>" text plus the app icon on the right.
+    /// Anchor date start of the projection (falls back to today if unset/invalid).
+    fn anchor_start(&self) -> CivilDate {
+        match &self.cfg.anchor_date {
+            Some(s) => CivilDate::parse_ymd(s).unwrap_or(self.today),
+            None => self.today,
+        }
+    }
+
+    /// Number of days to project from `start` so that `days_ahead` days beyond today are
+    /// always covered, even when the anchor date is far in the past.
+    fn horizon_days(&self, start: CivilDate) -> i64 {
+        let since_start = (self.today.to_days() - start.to_days()) as i64;
+        since_start.max(0) + self.days_ahead
+    }
+
+    /// Anchor date text box + "Today" button. Shared by the first-time prompt on Daily
+    /// Balances and the permanent home of the setting on the Agenda tab.
+    fn anchor_editor(&mut self, ui: &mut egui::Ui) {
+        ui.label("Anchor date:");
+        let edit = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.anchor_buf)
+                    .desired_width(110.0)
+                    .hint_text("YYYY-MM-DD"),
+            )
+            .on_hover_text(
+                "Date your starting balances are true as of (the day you set up your Main account).\n\
+                 Daily Balances always begin on this date.",
+            );
+        if edit.changed() {
+            let t = self.anchor_buf.trim().to_string();
+            if CivilDate::parse_ymd(&t).is_ok() {
+                self.cfg.anchor_date = Some(t);
+                self.needs_save = true;
+            }
+        }
+        if ui
+            .button("Today")
+            .on_hover_text("Anchor to today's date")
+            .clicked()
+        {
+            self.anchor_buf = self.today.fmt_ymd();
+            self.cfg.anchor_date = Some(self.anchor_buf.clone());
+            self.needs_save = true;
+        }
+        let t = self.anchor_buf.trim();
+        if !t.is_empty() && CivilDate::parse_ymd(t).is_err() {
+            ui.colored_label(egui::Color32::LIGHT_RED, "invalid date (use YYYY-MM-DD)");
+        } else if self.cfg.anchor_date.is_none() {
+            ui.label("(not set - starting from today)");
+        }
+    }
+
+    /// Row two: "Donate>>>" text plus the app icon on the right.
     fn draw_donate_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            // ── Anchor date ──
-            ui.label("Anchor date:");
-            let edit = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.anchor_buf)
-                        .desired_width(110.0)
-                        .hint_text("YYYY-MM-DD"),
-                )
-                .on_hover_text(
-                    "Date your starting balances are true as of. Leave blank to start from today.\n\
-                     Projections begin on this date, and Days Ahead counts from it.",
-                );
-            if edit.changed() {
-                let t = self.anchor_buf.trim().to_string();
-                if t.is_empty() {
-                    self.cfg.anchor_date = None;
-                    self.needs_save = true;
-                } else if CivilDate::parse_ymd(&t).is_ok() {
-                    self.cfg.anchor_date = Some(t);
-                    self.needs_save = true;
-                }
-            }
-            if ui.button("Today").on_hover_text("Anchor to today's date").clicked() {
-                self.anchor_buf = self.today.fmt_ymd();
-                self.cfg.anchor_date = Some(self.anchor_buf.clone());
-                self.needs_save = true;
-            }
-            if ui.button("Clear").on_hover_text("Start from today each time").clicked() {
-                self.anchor_buf.clear();
-                self.cfg.anchor_date = None;
-                self.needs_save = true;
-            }
-            let t = self.anchor_buf.trim();
-            if !t.is_empty() && CivilDate::parse_ymd(t).is_err() {
-                ui.colored_label(egui::Color32::LIGHT_RED, "invalid date (use YYYY-MM-DD)");
-            } else if self.cfg.anchor_date.is_none() {
-                ui.label("(starting from today)");
-            }
-
             // ── Donate (right side) ──
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Right-to-left: the first item added is the rightmost.
@@ -526,22 +546,45 @@ impl FinanceGuiApp {
             if ui.button("Save").clicked() {
                 self.save_config();
             }
+            ui.separator();
+            if self.cfg.anchor_date.is_none() {
+                // First-time setup: set the anchor right here.
+                self.anchor_editor(ui);
+            } else {
+                ui.label(format!(
+                    "Anchor: {}",
+                    self.cfg.anchor_date.clone().unwrap_or_default()
+                ));
+                if ui
+                    .button("Change Anchor Date")
+                    .on_hover_text("Open Agenda > Anchor Date")
+                    .clicked()
+                {
+                    self.tab = Tab::RulesAndGuides;
+                    self.open_anchor_section = true;
+                }
+            }
+            if ui
+                .button("Today")
+                .on_hover_text("Scroll to today's date")
+                .clicked()
+            {
+                self.scroll_to_today = true;
+            }
         });
 
         ui.separator();
 
-        let start = match &self.cfg.anchor_date {
-            Some(s) => CivilDate::parse_ymd(s).unwrap_or(self.today),
-            None => self.today,
-        };
+        let start = self.anchor_start();
+        let horizon = self.horizon_days(start);
         let threshold = self.cfg.low_balance_threshold;
 
         let rows_data: Result<Vec<AccountDailyRow>, String> =
-            project_total_balances(&self.cfg, self.today, start, self.days_ahead);
+            project_total_balances(&self.cfg, self.today, start, horizon);
         let single_data: Result<Vec<AccountDayEntry>, String> =
             if let Some(id) = &self.balance_filter_account_id {
                 if let Some(acc) = self.cfg.accounts.iter().find(|a| &a.id == id) {
-                    project_account_balances(&self.cfg, acc, self.today, start, self.days_ahead)
+                    project_account_balances(&self.cfg, acc, self.today, start, horizon)
                 } else {
                     Err("Account not found".to_string())
                 }
@@ -622,6 +665,9 @@ impl FinanceGuiApp {
             }
         };
         let mut clicked_date: Option<CivilDate> = None;
+        let want_scroll_today = self.scroll_to_today;
+        let mut did_scroll_today = false;
+        let mut today_clicked = false;
 
         // Two side-by-side scroll areas kept at the same vertical offset:
         //  - left: Date / Marker / Net / Total (stays put while scrolling sideways)
@@ -684,14 +730,24 @@ impl FinanceGuiApp {
                                             ui.ctx()
                                                 .set_cursor_icon(egui::CursorIcon::PointingHand);
                                         }
-                                        ui.add_sized(
-                                            [W_MARKER, ROW_H],
-                                            egui::Label::new(if row.is_today {
-                                                "TODAY"
-                                            } else {
-                                                ""
-                                            }),
-                                        );
+                                        if row.is_today {
+                                            if want_scroll_today {
+                                                dr.scroll_to_me(Some(egui::Align::Center));
+                                                did_scroll_today = true;
+                                            }
+                                            if ui
+                                                .add_sized(
+                                                    [W_MARKER, ROW_H],
+                                                    egui::Button::new("TODAY"),
+                                                )
+                                                .on_hover_text("Scroll to today")
+                                                .clicked()
+                                            {
+                                                today_clicked = true;
+                                            }
+                                        } else {
+                                            ui.add_sized([W_MARKER, ROW_H], egui::Label::new(""));
+                                        }
                                         ui.add_sized(
                                             [W_NET, ROW_H],
                                             egui::Label::new(fmt_signed(row.total_net_change)),
@@ -780,6 +836,18 @@ impl FinanceGuiApp {
             ui.ctx().request_repaint();
         }
 
+        if want_scroll_today {
+            // Done (or there is no today row inside the projection window).
+            self.scroll_to_today = false;
+            if did_scroll_today {
+                ui.ctx().request_repaint();
+            }
+        }
+        if today_clicked {
+            self.scroll_to_today = true;
+            ui.ctx().request_repaint();
+        }
+
         if let Some(d) = clicked_date {
             self.highlight_from = if self.highlight_from == Some(d) {
                 None
@@ -796,6 +864,8 @@ impl FinanceGuiApp {
         const W_BAL: f32 = 100.0;
         const ROW_H: f32 = 20.0;
         let highlight_color = egui::Color32::from_rgb(45, 85, 130);
+        let want_scroll_today = self.scroll_to_today;
+        let mut today_clicked = false;
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -848,10 +918,20 @@ impl FinanceGuiApp {
                         if dr.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        ui.add_sized(
-                            [W_MARKER, ROW_H],
-                            egui::Label::new(if row.is_today { "TODAY" } else { "" }),
-                        );
+                        if row.is_today {
+                            if want_scroll_today {
+                                dr.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            if ui
+                                .add_sized([W_MARKER, ROW_H], egui::Button::new("TODAY"))
+                                .on_hover_text("Scroll to today")
+                                .clicked()
+                            {
+                                today_clicked = true;
+                            }
+                        } else {
+                            ui.add_sized([W_MARKER, ROW_H], egui::Label::new(""));
+                        }
                         ui.add_sized(
                             [W_NET, ROW_H],
                             egui::Label::new(fmt_signed(row.net_change)),
@@ -874,14 +954,20 @@ impl FinanceGuiApp {
                 });
             }
         });
+
+        if want_scroll_today {
+            self.scroll_to_today = false;
+        }
+        if today_clicked {
+            self.scroll_to_today = true;
+            ui.ctx().request_repaint();
+        }
     }
 
     fn draw_transactions_tab(&mut self, ui: &mut egui::Ui) {
-        let start = match &self.cfg.anchor_date {
-            Some(s) => CivilDate::parse_ymd(s).unwrap_or(self.today),
-            None => self.today,
-        };
-        let end = start.add_days(self.days_ahead);
+        let start = self.anchor_start();
+        let horizon = self.horizon_days(start);
+        let end = start.add_days(horizon);
         let accounts_snapshot: Vec<(String, String)> = self
             .cfg
             .accounts
@@ -930,7 +1016,7 @@ impl FinanceGuiApp {
         ui.separator();
 
         let mut tx_list: Vec<(CivilDate, String, String, String, Cents)> = Vec::new();
-        for offset in 0..=self.days_ahead {
+        for offset in 0..=horizon {
             let d = start.add_days(offset);
             if let Ok(items) = all_items_on_date(&self.cfg, d) {
                 for tagged in items {
@@ -1259,6 +1345,23 @@ impl FinanceGuiApp {
         ui.separator();
 
         egui::ScrollArea::vertical().show(ui, |ui| {
+            // ─── Anchor Date ──────────────────────────────────────────
+            let mut anchor_header = egui::CollapsingHeader::new("Anchor Date");
+            if self.open_anchor_section {
+                anchor_header = anchor_header.open(Some(true));
+                self.open_anchor_section = false;
+            }
+            anchor_header.show(ui, |ui| {
+                ui.label(
+                    "The date your starting balances are true as of (the day your Main account was \
+                     set up). Daily Balances always begin on this date, then run through Days Ahead \
+                     beyond today. Only change it if you need to re-base your starting balances.",
+                );
+                ui.horizontal(|ui| {
+                    self.anchor_editor(ui);
+                });
+            });
+
             // ─── Accounts ─────────────────────────────────────────────
             ui.collapsing("Accounts", |ui| {
                 ui.label(
