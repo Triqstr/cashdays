@@ -7,3 +7,5 @@ build-dir/
 .flatpak-builder/
 finance_config.json
 *.bak-before-cents
+finance_config.json
+*.bak-before-cents
