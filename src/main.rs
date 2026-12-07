@@ -7,14 +7,54 @@ mod rules;
 
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use calendar::{local_today_date, print_perpetual_month, CivilDate};
 use guides::print_guide;
 use ledger::{print_daily_ledger, project_total_balances};
 use rules::{all_items_on_date, FinanceConfig};
 
-const CONFIG_PATH: &str = "finance_config.json";
+/// Legacy location: relative to the directory the app was launched from.
+const LEGACY_CONFIG_PATH: &str = "finance_config.json";
+const CONFIG_FILE_NAME: &str = "finance_config.json";
+
+/// Per-user data directory following the XDG spec. Inside Flatpak, `XDG_DATA_HOME` is
+/// `~/.var/app/<app-id>/data`, so no host filesystem access is needed.
+fn data_dir() -> PathBuf {
+    if let Some(x) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(x).join("cashdays");
+    }
+    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(".local/share/cashdays");
+    }
+    if let Some(appdata) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(appdata).join("Cashdays");
+    }
+    PathBuf::from(".")
+}
+
+/// Resolves the config path, creating the data directory and doing the one-time migration:
+/// if the new location has no config but `./finance_config.json` exists, copy it over
+/// (the original is left in place).
+fn resolve_config_path() -> Result<String, String> {
+    let dir = data_dir();
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create data directory '{}': {e}", dir.display()))?;
+    let target = dir.join(CONFIG_FILE_NAME);
+    if !target.exists() && Path::new(LEGACY_CONFIG_PATH).is_file() {
+        fs::copy(LEGACY_CONFIG_PATH, &target).map_err(|e| {
+            format!(
+                "Could not migrate '{LEGACY_CONFIG_PATH}' to '{}': {e}",
+                target.display()
+            )
+        })?;
+        println!(
+            "Copied existing '{LEGACY_CONFIG_PATH}' to '{}'.",
+            target.display()
+        );
+    }
+    Ok(target.to_string_lossy().into_owned())
+}
 
 fn load_or_init_config(path: &str) -> Result<FinanceConfig, String> {
     if !Path::new(path).exists() {
@@ -68,7 +108,8 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    let cfg = load_or_init_config(CONFIG_PATH)?;
+    let config_path = resolve_config_path()?;
+    let cfg = load_or_init_config(&config_path)?;
 
     let mut today = local_today_date();
     let mut positional = Vec::new();
@@ -102,7 +143,7 @@ fn run() -> Result<(), String> {
     }
 
     if positional.is_empty() && !force_cli {
-        return gui::run_gui(CONFIG_PATH.to_string(), cfg, today);
+        return gui::run_gui(config_path, cfg, today);
     }
 
     let cmd = positional.first().map(|s| s.as_str()).unwrap_or("balance");
