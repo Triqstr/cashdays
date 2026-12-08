@@ -216,7 +216,7 @@ impl FinanceGuiApp {
         let first_id = cfg.accounts[0].id.clone();
         let default_date = today.fmt_ymd();
         let anchor_buf = cfg.anchor_date.clone().unwrap_or_default();
-        Self {
+        let app = Self {
             config_path,
             cfg,
             today,
@@ -325,7 +325,101 @@ impl FinanceGuiApp {
             new_oneoff_name: "New Item".to_string(),
             new_oneoff_amount: 15000,
             new_oneoff_date: default_date,
+        };
+        // Keep the phone file fresh on every start (errors are ignored here).
+        let _ = app.export_lowest_balance();
+        app
+    }
+
+    /// Writes `export/lowest_balance.txt` next to the config file: the lowest end-of-day
+    /// balance of the account named "Main" for the rest of this month (from today on) and for
+    /// next month. Point Syncthing at the `export` folder only, so the config isn't synced.
+    /// The file is rewritten only when its text changes, to avoid needless syncing.
+    fn export_lowest_balance(&self) -> Result<(), String> {
+        let today = self.today;
+        let (ny, nm) = if today.month == 12 {
+            (today.year + 1, 1)
+        } else {
+            (today.year, today.month + 1)
+        };
+        let first_next = CivilDate::new(ny, nm, 1)?;
+        let end_this = CivilDate::new(today.year, today.month, days_in_month(today.year, today.month))?;
+        let end_next = CivilDate::new(ny, nm, days_in_month(ny, nm))?;
+
+        let mut out = String::new();
+        out.push_str("CASHDAYS - MAIN ACCOUNT\n");
+        out.push_str(&format!("Updated: {}\n\n", today.fmt_ymd()));
+
+        let main = self
+            .cfg
+            .accounts
+            .iter()
+            .find(|a| a.name.trim().eq_ignore_ascii_case("main"));
+        match main {
+            None => out.push_str("No account named \"Main\" was found.\n"),
+            Some(acc) => {
+                let start = self.anchor_start();
+                let span = end_next.to_days() - start.to_days();
+                let rows = project_account_balances(&self.cfg, acc, today, start, span)?;
+                let lowest = |from: CivilDate, to: CivilDate| -> Option<(Cents, CivilDate)> {
+                    rows.iter()
+                        .filter(|r| r.date >= from && r.date <= to)
+                        .min_by_key(|r| r.ending_balance)
+                        .map(|r| (r.ending_balance, r.date))
+                };
+                let threshold = self.cfg.low_balance_threshold;
+                let mut warn = false;
+
+                out.push_str(&format!(
+                    "LOWEST BALANCE THIS MONTH ({} {}, today onward)\n",
+                    month_name(today.month),
+                    today.year
+                ));
+                match lowest(today, end_this) {
+                    Some((bal, d)) => {
+                        out.push_str(&format!("  {} on {}\n\n", fmt_dollars(bal), d.fmt_ymd()));
+                        warn |= bal < threshold;
+                    }
+                    None => out.push_str("  (no projection - check the anchor date)\n\n"),
+                }
+
+                out.push_str(&format!(
+                    "LOWEST BALANCE NEXT MONTH ({} {})\n",
+                    month_name(nm),
+                    ny
+                ));
+                match lowest(first_next, end_next) {
+                    Some((bal, d)) => {
+                        out.push_str(&format!("  {} on {}\n\n", fmt_dollars(bal), d.fmt_ymd()));
+                        warn |= bal < threshold;
+                    }
+                    None => out.push_str("  (no projection - check the anchor date)\n\n"),
+                }
+
+                if let Some(r) = rows.iter().find(|r| r.date == today) {
+                    out.push_str(&format!("BALANCE TODAY: {}\n", fmt_dollars(r.ending_balance)));
+                }
+                if warn {
+                    out.push_str(&format!(
+                        "\nWARNING: below your warning level of {}\n",
+                        fmt_dollars(threshold)
+                    ));
+                }
+            }
         }
+
+        let dir = std::path::Path::new(&self.config_path)
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("export");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Could not create '{}': {e}", dir.display()))?;
+        let file = dir.join("lowest_balance.txt");
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(out.as_str()) {
+            std::fs::write(&file, out)
+                .map_err(|e| format!("Could not write '{}': {e}", file.display()))?;
+        }
+        Ok(())
     }
 
     fn apply_font_scale(&mut self, ctx: &egui::Context) {
@@ -370,6 +464,9 @@ impl FinanceGuiApp {
                 Ok(()) => {
                     self.status_msg = format!("Saved {}", self.config_path);
                     self.needs_save = false;
+                    if let Err(e) = self.export_lowest_balance() {
+                        self.status_msg = format!("Saved, but phone file failed: {e}");
+                    }
                 }
                 Err(e) => self.status_msg = format!("Save failed: {e}"),
             },
@@ -2904,6 +3001,9 @@ impl FinanceGuiApp {
                 ui.label(egui::RichText::new("Skipping a bill for one month").strong());
                 ui.label("Under Fixed Payments, add the specific date to the Skips list and click + Skip.");
                 ui.add_space(8.0);
+                ui.label(egui::RichText::new("Lowest-balance file for your phone").strong());
+                ui.label("Each time Cashdays starts or saves, it writes lowest_balance.txt to the \"export\" folder next to your config file. It lists the lowest end-of-day balance of the account named Main for the rest of this month and for next month. Point Syncthing at that export folder only. In the Flatpak it is ~/.var/app/io.github.cashdays.Cashdays/data/cashdays/export/. The file updates only when Cashdays runs on your computer, so check its \"Updated\" date.");
+                ui.add_space(8.0);
                 ui.label(egui::RichText::new("Yearly cleanup of One-Offs").strong());
                 ui.label("Daily Balances start from each account's starting balance on the Anchor Date and add everything after it, including One-Offs. Deleting a One-Off dated after the anchor changes your balances.");
                 ui.label("To tidy up once a year: 1) set each account's starting balance to your real bank balance, 2) use Change Anchor Date to move the anchor to that same date, 3) click \"Clear One-Off Entries Before Anchor Date\" at the bottom of Agenda. It removes only entries dated before the anchor, which no longer affect anything. Upcoming entries are kept.");
@@ -3308,4 +3408,29 @@ pub fn run_gui(config_path: String, cfg: FinanceConfig, today: CivilDate) -> Res
         }),
     )
     .map_err(|e| format!("GUI error: {e}"))
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn writes_lowest_balance_file_for_main() {
+        let dir = std::env::temp_dir().join(format!("cashdays_export_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("finance_config.json").to_string_lossy().into_owned();
+        let today = CivilDate::new(2026, 12, 7).unwrap();
+        // Default config: Main starts at $1,200.00 on the anchor/today.
+        let app = FinanceGuiApp::new(cfg_path, FinanceConfig::default(), today);
+        app.export_lowest_balance().unwrap();
+        let text = std::fs::read_to_string(dir.join("export/lowest_balance.txt")).unwrap();
+        // Dec 10 bill ($145) brings it to $1,055 before the Dec 11 paycheck.
+        assert!(text.contains("$1055.00 on 2026-12-10"), "{text}");
+        // January 1 pension is the lowest point of next month.
+        assert!(text.contains("$4780.00 on 2027-01-01"), "{text}");
+        assert!(text.contains("BALANCE TODAY: $1200.00"), "{text}");
+        assert!(text.contains("Updated: 2026-12-07"), "{text}");
+        println!("{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
