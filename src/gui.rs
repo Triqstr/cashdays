@@ -104,6 +104,15 @@ pub struct FinanceGuiApp {
     multi_scroll_x: f32,
     /// Content width of the right half's data, so the header can be padded to match.
     multi_content_w: f32,
+    /// Transactions tab: hide rows already marked cleared.
+    tx_hide_cleared: bool,
+    /// Transactions tab: text typed into the description search box.
+    tx_search: String,
+    /// Rows cleared while "Hide cleared" is on stay visible until the toggle is flipped.
+    tx_keep_visible: std::collections::HashSet<String>,
+    /// Transactions tab date range (text boxes; invalid text falls back to the default).
+    tx_from_buf: String,
+    tx_to_buf: String,
     /// Text typed into the Anchor date box (committed to cfg only when valid).
     anchor_buf: String,
     /// When true, the next Daily Balances frame scrolls the today row into view.
@@ -219,6 +228,11 @@ impl FinanceGuiApp {
             multi_scroll_y: 0.0,
             multi_scroll_x: 0.0,
             multi_content_w: 0.0,
+            tx_hide_cleared: false,
+            tx_search: String::new(),
+            tx_keep_visible: std::collections::HashSet::new(),
+            tx_from_buf: today.add_days(-7).fmt_ymd(),
+            tx_to_buf: today.add_days(45).fmt_ymd(),
             anchor_buf,
             scroll_to_today: true,
             open_anchor_section: false,
@@ -1003,9 +1017,15 @@ impl FinanceGuiApp {
     }
 
     fn draw_transactions_tab(&mut self, ui: &mut egui::Ui) {
-        let start = self.anchor_start();
-        let horizon = self.horizon_days(start);
-        let end = start.add_days(horizon);
+        let anchor = self.anchor_start();
+        let default_from = self.today.add_days(-7);
+        let default_to = self.today.add_days(self.days_ahead);
+        let from_parsed = CivilDate::parse_ymd(self.tx_from_buf.trim());
+        let to_parsed = CivilDate::parse_ymd(self.tx_to_buf.trim());
+        let range_bad = from_parsed.is_err() || to_parsed.is_err();
+        let start = from_parsed.unwrap_or(default_from);
+        let end = to_parsed.unwrap_or(default_to);
+        let span = ((end.to_days() - start.to_days()) as i64).min(3660);
         let accounts_snapshot: Vec<(String, String)> = self
             .cfg
             .accounts
@@ -1014,11 +1034,7 @@ impl FinanceGuiApp {
             .collect();
 
         ui.horizontal(|ui| {
-            ui.label(format!(
-                "Transactions {} to {}",
-                start.fmt_ymd(),
-                end.fmt_ymd()
-            ));
+            ui.strong("Transactions");
             ui.separator();
             ui.label("Account:");
             let selected = self
@@ -1051,15 +1067,123 @@ impl FinanceGuiApp {
                 self.save_config();
             }
         });
+
+        // ── Range + filter row ──
+        let today = self.today;
+        let days_ahead = self.days_ahead;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("From:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.tx_from_buf)
+                    .desired_width(95.0)
+                    .hint_text("YYYY-MM-DD"),
+            );
+            ui.label("To:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.tx_to_buf)
+                    .desired_width(95.0)
+                    .hint_text("YYYY-MM-DD"),
+            );
+            if ui
+                .button("Default")
+                .on_hover_text("7 days back through Days Ahead")
+                .clicked()
+            {
+                self.tx_from_buf = today.add_days(-7).fmt_ymd();
+                self.tx_to_buf = today.add_days(days_ahead).fmt_ymd();
+            }
+            if ui.button("This month").clicked() {
+                let first = CivilDate::new(today.year, today.month, 1).unwrap_or(today);
+                let last = CivilDate::new(
+                    today.year,
+                    today.month,
+                    days_in_month(today.year, today.month),
+                )
+                .unwrap_or(today);
+                self.tx_from_buf = first.fmt_ymd();
+                self.tx_to_buf = last.fmt_ymd();
+            }
+            if ui.button("Next 30 days").clicked() {
+                self.tx_from_buf = today.fmt_ymd();
+                self.tx_to_buf = today.add_days(30).fmt_ymd();
+            }
+            if ui
+                .button("All")
+                .on_hover_text("Anchor date through Days Ahead")
+                .clicked()
+            {
+                self.tx_from_buf = anchor.fmt_ymd();
+                self.tx_to_buf = today.add_days(days_ahead).fmt_ymd();
+            }
+            ui.separator();
+            ui.label("Search:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.tx_search)
+                    .desired_width(150.0)
+                    .hint_text("description or part of one"),
+            )
+            .on_hover_text(
+                "Shows only transactions whose description contains this text (not case \
+                 sensitive) and totals them below.",
+            );
+            if !self.tx_search.is_empty() && ui.button("x").on_hover_text("Clear search").clicked()
+            {
+                self.tx_search.clear();
+            }
+            ui.separator();
+            let mut hide = self.tx_hide_cleared;
+            if ui
+                .checkbox(&mut hide, "Hide cleared")
+                .on_hover_text(
+                    "Hide rows already marked cleared. Rows you clear right now stay visible \
+                     until you toggle this.",
+                )
+                .changed()
+            {
+                self.tx_hide_cleared = hide;
+                self.tx_keep_visible.clear();
+            }
+            if range_bad {
+                ui.colored_label(
+                    egui::Color32::LIGHT_RED,
+                    "invalid date (use YYYY-MM-DD) - showing default range",
+                );
+            } else if span < 0 {
+                ui.colored_label(egui::Color32::LIGHT_RED, "\"To\" is before \"From\"");
+            }
+        });
         ui.separator();
 
+        let cleared_set: std::collections::HashSet<&String> =
+            self.cfg.cleared_transactions.iter().collect();
+        let search_q = self.tx_search.trim().to_lowercase();
         let mut tx_list: Vec<(CivilDate, String, String, String, Cents)> = Vec::new();
-        for offset in 0..=horizon {
+        for offset in 0..=span {
             let d = start.add_days(offset);
             if let Ok(items) = all_items_on_date(&self.cfg, d) {
                 for tagged in items {
                     if let Some(filter) = &self.transaction_filter_account_id {
                         if &tagged.account_id != filter {
+                            continue;
+                        }
+                    }
+                    if !search_q.is_empty() {
+                        let desc = match tagged.item.label.find("] ") {
+                            Some(pos) => &tagged.item.label[pos + 2..],
+                            None => &tagged.item.label[..],
+                        };
+                        if !desc.to_lowercase().contains(&search_q) {
+                            continue;
+                        }
+                    }
+                    if self.tx_hide_cleared {
+                        let k = transaction_clear_key(
+                            &d.fmt_ymd(),
+                            &tagged.account_id,
+                            &tagged.item.label,
+                            tagged.item.delta,
+                        );
+                        if cleared_set.contains(&k) && !self.tx_keep_visible.contains(&k) {
                             continue;
                         }
                     }
@@ -1073,6 +1197,41 @@ impl FinanceGuiApp {
                     ));
                 }
             }
+        }
+
+        // ── Search totals: withdrawals, deposits and net of every matching row ──
+        if !search_q.is_empty() {
+            let mut match_dep: Cents = 0;
+            let mut match_wd: Cents = 0;
+            for (_, _, _, _, delta) in &tx_list {
+                if *delta >= 0 {
+                    match_dep += *delta;
+                } else {
+                    match_wd += *delta;
+                }
+            }
+            let match_net = match_dep + match_wd;
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("Matches for \"{}\": {}", self.tx_search.trim(), tx_list.len()));
+                ui.separator();
+                ui.colored_label(
+                    egui::Color32::LIGHT_RED,
+                    format!("Withdrawals: -{}", fmt_dollars(match_wd.abs())),
+                );
+                ui.separator();
+                ui.colored_label(
+                    egui::Color32::LIGHT_GREEN,
+                    format!("Deposits: +{}", fmt_dollars(match_dep)),
+                );
+                ui.separator();
+                ui.strong(format!(
+                    "Net: {}{}",
+                    if match_net >= 0 { "+" } else { "-" },
+                    fmt_dollars(match_net.abs())
+                ));
+                ui.label("(within the From/To range)");
+            });
+            ui.separator();
         }
 
         // ── Selection summary (drag across rows to sum amounts) ──
@@ -1126,78 +1285,113 @@ impl FinanceGuiApp {
         let mut drag_started_idx: Option<usize> = None;
         let mut clicked: Option<(usize, bool)> = None;
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("transactions_grid")
-                .striped(true)
-                .num_columns(5)
-                .spacing([20.0, 8.0])
-                .show(ui, |ui| {
-                    ui.strong("Cleared");
-                    ui.strong("Date");
-                    ui.strong("Account");
-                    ui.strong("Description");
-                    ui.strong("Amount");
-                    ui.end_row();
-
-                    if tx_list.is_empty() {
-                        ui.label("");
-                        ui.label("-");
-                        ui.label("-");
-                        ui.label("No transactions in this window.");
-                        ui.label("-");
-                        ui.end_row();
-                    }
-
-                    for (idx, (date, acct, account_id, label, delta)) in tx_list.into_iter().enumerate()
-                    {
-                        let date_str = date.fmt_ymd();
-                        let key = transaction_clear_key(&date_str, &account_id, &label, delta);
-                        let mut is_cleared = self.cfg.cleared_transactions.contains(&key);
-
-                        ui.push_id(("tx_clear", idx, &key), |ui| {
-                            if ui.checkbox(&mut is_cleared, "").changed() {
-                                if is_cleared {
-                                    if !self.cfg.cleared_transactions.contains(&key) {
-                                        self.cfg.cleared_transactions.push(key.clone());
-                                    }
-                                } else {
-                                    self.cfg.cleared_transactions.retain(|k| k != &key);
-                                }
-                                self.needs_save = true;
-                            }
+        // Header is part of the table but stays fixed; only the body scrolls.
+        let row_h = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body)) + 6.0;
+        let tx_empty = tx_list.is_empty();
+        egui_extras::TableBuilder::new(ui)
+            .striped(true)
+            .column(egui_extras::Column::auto().at_least(60.0))
+            .column(egui_extras::Column::auto().at_least(90.0))
+            .column(egui_extras::Column::auto().at_least(90.0))
+            .column(egui_extras::Column::remainder().at_least(120.0).clip(true))
+            .column(egui_extras::Column::auto().at_least(90.0))
+            .header(row_h, |mut header| {
+                for title in ["Cleared", "Date", "Account", "Description", "Amount"] {
+                    header.col(|ui| {
+                        ui.strong(title);
+                    });
+                }
+            })
+            .body(|mut body| {
+                if tx_empty {
+                    body.row(row_h, |mut row| {
+                        row.col(|_| {});
+                        row.col(|ui| {
+                            ui.label("-");
                         });
+                        row.col(|ui| {
+                            ui.label("-");
+                        });
+                        row.col(|ui| {
+                            ui.label("No transactions to show in this range.");
+                        });
+                        row.col(|ui| {
+                            ui.label("-");
+                        });
+                    });
+                }
 
-                        let is_sel = self.tx_selected.contains(&key);
+                for (idx, (date, acct, account_id, label, delta)) in tx_list.into_iter().enumerate()
+                {
+                    let date_str = date.fmt_ymd();
+                    let key = transaction_clear_key(&date_str, &account_id, &label, delta);
+                    let mut is_cleared = self.cfg.cleared_transactions.contains(&key);
+                    let is_sel = self.tx_selected.contains(&key);
 
-                        let r_date = tx_cell(ui, egui::RichText::new(date_str), is_sel);
-                        let r_acct = tx_cell(ui, egui::RichText::new(acct), is_sel);
-                        let clean = if let Some(pos) = label.find("] ") {
-                            &label[pos + 2..]
-                        } else {
-                            &label
-                        };
-                        let mut desc = egui::RichText::new(clean);
-                        if is_cleared {
-                            desc = desc.strikethrough();
-                        }
-                        let r_desc = tx_cell(ui, desc, is_sel);
+                    let mut r_date: Option<egui::Response> = None;
+                    let mut r_acct: Option<egui::Response> = None;
+                    let mut r_desc: Option<egui::Response> = None;
+                    let mut r_amt: Option<egui::Response> = None;
 
-                        let amount_str = if delta >= 0 {
-                            format!("+{}", fmt_dollars(delta))
-                        } else {
-                            format!("-{}", fmt_dollars(delta.abs()))
-                        };
-                        let color = if is_cleared {
-                            egui::Color32::GRAY
-                        } else if delta >= 0 {
-                            egui::Color32::LIGHT_GREEN
-                        } else {
-                            egui::Color32::LIGHT_RED
-                        };
-                        let r_amt =
-                            tx_cell(ui, egui::RichText::new(amount_str).color(color), is_sel);
-                        ui.end_row();
+                    body.row(row_h, |mut row| {
+                        row.col(|ui| {
+                            ui.push_id(("tx_clear", idx, &key), |ui| {
+                                if ui.checkbox(&mut is_cleared, "").changed() {
+                                    if is_cleared {
+                                        if !self.cfg.cleared_transactions.contains(&key) {
+                                            self.cfg.cleared_transactions.push(key.clone());
+                                        }
+                                        // Keep the row on screen until "Hide cleared" is toggled.
+                                        self.tx_keep_visible.insert(key.clone());
+                                    } else {
+                                        self.cfg.cleared_transactions.retain(|k| k != &key);
+                                    }
+                                    self.needs_save = true;
+                                }
+                            });
+                        });
+                        row.col(|ui| {
+                            r_date = Some(tx_cell(ui, egui::RichText::new(date_str.clone()), is_sel));
+                        });
+                        row.col(|ui| {
+                            r_acct = Some(tx_cell(ui, egui::RichText::new(acct.clone()), is_sel));
+                        });
+                        row.col(|ui| {
+                            let clean = if let Some(pos) = label.find("] ") {
+                                &label[pos + 2..]
+                            } else {
+                                &label[..]
+                            };
+                            let mut desc = egui::RichText::new(clean);
+                            if is_cleared {
+                                desc = desc.strikethrough();
+                            }
+                            r_desc = Some(tx_cell(ui, desc, is_sel));
+                        });
+                        row.col(|ui| {
+                            let amount_str = if delta >= 0 {
+                                format!("+{}", fmt_dollars(delta))
+                            } else {
+                                format!("-{}", fmt_dollars(delta.abs()))
+                            };
+                            let color = if is_cleared {
+                                egui::Color32::GRAY
+                            } else if delta >= 0 {
+                                egui::Color32::LIGHT_GREEN
+                            } else {
+                                egui::Color32::LIGHT_RED
+                            };
+                            r_amt = Some(tx_cell(
+                                ui,
+                                egui::RichText::new(amount_str).color(color),
+                                is_sel,
+                            ));
+                        });
+                    });
 
+                    if let (Some(r_date), Some(r_acct), Some(r_desc), Some(r_amt)) =
+                        (r_date, r_acct, r_desc, r_amt)
+                    {
                         row_keys.push(key.clone());
                         row_rects.push(r_date.rect.union(r_amt.rect));
                         for r in [&r_date, &r_acct, &r_desc, &r_amt] {
@@ -1205,12 +1399,12 @@ impl FinanceGuiApp {
                                 drag_started_idx = Some(idx);
                             }
                             if r.clicked() {
-                                clicked = Some((idx, ui.input(|i| i.modifiers.command)));
+                                clicked = Some((idx, r.ctx.input(|i| i.modifiers.command)));
                             }
                         }
                     }
-                });
-        });
+                }
+            });
 
         // ── Apply click / drag selection ──
         if let Some((i, ctrl)) = clicked {
@@ -1594,44 +1788,6 @@ impl FinanceGuiApp {
             // ─── One-Off ──────────────────────────────────────────────
             ui.collapsing("One-Off Deposits & Withdrawals", |ui| {
                 ui.label("A single deposit (+) or withdrawal (-) on a specific YYYY-MM-DD date.");
-                let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.one_off_items.iter_mut().enumerate() {
-                    ui.push_id(("oneoff", idx), |ui| {
-                        ui.horizontal(|ui| {
-                            let kind = if item.amount >= 0 {
-                                "Deposit"
-                            } else {
-                                "Withdrawal"
-                            };
-                            ui.label(format!("[{kind}]"));
-                            Self::account_dropdown(
-                                ui,
-                                ("oneoff_acc", idx),
-                                &accounts_snapshot,
-                                &mut item.account_id,
-                                &mut self.needs_save,
-                            );
-                            ui.text_edit_singleline(&mut item.name);
-                            ui.add(
-                                egui::DragValue::new(&mut item.amount)
-                                    .speed(500.0)
-                                    .custom_formatter(drag_fmt)
-                                    .custom_parser(drag_parse),
-                            );
-                            ui.label("Date:");
-                            ui.text_edit_singleline(&mut item.date);
-                            if ui.button("Remove").clicked() {
-                                remove_idx = Some(idx);
-                            }
-                        });
-                    });
-                }
-                if let Some(idx) = remove_idx {
-                    self.cfg.one_off_items.remove(idx);
-                    self.save_config();
-                }
-
-                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("Item:");
                     ui.text_edit_singleline(&mut self.new_oneoff_name);
@@ -1682,6 +1838,44 @@ impl FinanceGuiApp {
                         }
                     }
                 });
+                ui.separator();
+                ui.label("Newest entries first.");
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.one_off_items.iter_mut().enumerate().rev() {
+                    ui.push_id(("oneoff", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            let kind = if item.amount >= 0 {
+                                "Deposit"
+                            } else {
+                                "Withdrawal"
+                            };
+                            ui.label(format!("[{kind}]"));
+                            Self::account_dropdown(
+                                ui,
+                                ("oneoff_acc", idx),
+                                &accounts_snapshot,
+                                &mut item.account_id,
+                                &mut self.needs_save,
+                            );
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
+                            );
+                            ui.label("Date:");
+                            ui.text_edit_singleline(&mut item.date);
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.one_off_items.remove(idx);
+                    self.save_config();
+                }
             });
 
             // ─── Monthly Income ───────────────────────────────────────
