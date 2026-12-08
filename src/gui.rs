@@ -121,6 +121,8 @@ pub struct FinanceGuiApp {
     open_anchor_section: bool,
     /// Shows the "clear all one-off entries" confirmation popup.
     confirm_clear_oneoffs: bool,
+    /// Shows the "clear one-off entries dated before the anchor date" confirmation popup.
+    confirm_clear_past_oneoffs: bool,
 
     new_account_name: String,
     new_account_starting: Cents,
@@ -243,6 +245,7 @@ impl FinanceGuiApp {
             scroll_to_today: true,
             open_anchor_section: false,
             confirm_clear_oneoffs: false,
+            confirm_clear_past_oneoffs: false,
 
             new_account_name: String::new(),
             new_account_starting: 0,
@@ -2900,6 +2903,12 @@ impl FinanceGuiApp {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("Skipping a bill for one month").strong());
                 ui.label("Under Fixed Payments, add the specific date to the Skips list and click + Skip.");
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Yearly cleanup of One-Offs").strong());
+                ui.label("Daily Balances start from each account's starting balance on the Anchor Date and add everything after it, including One-Offs. Deleting a One-Off dated after the anchor changes your balances.");
+                ui.label("To tidy up once a year: 1) set each account's starting balance to your real bank balance, 2) use Change Anchor Date to move the anchor to that same date, 3) click \"Clear One-Off Entries Before Anchor Date\" at the bottom of Agenda. It removes only entries dated before the anchor, which no longer affect anything. Upcoming entries are kept.");
+                ui.label("Do steps 1 and 2 first. Clearing old One-Offs before re-basing will throw your balances off by their total.");
+                ui.label("\"Clear All One-Off Deposits & Withdrawals\" removes everything, including upcoming entries. Use it only when nothing upcoming is in the list.");
             });
 
             // ─── Danger zone ──────────────────────────────────────────
@@ -2907,6 +2916,40 @@ impl FinanceGuiApp {
             ui.separator();
             ui.add_space(6.0);
             let n_oneoffs = self.cfg.one_off_items.len();
+            let anchor_opt = self
+                .cfg
+                .anchor_date
+                .as_deref()
+                .and_then(|s| CivilDate::parse_ymd(s).ok());
+            let n_past = match anchor_opt {
+                Some(a) => self
+                    .cfg
+                    .one_off_items
+                    .iter()
+                    .filter(|i| CivilDate::parse_ymd(&i.date).map_or(false, |d| d < a))
+                    .count(),
+                None => 0,
+            };
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        n_past > 0,
+                        egui::Button::new("Clear One-Off Entries Before Anchor Date"),
+                    )
+                    .on_hover_text(
+                        "Removes only one-off entries dated before the anchor date. They no \
+                         longer affect any balance. Entries on or after the anchor date are kept.",
+                    )
+                    .clicked()
+                {
+                    self.confirm_clear_past_oneoffs = true;
+                }
+                match anchor_opt {
+                    Some(a) => ui.label(format!("({n_past} dated before {})", a.fmt_ymd())),
+                    None => ui.label("(set an Anchor Date first)"),
+                };
+            });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
@@ -2925,6 +2968,87 @@ impl FinanceGuiApp {
             });
             ui.add_space(8.0);
         });
+
+        if self.confirm_clear_past_oneoffs {
+            let anchor_opt = self
+                .cfg
+                .anchor_date
+                .as_deref()
+                .and_then(|s| CivilDate::parse_ymd(s).ok());
+            let mut close = false;
+            let mut wipe = false;
+            match anchor_opt {
+                None => close = true,
+                Some(a) => {
+                    let n = self
+                        .cfg
+                        .one_off_items
+                        .iter()
+                        .filter(|i| CivilDate::parse_ymd(&i.date).map_or(false, |d| d < a))
+                        .count();
+                    egui::Window::new("Clear old one-off entries?")
+                        .collapsible(false)
+                        .resizable(false)
+                        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                        .show(ui.ctx(), |ui| {
+                            ui.colored_label(
+                                egui::Color32::LIGHT_RED,
+                                format!(
+                                    "⚠ This will permanently delete {n} one-off entries dated \
+                                     before {}. This cannot be undone.",
+                                    a.fmt_ymd()
+                                ),
+                            );
+                            ui.label(
+                                "Safe only if your starting balances are already true as of the \
+                                 anchor date. Entries on or after the anchor date are kept.",
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button(
+                                        egui::RichText::new("Yes, delete them")
+                                            .color(egui::Color32::LIGHT_RED),
+                                    )
+                                    .clicked()
+                                {
+                                    wipe = true;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    close = true;
+                                }
+                            });
+                        });
+                    if wipe {
+                        let before = self.cfg.one_off_items.len();
+                        self.cfg
+                            .one_off_items
+                            .retain(|i| !CivilDate::parse_ymd(&i.date).map_or(false, |d| d < a));
+                        let removed = before - self.cfg.one_off_items.len();
+                        // Drop the matching "cleared" check marks (keys start with the date).
+                        self.cfg.cleared_transactions.retain(|k| {
+                            let is_oneoff = k.contains("|[One-Off Deposit] ")
+                                || k.contains("|[One-Off Withdrawal] ");
+                            let old = k
+                                .split('|')
+                                .next()
+                                .and_then(|d| CivilDate::parse_ymd(d).ok())
+                                .map_or(false, |d| d < a);
+                            !(is_oneoff && old)
+                        });
+                        self.status_msg = format!(
+                            "Deleted {removed} one-off entries dated before {}",
+                            a.fmt_ymd()
+                        );
+                        self.save_config();
+                        close = true;
+                    }
+                }
+            }
+            if close {
+                self.confirm_clear_past_oneoffs = false;
+            }
+        }
 
         if self.confirm_clear_oneoffs {
             let n = self.cfg.one_off_items.len();
