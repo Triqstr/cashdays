@@ -3003,6 +3003,33 @@ impl FinanceGuiApp {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Lowest-balance file for your phone").strong());
                 ui.label("Each time Cashdays starts or saves, it writes lowest_balance.txt to the \"export\" folder next to your config file. It lists the lowest end-of-day balance of the account named Main for the rest of this month and for next month. Point Syncthing at that export folder only. In the Flatpak it is ~/.var/app/io.github.cashdays.Cashdays/data/cashdays/export/. The file updates only when Cashdays runs on your computer, so check its \"Updated\" date.");
+                ui.add_space(4.0);
+                ui.collapsing("Syncing to your phone with Syncthing", |ui| {
+                    let step = |ui: &mut egui::Ui, title: &str| {
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new(title).strong());
+                    };
+                    step(ui, "1. Install and start Syncthing on your computer");
+                    ui.label("Run: sudo apt install syncthing, then: syncthing. Its control page opens in your browser at http://127.0.0.1:8384. To start it at every login: systemctl --user enable --now syncthing.service");
+
+                    step(ui, "2. Make sure the export folder exists");
+                    ui.label("Start Cashdays once. Then check that lowest_balance.txt is in ~/.var/app/io.github.cashdays.Cashdays/data/cashdays/export/ (without Flatpak: ~/.local/share/cashdays/export/).");
+
+                    step(ui, "3. Pair the two devices (skip if already paired)");
+                    ui.label("On the computer's Syncthing page choose Actions > Show ID. On the phone, in Syncthing-Fork, open the Devices tab, tap +, then scan the QR code or type the ID in and save. Back on the computer, click Add Device on the banner that appears.");
+
+                    step(ui, "4. Share the export folder from the computer");
+                    ui.label("Click Add Folder. Label: Cashdays export. Folder Path: the export folder from step 2 (type it in, it is hidden). On the Sharing tab tick your phone. On the Advanced tab set Folder Type to Send Only. Save. Share only this folder, so your config file is not synced.");
+
+                    step(ui, "5. Accept it on the phone");
+                    ui.label("Tap the notification offering the folder in Syncthing-Fork. Choose where to save it, for example Documents/Cashdays, and allow the storage permission if asked. Set the phone's folder type to Receive Only.");
+
+                    step(ui, "6. Open the file on the phone");
+                    ui.label("Open lowest_balance.txt in the Files app or any text app. Check its \"Updated\" date to see how fresh it is.");
+
+                    step(ui, "If it does not sync");
+                    ui.label("Both devices need Syncthing running. On the same Wi-Fi it syncs within seconds, otherwise it uses relays and is slower. In Syncthing-Fork check the Run conditions, since it may only run while charging or on Wi-Fi, and check that Android battery saver is not pausing it. Make sure the computer shows as connected on the phone's Devices tab.");
+                });
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Yearly cleanup of One-Offs").strong());
                 ui.label("Daily Balances start from each account's starting balance on the Anchor Date and add everything after it, including One-Offs. Deleting a One-Off dated after the anchor changes your balances.");
