@@ -10,3 +10,7 @@ finance_config.json
 *.bak-before-cents
 finance_config.json
 *.bak-before-cents
+repo/
+build-dir/
+.flatpak-builder/
+*.flatpak
