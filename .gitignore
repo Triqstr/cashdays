@@ -5,6 +5,7 @@ finance_config.json
 /target
 build-dir/
 .flatpak-builder/
+*.flatpak
 finance_config.json
 *.bak-before-cents
 finance_config.json
