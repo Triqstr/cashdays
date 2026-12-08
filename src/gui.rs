@@ -205,6 +205,12 @@ pub struct FinanceGuiApp {
 impl FinanceGuiApp {
     pub fn new(config_path: String, mut cfg: FinanceConfig, today: CivilDate) -> Self {
         cfg.ensure_accounts();
+        // First run with this feature: treat the current year as already handled, so the
+        // reminder first appears when the next year begins.
+        let seeded_reminder = cfg.reminder_dismissed_year.is_none();
+        if seeded_reminder {
+            cfg.reminder_dismissed_year = Some(today.year);
+        }
         let first_id = cfg.accounts[0].id.clone();
         let default_date = today.fmt_ymd();
         let anchor_buf = cfg.anchor_date.clone().unwrap_or_default();
@@ -218,7 +224,7 @@ impl FinanceGuiApp {
             cal_year: today.year,
             cal_month: today.month,
             status_msg: "Ready".to_string(),
-            needs_save: false,
+            needs_save: seeded_reminder,
             highlight_from: None,
             balance_filter_account_id: None,
             transaction_filter_account_id: None,
@@ -473,6 +479,57 @@ impl FinanceGuiApp {
     }
 
     /// Row two: "Donate>>>" text plus the app icon on the right.
+    /// True once a new calendar year has begun and the reminder hasn't been dismissed for it.
+    fn new_year_reminder_due(&self) -> bool {
+        self.cfg
+            .reminder_dismissed_year
+            .map_or(false, |y| y < self.today.year)
+    }
+
+    /// (number of fixed payments, number of other rules that have a From/To date set)
+    fn effective_date_counts(&self) -> (usize, usize) {
+        fn has(from: &Option<String>, to: &Option<String>) -> bool {
+            let set = |o: &Option<String>| o.as_ref().map_or(false, |s| !s.trim().is_empty());
+            set(from) || set(to)
+        }
+        let c = &self.cfg;
+        let others = c.monthly_incomes.iter().filter(|r| has(&r.from_date, &r.to_date)).count()
+            + c.semimonthly_incomes.iter().filter(|r| has(&r.from_date, &r.to_date)).count()
+            + c.weekly_incomes.iter().filter(|r| has(&r.from_date, &r.to_date)).count()
+            + c.yearly_payments.iter().filter(|r| has(&r.from_date, &r.to_date)).count()
+            + c.semiannual_payments.iter().filter(|r| has(&r.from_date, &r.to_date)).count()
+            + c.quarterly_payments.iter().filter(|r| has(&r.from_date, &r.to_date)).count()
+            + c.biweekly_incomes.iter().filter(|r| has(&r.from_date, &r.to_date)).count()
+            + c.biweekly_payments.iter().filter(|r| has(&r.from_date, &r.to_date)).count()
+            + c.social_security_incomes.iter().filter(|r| has(&r.from_date, &r.to_date)).count();
+        (c.fixed_payments.len(), others)
+    }
+
+    /// New-year reminder bar. Stays until the Dismiss button is clicked.
+    fn draw_reminder_bar(&mut self, ui: &mut egui::Ui) {
+        let (fixed, others) = self.effective_date_counts();
+        let year = self.today.year;
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(90, 70, 20))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("New year reminder ({year}):"));
+                    ui.label(format!(
+                        "reset your Fixed Payments ({fixed}) and the {others} other rule(s) with From/To \
+                         effective dates (COLA, rent increases, subscriptions)."
+                    ));
+                    if ui.button("Review in Agenda").clicked() {
+                        self.tab = Tab::RulesAndGuides;
+                    }
+                    if ui.button("Dismiss").clicked() {
+                        self.cfg.reminder_dismissed_year = Some(year);
+                        self.needs_save = true;
+                    }
+                });
+            });
+    }
+
     fn draw_donate_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             // ── Donate (right side) ──
@@ -3090,6 +3147,12 @@ impl eframe::App for FinanceGuiApp {
         egui::TopBottomPanel::top("donate_bar").show(ctx, |ui| {
             self.draw_donate_bar(ui);
         });
+        // Row below the donate bar: new-year reminder, shown on every tab until dismissed.
+        if self.new_year_reminder_due() {
+            egui::TopBottomPanel::top("reminder_bar").show(ctx, |ui| {
+                self.draw_reminder_bar(ui);
+            });
+        }
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.label(&self.status_msg);
         });
