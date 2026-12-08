@@ -71,6 +71,9 @@ pub struct FinanceConfig {
     pub one_off_items: Vec<OneOffItem>,
     #[serde(default)]
     pub cleared_transactions: Vec<String>,
+    /// Year for which the "new year: review effective dates" reminder was last dismissed.
+    #[serde(default)]
+    pub reminder_dismissed_year: Option<i32>,
     #[serde(default = "default_font_color")]
     pub font_color: [u8; 3],
     #[serde(default = "default_font_scale")]
@@ -191,6 +194,7 @@ impl Default for FinanceConfig {
             social_security_incomes: Vec::new(),
             one_off_items: Vec::new(),
             cleared_transactions: Vec::new(),
+            reminder_dismissed_year: None,
             font_color: default_font_color(),
             font_scale: default_font_scale(),
         }
