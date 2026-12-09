@@ -92,7 +92,7 @@ fn load_or_init_config(path: &str) -> Result<FinanceConfig, String> {
 }
 
 fn print_help() {
-    println!("Cashdays v0.1.0 - Personal Finance Calendar (Rust)");
+    println!("Cashdays v{} - Personal Finance Calendar (Rust)", env!("CARGO_PKG_VERSION"));
     println!("\nDefault:\n  cargo run                    Launch desktop GUI");
     println!("\nCLI Commands:");
     println!("  balance [--days N] [--all-days] [--today YYYY-MM-DD]");
