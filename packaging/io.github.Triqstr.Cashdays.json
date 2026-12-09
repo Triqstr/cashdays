@@ -1,5 +1,5 @@
 {
-  "app-id": "io.github.cashdays.Cashdays",
+  "app-id": "io.github.Triqstr.Cashdays",
   "runtime": "org.freedesktop.Platform",
   "runtime-version": "26.08",
   "sdk": "org.freedesktop.Sdk",
@@ -27,8 +27,8 @@
       "build-commands": [
         "cargo --offline build --release --locked",
         "install -Dm755 target/release/finance_cal /app/bin/cashdays",
-        "install -Dm644 packaging/io.github.cashdays.Cashdays.desktop /app/share/applications/io.github.cashdays.Cashdays.desktop",
-        "install -Dm644 packaging/cashdays-icon.png /app/share/icons/hicolor/256x256/apps/io.github.cashdays.Cashdays.png"
+        "install -Dm644 packaging/io.github.Triqstr.Cashdays.desktop /app/share/applications/io.github.Triqstr.Cashdays.desktop",
+        "install -Dm644 packaging/cashdays-icon.png /app/share/icons/hicolor/256x256/apps/io.github.Triqstr.Cashdays.png"
       ],
       "sources": [
         {
