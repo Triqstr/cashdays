@@ -107,7 +107,26 @@ pub fn month_name(month: u32) -> &'static str {
     }
 }
 
+/// Today's date in the local time zone, read straight from the C library (cheap enough to
+/// call on every frame, so a long-running tray app notices when midnight passes).
+#[cfg(unix)]
+fn local_today_from_libc() -> Option<CivilDate> {
+    // SAFETY: `time` and `localtime_r` are plain libc calls; `tm` is a zeroed output struct.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return None;
+        }
+        CivilDate::new(tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32).ok()
+    }
+}
+
 pub fn local_today_date() -> CivilDate {
+    #[cfg(unix)]
+    if let Some(d) = local_today_from_libc() {
+        return d;
+    }
     if let Ok(out) = Command::new("date").arg("+%Y-%m-%d").output() {
         if out.status.success() {
             if let Ok(s) = String::from_utf8(out.stdout) {
