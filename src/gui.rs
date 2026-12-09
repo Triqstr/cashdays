@@ -9,7 +9,7 @@ use crate::rules::{
     account_name, all_items_on_date, ss_wednesday_ordinal, transaction_clear_key, AccountInfo,
     BiweeklyIncomeRule, BiweeklyPaymentRule, FinanceConfig, FixedPaymentRule, MonthlyIncomeRule,
     OneOffItem, QuarterlyPaymentRule, SemiannualPaymentRule, SemimonthlyIncomeRule,
-    SocialSecurityRule, TransferRule, WeeklyIncomeRule, YearlyPaymentRule,
+    SocialSecurityRule, ThemeChoice, TransferRule, WeeklyIncomeRule, YearlyPaymentRule,
 };
 
 const DONATE_URL: &str = "https://ko-fi.com/futureflow";
@@ -55,10 +55,49 @@ fn make_account_id(existing: &[AccountInfo], base: &str) -> String {
     format!("account{}", existing.len() + 1)
 }
 
+/// Colors that must stay readable on both the dark and the light theme.
+mod pal {
+    use eframe::egui::Color32;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static DARK: AtomicBool = AtomicBool::new(true);
+
+    pub fn set_dark(dark: bool) {
+        DARK.store(dark, Ordering::Relaxed);
+    }
+    pub fn dark() -> bool {
+        DARK.load(Ordering::Relaxed)
+    }
+    fn pick(d: Color32, l: Color32) -> Color32 {
+        if dark() { d } else { l }
+    }
+    pub fn red() -> Color32 {
+        pick(Color32::LIGHT_RED, Color32::from_rgb(170, 25, 25))
+    }
+    pub fn green() -> Color32 {
+        pick(Color32::LIGHT_GREEN, Color32::from_rgb(20, 120, 40))
+    }
+    pub fn warn() -> Color32 {
+        pick(Color32::YELLOW, Color32::from_rgb(150, 100, 0))
+    }
+    pub fn muted() -> Color32 {
+        pick(Color32::GRAY, Color32::from_rgb(110, 110, 110))
+    }
+    pub fn highlight() -> Color32 {
+        pick(Color32::from_rgb(45, 85, 130), Color32::from_rgb(190, 215, 245))
+    }
+    pub fn banner_year() -> Color32 {
+        pick(Color32::from_rgb(90, 70, 20), Color32::from_rgb(255, 236, 179))
+    }
+    pub fn banner_bill() -> Color32 {
+        pick(Color32::from_rgb(120, 40, 40), Color32::from_rgb(255, 205, 205))
+    }
+}
+
 /// A transaction-table cell that can be clicked/dragged to select its row.
 fn tx_cell(ui: &mut egui::Ui, text: egui::RichText, selected: bool) -> egui::Response {
     let text = if selected {
-        text.background_color(egui::Color32::from_rgb(45, 85, 130))
+        text.background_color(pal::highlight())
     } else {
         text
     };
@@ -436,7 +475,13 @@ impl FinanceGuiApp {
 
     fn apply_font_scale(&mut self, ctx: &egui::Context) {
         self.cfg.font_scale = self.cfg.font_scale.clamp(0.8, 2.5);
+        let pref = match self.cfg.theme {
+            ThemeChoice::Light => egui::ThemePreference::Light,
+            ThemeChoice::Dark => egui::ThemePreference::Dark,
+        };
+        ctx.set_theme(pref);
         let mut style = (*ctx.style()).clone();
+        pal::set_dark(style.visuals.dark_mode);
         let base_body = 14.0 * self.cfg.font_scale;
         let base_heading = 20.0 * self.cfg.font_scale;
         let base_small = 12.0 * self.cfg.font_scale;
@@ -462,11 +507,34 @@ impl FinanceGuiApp {
             egui::FontId::new(base_body, egui::FontFamily::Monospace),
         );
 
-        style.visuals.override_text_color = Some(egui::Color32::from_rgb(
-            self.cfg.font_color[0],
-            self.cfg.font_color[1],
-            self.cfg.font_color[2],
-        ));
+        let c = if style.visuals.dark_mode {
+            self.cfg.font_color
+        } else {
+            self.cfg.font_color_light
+        };
+        if !style.visuals.dark_mode {
+            // Light mode uses the Snowblind Sunset colors.
+            let col = |r: u8, g: u8, b: u8| egui::Color32::from_rgb(r, g, b);
+            let background = col(205, 227, 236);
+            let panel = col(185, 211, 213);
+            let widget = col(151, 182, 175);
+            let accent = col(121, 163, 166);
+            let v = &mut style.visuals;
+            v.panel_fill = background;
+            v.window_fill = background;
+            v.extreme_bg_color = background;
+            v.faint_bg_color = panel;
+            v.widgets.noninteractive.bg_fill = panel;
+            v.widgets.noninteractive.weak_bg_fill = panel;
+            v.widgets.inactive.bg_fill = widget;
+            v.widgets.inactive.weak_bg_fill = widget;
+            v.widgets.hovered.bg_fill = accent;
+            v.widgets.hovered.weak_bg_fill = accent;
+            v.widgets.active.bg_fill = accent;
+            v.widgets.active.weak_bg_fill = accent;
+            v.selection.bg_fill = accent;
+        }
+        style.visuals.override_text_color = Some(egui::Color32::from_rgb(c[0], c[1], c[2]));
         ctx.set_style(style);
     }
 
@@ -503,9 +571,14 @@ impl FinanceGuiApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(format!("Today: {}", self.today.fmt_ymd()));
                 ui.separator();
+                let font_color = if pal::dark() {
+                    &mut self.cfg.font_color
+                } else {
+                    &mut self.cfg.font_color_light
+                };
                 if ui
-                    .color_edit_button_srgb(&mut self.cfg.font_color)
-                    .on_hover_text("Change font color")
+                    .color_edit_button_srgb(font_color)
+                    .on_hover_text("Change font color (dark and light mode each remember their own)")
                     .changed()
                 {
                     self.needs_save = true;
@@ -584,7 +657,7 @@ impl FinanceGuiApp {
         }
         let t = self.anchor_buf.trim();
         if !t.is_empty() && CivilDate::parse_ymd(t).is_err() {
-            ui.colored_label(egui::Color32::LIGHT_RED, "invalid date (use YYYY-MM-DD)");
+            ui.colored_label(pal::red(), "invalid date (use YYYY-MM-DD)");
         } else if self.cfg.anchor_date.is_none() {
             ui.label("(not set - starting from today)");
         }
@@ -622,7 +695,7 @@ impl FinanceGuiApp {
         let (fixed, others) = self.effective_date_counts();
         let year = self.today.year;
         egui::Frame::new()
-            .fill(egui::Color32::from_rgb(90, 70, 20))
+            .fill(pal::banner_year())
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -647,7 +720,7 @@ impl FinanceGuiApp {
     fn draw_bill_bar(&mut self, ui: &mut egui::Ui, bills: &[crate::reminders::DueBill]) {
         let text = crate::reminders::summary_line(bills, self.today);
         egui::Frame::new()
-            .fill(egui::Color32::from_rgb(120, 40, 40))
+            .fill(pal::banner_bill())
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -675,6 +748,21 @@ impl FinanceGuiApp {
                 self.allow_close = true;
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            ui.label("Theme:");
+            let before = self.cfg.theme;
+            egui::ComboBox::from_id_salt("theme_choice")
+                .selected_text(match self.cfg.theme {
+                    ThemeChoice::Light => "Light",
+                    ThemeChoice::Dark => "Dark",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.cfg.theme, ThemeChoice::Light, "Light");
+                    ui.selectable_value(&mut self.cfg.theme, ThemeChoice::Dark, "Dark");
+                });
+            if self.cfg.theme != before {
+                self.needs_save = true;
+            }
+            ui.separator();
             // ── Donate (right side) ──
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Right-to-left: the first item added is the rightmost.
@@ -828,7 +916,7 @@ impl FinanceGuiApp {
                 if !below.is_empty() {
                     let first = below.first().unwrap();
                     ui.colored_label(
-                        egui::Color32::LIGHT_RED,
+                        pal::red(),
                         format!(
                             "⚠ Total projected to drop below {} on {}.",
                             fmt_dollars(threshold),
@@ -845,7 +933,7 @@ impl FinanceGuiApp {
                 if !below.is_empty() {
                     let first = below.first().unwrap();
                     ui.colored_label(
-                        egui::Color32::LIGHT_RED,
+                        pal::red(),
                         format!(
                             "⚠ Projected to drop below {} on {}.",
                             fmt_dollars(threshold),
@@ -878,7 +966,7 @@ impl FinanceGuiApp {
         const W_NET: f32 = 80.0;
         const W_BAL: f32 = 100.0;
         const ROW_H: f32 = 20.0;
-        let highlight_color = egui::Color32::from_rgb(45, 85, 130);
+        let highlight_color = pal::highlight();
 
         let show_all = self.show_all_days;
         let hide_past = self.cfg.hide_past_dates;
@@ -991,7 +1079,7 @@ impl FinanceGuiApp {
                                         );
                                         let total_text = if below {
                                             egui::RichText::new(fmt_dollars(row.total_balance))
-                                                .color(egui::Color32::LIGHT_RED)
+                                                .color(pal::red())
                                                 .strong()
                                         } else {
                                             egui::RichText::new(fmt_dollars(row.total_balance))
@@ -1050,7 +1138,7 @@ impl FinanceGuiApp {
                                         for bal in &row.account_balances {
                                             let txt = if *bal < threshold {
                                                 egui::RichText::new(fmt_dollars(*bal))
-                                                    .color(egui::Color32::LIGHT_RED)
+                                                    .color(pal::red())
                                             } else {
                                                 egui::RichText::new(fmt_dollars(*bal))
                                             };
@@ -1123,7 +1211,7 @@ impl FinanceGuiApp {
         const W_NET: f32 = 80.0;
         const W_BAL: f32 = 100.0;
         const ROW_H: f32 = 20.0;
-        let highlight_color = egui::Color32::from_rgb(45, 85, 130);
+        let highlight_color = pal::highlight();
         let want_scroll_today = self.scroll_to_today;
         let mut today_clicked = false;
 
@@ -1202,7 +1290,7 @@ impl FinanceGuiApp {
                         );
                         let bal_text = if below {
                             egui::RichText::new(fmt_dollars(row.ending_balance))
-                                .color(egui::Color32::LIGHT_RED)
+                                .color(pal::red())
                                 .strong()
                         } else {
                             egui::RichText::new(fmt_dollars(row.ending_balance))
@@ -1357,11 +1445,11 @@ impl FinanceGuiApp {
             }
             if range_bad {
                 ui.colored_label(
-                    egui::Color32::LIGHT_RED,
+                    pal::red(),
                     "invalid date (use YYYY-MM-DD) - showing default range",
                 );
             } else if span < 0 {
-                ui.colored_label(egui::Color32::LIGHT_RED, "\"To\" is before \"From\"");
+                ui.colored_label(pal::red(), "\"To\" is before \"From\"");
             }
         });
         ui.separator();
@@ -1427,12 +1515,12 @@ impl FinanceGuiApp {
                 ui.strong(format!("Matches for \"{}\": {}", self.tx_search.trim(), tx_list.len()));
                 ui.separator();
                 ui.colored_label(
-                    egui::Color32::LIGHT_RED,
+                    pal::red(),
                     format!("Withdrawals: -{}", fmt_dollars(match_wd.abs())),
                 );
                 ui.separator();
                 ui.colored_label(
-                    egui::Color32::LIGHT_GREEN,
+                    pal::green(),
                     format!("Deposits: +{}", fmt_dollars(match_dep)),
                 );
                 ui.separator();
@@ -1470,12 +1558,12 @@ impl FinanceGuiApp {
                 ui.strong(format!("Selected: {sel_count}"));
                 ui.separator();
                 ui.colored_label(
-                    egui::Color32::LIGHT_GREEN,
+                    pal::green(),
                     format!("Income: +{}", fmt_dollars(sel_income)),
                 );
                 ui.separator();
                 ui.colored_label(
-                    egui::Color32::LIGHT_RED,
+                    pal::red(),
                     format!("Expenses: -{}", fmt_dollars(sel_expense.abs())),
                 );
                 ui.separator();
@@ -1587,11 +1675,11 @@ impl FinanceGuiApp {
                                 format!("-{}", fmt_dollars(delta.abs()))
                             };
                             let color = if is_cleared {
-                                egui::Color32::GRAY
+                                pal::muted()
                             } else if delta >= 0 {
-                                egui::Color32::LIGHT_GREEN
+                                pal::green()
                             } else {
-                                egui::Color32::LIGHT_RED
+                                pal::red()
                             };
                             r_amt = Some(tx_cell(
                                 ui,
@@ -1725,11 +1813,11 @@ impl FinanceGuiApp {
                     };
                     if is_today {
                         ui.colored_label(
-                            egui::Color32::YELLOW,
+                            pal::warn(),
                             egui::RichText::new(text).strong(),
                         );
                     } else if has_event {
-                        ui.colored_label(egui::Color32::LIGHT_GREEN, text);
+                        ui.colored_label(pal::green(), text);
                     } else {
                         ui.label(text);
                     }
@@ -1884,7 +1972,7 @@ impl FinanceGuiApp {
                 ui.label("Move money between accounts on a specific date. Transfers are net-zero for the total balance but affect individual account balances.");
                 if self.cfg.accounts.len() < 2 {
                     ui.colored_label(
-                        egui::Color32::YELLOW,
+                        pal::warn(),
                         "Add at least 2 accounts to create transfers.",
                     );
                 }
@@ -3057,7 +3145,7 @@ impl FinanceGuiApp {
                 ui.label("Under Fixed Payments, add the specific date to the Skips list and click + Skip.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Lowest-balance file for your phone").strong());
-                ui.label("Each time Cashdays starts or saves, it writes lowest_balance.txt to the \"export\" folder next to your config file. It lists the lowest end-of-day balance of the account named Main for the rest of this month and for next month. Point Syncthing at that export folder only. In the Flatpak it is ~/.var/app/io.github.cashdays.Cashdays/data/cashdays/export/. The file updates only when Cashdays runs on your computer, so check its \"Updated\" date.");
+                ui.label("Each time Cashdays starts or saves, it writes lowest_balance.txt to the \"export\" folder next to your config file. It lists the lowest end-of-day balance of the account named Main for the rest of this month and for next month. Point Syncthing at that export folder only. In the Flatpak it is ~/.var/app/io.github.Triqstr.Cashdays/data/cashdays/export/. The file updates only when Cashdays runs on your computer, so check its \"Updated\" date.");
                 ui.add_space(4.0);
                 ui.collapsing("Syncing to your phone with Syncthing", |ui| {
                     let step = |ui: &mut egui::Ui, title: &str| {
@@ -3068,7 +3156,7 @@ impl FinanceGuiApp {
                     ui.label("Run: sudo apt install syncthing, then: syncthing. Its control page opens in your browser at http://127.0.0.1:8384. To start it at every login: systemctl --user enable --now syncthing.service");
 
                     step(ui, "2. Make sure the export folder exists");
-                    ui.label("Start Cashdays once. Then check that lowest_balance.txt is in ~/.var/app/io.github.cashdays.Cashdays/data/cashdays/export/ (without Flatpak: ~/.local/share/cashdays/export/).");
+                    ui.label("Start Cashdays once. Then check that lowest_balance.txt is in ~/.var/app/io.github.Triqstr.Cashdays/data/cashdays/export/ (without Flatpak: ~/.local/share/cashdays/export/).");
 
                     step(ui, "3. Pair the two devices (skip if already paired)");
                     ui.label("On the computer's Syncthing page choose Actions > Show ID. On the phone, in Syncthing-Fork, open the Devices tab, tap +, then scan the QR code or type the ID in and save. Back on the computer, click Add Device on the banner that appears.");
@@ -3085,6 +3173,9 @@ impl FinanceGuiApp {
                     step(ui, "If it does not sync");
                     ui.label("Both devices need Syncthing running. On the same Wi-Fi it syncs within seconds, otherwise it uses relays and is slower. In Syncthing-Fork check the Run conditions, since it may only run while charging or on Wi-Fi, and check that Android battery saver is not pausing it. Make sure the computer shows as connected on the phone's Devices tab.");
                 });
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Light and dark theme").strong());
+                ui.label("Use the Theme box in the second row to choose Light or Dark. Light uses the soft blue-green Snowblind Sunset colors. The font color button changes the text color for the theme you are currently using, so dark and light mode each keep their own text color.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Bill reminders and the system tray").strong());
                 ui.label("From the day before a bill is due, a red line appears at the top of Cashdays and stays there until you click Dismiss (or mark the bill cleared on the Transactions tab). While it is showing, Cashdays also sends a desktop notification right away and then every hour. Dismissing the line stops the notifications. Reminders cover all withdrawals: fixed, yearly, quarterly, semiannual and biweekly payments and One-Off withdrawals. Deposits and transfers never remind. Only bills from the day this feature first ran onward are included.");
@@ -3148,7 +3239,7 @@ impl FinanceGuiApp {
                         n_oneoffs > 0,
                         egui::Button::new(
                             egui::RichText::new("Clear All One-Off Deposits & Withdrawals")
-                                .color(egui::Color32::LIGHT_RED),
+                                .color(pal::red()),
                         ),
                     )
                     .on_hover_text("Permanently delete every one-off entry you have added")
@@ -3184,7 +3275,7 @@ impl FinanceGuiApp {
                         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                         .show(ui.ctx(), |ui| {
                             ui.colored_label(
-                                egui::Color32::LIGHT_RED,
+                                pal::red(),
                                 format!(
                                     "⚠ This will permanently delete {n} one-off entries dated \
                                      before {}. This cannot be undone.",
@@ -3200,7 +3291,7 @@ impl FinanceGuiApp {
                                 if ui
                                     .button(
                                         egui::RichText::new("Yes, delete them")
-                                            .color(egui::Color32::LIGHT_RED),
+                                            .color(pal::red()),
                                     )
                                     .clicked()
                                 {
@@ -3252,7 +3343,7 @@ impl FinanceGuiApp {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ui.ctx(), |ui| {
                     ui.colored_label(
-                        egui::Color32::LIGHT_RED,
+                        pal::red(),
                         format!(
                             "⚠ This will permanently delete all {n} one-off deposits and \
                              withdrawals. This cannot be undone."
@@ -3264,7 +3355,7 @@ impl FinanceGuiApp {
                         if ui
                             .button(
                                 egui::RichText::new("Yes, delete them all")
-                                    .color(egui::Color32::LIGHT_RED),
+                                    .color(pal::red()),
                             )
                             .clicked()
                         {

@@ -177,7 +177,7 @@ fn send_notification(body: &str, count: usize) {
         .appname("Cashdays")
         .summary(title)
         .body(body)
-        .icon("io.github.cashdays.Cashdays")
+        .icon("io.github.Triqstr.Cashdays")
         .show();
 }
 
@@ -290,7 +290,7 @@ impl CashdaysTray {
 #[cfg(target_os = "linux")]
 impl ksni::Tray for CashdaysTray {
     fn id(&self) -> String {
-        "io.github.cashdays.Cashdays".into()
+        "io.github.Triqstr.Cashdays".into()
     }
     fn title(&self) -> String {
         "Cashdays".into()

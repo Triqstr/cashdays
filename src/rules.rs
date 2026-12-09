@@ -7,6 +7,23 @@ use crate::money::{legacy_dollars_to_cents, Cents};
 /// 2 = amounts are whole cents stored as integers.
 pub const CONFIG_VERSION: u32 = 2;
 
+/// Which color theme the window uses. Light uses the Snowblind Sunset colors.
+/// Older configs that say "system" or "custom" still load ("system" becomes Dark, the
+/// original look; "custom" becomes Light).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[serde(alias = "custom")]
+    Light,
+    #[default]
+    #[serde(alias = "system")]
+    Dark,
+}
+
+fn default_font_color_light() -> [u8; 3] {
+    [28, 36, 44]
+}
+
 fn default_font_color() -> [u8; 3] {
     [0x7c, 0xc8, 0xff]
 }
@@ -85,6 +102,11 @@ pub struct FinanceConfig {
     pub hide_past_dates: bool,
     #[serde(default = "default_font_color")]
     pub font_color: [u8; 3],
+    /// Text color used in light mode (font_color is used in dark mode).
+    #[serde(default = "default_font_color_light")]
+    pub font_color_light: [u8; 3],
+    #[serde(default)]
+    pub theme: ThemeChoice,
     #[serde(default = "default_font_scale")]
     pub font_scale: f32,
 }
@@ -208,6 +230,8 @@ impl Default for FinanceConfig {
             dismissed_reminders: Vec::new(),
             hide_past_dates: false,
             font_color: default_font_color(),
+            font_color_light: default_font_color_light(),
+            theme: ThemeChoice::Dark,
             font_scale: default_font_scale(),
         }
     }
