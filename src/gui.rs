@@ -766,6 +766,12 @@ impl FinanceGuiApp {
                 self.days_ahead = days_u32 as i64;
             }
             ui.checkbox(&mut self.show_all_days, "Show every day");
+            if ui
+                .checkbox(&mut self.cfg.hide_past_dates, "Hide past dates")
+                .changed()
+            {
+                self.needs_save = true;
+            }
             if ui.button("Save").clicked() {
                 self.save_config();
             }
@@ -875,9 +881,12 @@ impl FinanceGuiApp {
         let highlight_color = egui::Color32::from_rgb(45, 85, 130);
 
         let show_all = self.show_all_days;
+        let hide_past = self.cfg.hide_past_dates;
+        let today = self.today;
         let highlight_from = self.highlight_from;
         let visible: Vec<&AccountDailyRow> = rows
             .iter()
+            .filter(|r| !(hide_past && r.date < today))
             .filter(|r| show_all || r.is_today || !r.notes.is_empty())
             .collect();
         let fill_for = |date: CivilDate| -> egui::Color32 {
@@ -1144,6 +1153,9 @@ impl FinanceGuiApp {
             for row in rows {
                 let has_events = !row.notes.is_empty();
                 if !self.show_all_days && !row.is_today && !has_events {
+                    continue;
+                }
+                if self.cfg.hide_past_dates && row.date < self.today {
                     continue;
                 }
                 let is_highlighted = self.highlight_from.map_or(false, |h| row.date >= h);
