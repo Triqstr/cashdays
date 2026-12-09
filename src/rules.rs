@@ -80,6 +80,9 @@ pub struct FinanceConfig {
     /// Keys (same format as cleared transactions) of bills whose reminder was dismissed.
     #[serde(default)]
     pub dismissed_reminders: Vec<String>,
+    /// Daily Balances: hide rows dated before today.
+    #[serde(default)]
+    pub hide_past_dates: bool,
     #[serde(default = "default_font_color")]
     pub font_color: [u8; 3],
     #[serde(default = "default_font_scale")]
@@ -203,6 +206,7 @@ impl Default for FinanceConfig {
             reminder_dismissed_year: None,
             reminders_since: None,
             dismissed_reminders: Vec::new(),
+            hide_past_dates: false,
             font_color: default_font_color(),
             font_scale: default_font_scale(),
         }
