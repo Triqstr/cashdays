@@ -74,6 +74,12 @@ pub struct FinanceConfig {
     /// Year for which the "new year: review effective dates" reminder was last dismissed.
     #[serde(default)]
     pub reminder_dismissed_year: Option<i32>,
+    /// Bill reminders only cover bills dated on or after this day (set on first run).
+    #[serde(default)]
+    pub reminders_since: Option<String>,
+    /// Keys (same format as cleared transactions) of bills whose reminder was dismissed.
+    #[serde(default)]
+    pub dismissed_reminders: Vec<String>,
     #[serde(default = "default_font_color")]
     pub font_color: [u8; 3],
     #[serde(default = "default_font_scale")]
@@ -195,6 +201,8 @@ impl Default for FinanceConfig {
             one_off_items: Vec::new(),
             cleared_transactions: Vec::new(),
             reminder_dismissed_year: None,
+            reminders_since: None,
+            dismissed_reminders: Vec::new(),
             font_color: default_font_color(),
             font_scale: default_font_scale(),
         }

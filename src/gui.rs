@@ -78,6 +78,12 @@ enum Tab {
 }
 
 pub struct FinanceGuiApp {
+    tray: std::sync::Arc<crate::reminders::TrayShared>,
+    /// Set when the user really wants to quit (Quit button / tray Quit).
+    allow_close: bool,
+    window_hidden: bool,
+    /// True when started with --today, so the date never changes on its own.
+    today_fixed: bool,
     config_path: String,
     cfg: FinanceConfig,
     today: CivilDate,
@@ -207,6 +213,8 @@ pub struct FinanceGuiApp {
 impl FinanceGuiApp {
     pub fn new(config_path: String, mut cfg: FinanceConfig, today: CivilDate) -> Self {
         cfg.ensure_accounts();
+        // First run with bill reminders: only bills from today on get reminders.
+        let seeded_bills = crate::reminders::seed_since(&mut cfg, today);
         // First run with this feature: treat the current year as already handled, so the
         // reminder first appears when the next year begins.
         let seeded_reminder = cfg.reminder_dismissed_year.is_none();
@@ -217,6 +225,10 @@ impl FinanceGuiApp {
         let default_date = today.fmt_ymd();
         let anchor_buf = cfg.anchor_date.clone().unwrap_or_default();
         let app = Self {
+            tray: Default::default(),
+            allow_close: false,
+            window_hidden: false,
+            today_fixed: true,
             config_path,
             cfg,
             today,
@@ -226,7 +238,7 @@ impl FinanceGuiApp {
             cal_year: today.year,
             cal_month: today.month,
             status_msg: "Ready".to_string(),
-            needs_save: seeded_reminder,
+            needs_save: seeded_reminder || seeded_bills,
             highlight_from: None,
             balance_filter_account_id: None,
             transaction_filter_account_id: None,
@@ -630,8 +642,39 @@ impl FinanceGuiApp {
             });
     }
 
+    /// Bill reminder line. Stays on every tab until Dismiss is clicked (or the bill is
+    /// marked cleared on the Transactions tab).
+    fn draw_bill_bar(&mut self, ui: &mut egui::Ui, bills: &[crate::reminders::DueBill]) {
+        let text = crate::reminders::summary_line(bills, self.today);
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(120, 40, 40))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Bill reminder:");
+                    ui.label(text);
+                    if ui.button("Transactions").clicked() {
+                        self.tab = Tab::Transactions;
+                    }
+                    if ui.button("Dismiss").clicked() {
+                        crate::reminders::dismiss_all(&mut self.cfg, bills, self.today);
+                        self.needs_save = true;
+                    }
+                });
+            });
+    }
+
     fn draw_donate_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            if self.tray.online.load(std::sync::atomic::Ordering::SeqCst)
+                && ui
+                    .button("Quit")
+                    .on_hover_text("Closing the window keeps Cashdays in the system tray. Quit exits completely.")
+                    .clicked()
+            {
+                self.allow_close = true;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             // ── Donate (right side) ──
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Right-to-left: the first item added is the rightmost.
@@ -3031,6 +3074,16 @@ impl FinanceGuiApp {
                     ui.label("Both devices need Syncthing running. On the same Wi-Fi it syncs within seconds, otherwise it uses relays and is slower. In Syncthing-Fork check the Run conditions, since it may only run while charging or on Wi-Fi, and check that Android battery saver is not pausing it. Make sure the computer shows as connected on the phone's Devices tab.");
                 });
                 ui.add_space(8.0);
+                ui.label(egui::RichText::new("Bill reminders and the system tray").strong());
+                ui.label("From the day before a bill is due, a red line appears at the top of Cashdays and stays there until you click Dismiss (or mark the bill cleared on the Transactions tab). While it is showing, Cashdays also sends a desktop notification right away and then every hour. Dismissing the line stops the notifications. Reminders cover all withdrawals: fixed, yearly, quarterly, semiannual and biweekly payments and One-Off withdrawals. Deposits and transfers never remind. Only bills from the day this feature first ran onward are included.");
+                ui.label("Cashdays must be running to remind you. Closing the window hides it in the system tray when your desktop has a tray; right-click the tray icon for Show or Quit. Without a tray, closing the window quits as before.");
+                ui.collapsing("Which desktops are supported?", |ui| {
+                    ui.label("Notifications work on any desktop that has a notification service, which is nearly all of them: XFCE, KDE Plasma, GNOME, Cinnamon, MATE, LXQt, LXDE, Budgie, Pantheon, Deepin, and window managers that run a notification daemon such as dunst, mako or xfce4-notifyd.");
+                    ui.label("The tray icon needs a tray that supports the StatusNotifierItem standard. KDE Plasma, Cinnamon, MATE, LXQt, Budgie and Deepin have it built in. XFCE needs the \"Status Tray Plugin\" (or Notification Area) on a panel. GNOME needs the \"AppIndicator and KStatusNotifierItem Support\" extension. Window managers need a bar with a tray, such as waybar, polybar or tint2.");
+                    ui.label("Hiding the window: on X11 sessions the window disappears completely. On Wayland sessions apps cannot hide themselves, so closing minimizes the window instead. With no tray at all, closing quits and no reminders are sent until you start Cashdays again.");
+                    ui.label("Flatpak: the notification works through the standard portal. For the tray icon the Flatpak manifest needs: --talk-name=org.kde.StatusNotifierWatcher");
+                });
+                ui.add_space(8.0);
                 ui.label(egui::RichText::new("Yearly cleanup of One-Offs").strong());
                 ui.label("Daily Balances start from each account's starting balance on the Anchor Date and add everything after it, including One-Offs. Deleting a One-Off dated after the anchor changes your balances.");
                 ui.label("To tidy up once a year: 1) set each account's starting balance to your real bank balance, 2) use Change Anchor Date to move the anchor to that same date, 3) click \"Clear One-Off Entries Before Anchor Date\" at the bottom of Agenda. It removes only entries dated before the anchor, which no longer affect anything. Upcoming entries are kept.");
@@ -3389,7 +3442,40 @@ impl FinanceGuiApp {
 
 impl eframe::App for FinanceGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        use std::sync::atomic::Ordering;
         self.apply_font_scale(ctx);
+
+        // Keep the date current while the app stays open for days, and wake up periodically.
+        if !self.today_fixed {
+            let now = crate::calendar::local_today_date();
+            if now != self.today {
+                self.today = now;
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(30));
+
+        // Tray: show / quit requests, and closing the window hides it while a tray icon exists.
+        if self.tray.show_requested.swap(false, Ordering::SeqCst) {
+            self.window_hidden = false;
+        }
+        if self.tray.quit_requested.load(Ordering::SeqCst) {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_close
+            && self.tray.online.load(Ordering::SeqCst)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.window_hidden = true;
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                // Wayland apps cannot hide their own window; minimizing is the closest thing.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+        }
+        let due_bills = crate::reminders::due_bills(&self.cfg, self.today);
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             self.draw_top_bar(ui);
@@ -3399,6 +3485,11 @@ impl eframe::App for FinanceGuiApp {
             self.draw_donate_bar(ui);
         });
         // Row below the donate bar: new-year reminder, shown on every tab until dismissed.
+        if !due_bills.is_empty() {
+            egui::TopBottomPanel::top("bill_reminder_bar").show(ctx, |ui| {
+                self.draw_bill_bar(ui, &due_bills);
+            });
+        }
         if self.new_year_reminder_due() {
             egui::TopBottomPanel::top("reminder_bar").show(ctx, |ui| {
                 self.draw_reminder_bar(ui);
@@ -3420,7 +3511,13 @@ impl eframe::App for FinanceGuiApp {
     }
 }
 
-pub fn run_gui(config_path: String, cfg: FinanceConfig, today: CivilDate) -> Result<(), String> {
+pub fn run_gui(
+    config_path: String,
+    cfg: FinanceConfig,
+    today: CivilDate,
+    today_fixed: bool,
+) -> Result<(), String> {
+    crate::reminders::spawn_notifier(config_path.clone(), if today_fixed { Some(today) } else { None });
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
         ..Default::default()
@@ -3431,7 +3528,10 @@ pub fn run_gui(config_path: String, cfg: FinanceConfig, today: CivilDate) -> Res
         Box::new(move |cc| {
             // Needed so egui::Image can load the embedded PNG.
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            Ok(Box::new(FinanceGuiApp::new(config_path, cfg, today)))
+            let mut app = FinanceGuiApp::new(config_path, cfg, today);
+            app.today_fixed = today_fixed;
+            crate::reminders::spawn_tray(cc.egui_ctx.clone(), app.tray.clone());
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| format!("GUI error: {e}"))

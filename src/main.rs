@@ -3,6 +3,7 @@ mod guides;
 mod gui;
 mod ledger;
 mod money;
+mod reminders;
 mod rules;
 
 use std::env;
@@ -116,12 +117,14 @@ fn run() -> Result<(), String> {
     let mut days_ahead: i64 = 45;
     let mut show_all_days = false;
     let mut force_cli = false;
+    let mut today_fixed = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--cli" => force_cli = true,
             "--today" => {
+                today_fixed = true;
                 i += 1;
                 today = CivilDate::parse_ymd(
                     args.get(i).ok_or("--today requires YYYY-MM-DD")?
@@ -143,7 +146,7 @@ fn run() -> Result<(), String> {
     }
 
     if positional.is_empty() && !force_cli {
-        return gui::run_gui(config_path, cfg, today);
+        return gui::run_gui(config_path, cfg, today, today_fixed);
     }
 
     let cmd = positional.first().map(|s| s.as_str()).unwrap_or("balance");
