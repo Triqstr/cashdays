@@ -1,32 +1,30 @@
 app-id: io.github.Triqstr.Cashdays
 runtime: org.freedesktop.Platform
-runtime-version: "24.08"
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 sdk-extensions:
-- org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.rust-stable
 command: cashdays
-
 finish-args:
-- --share=ipc
-- --socket=fallback-x11
-- --socket=wayland
-- --device=dri
-- --filesystem=home
-
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.Notifications
 build-options:
-append-path: /usr/lib/sdk/rust-stable/bin
-env:
-CARGO_HOME: /run/build/cashdays/cargo
-
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/cashdays/cargo
 modules:
-- name: cashdays
-buildsystem: simple
-build-commands:
-  - cargo --offline build --release --locked
-  - install -Dm755 target/release/finance_cal /app/bin/cashdays
-  - install -Dm644 packaging/io.github.Triqstr.Cashdays.desktop /app/share/applications/io.github.Triqstr.Cashdays.desktop
-  - install -Dm644 packaging/cashdays-icon.png /app/share/icons/hicolor/256x256/apps/io.github.Triqstr.Cashdays.png
-sources:
-  - type: dir
-    path: ..
-  - ../cargo-sources.json
+  - name: cashdays
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/finance_cal /app/bin/cashdays
+      - install -Dm644 packaging/io.github.Triqstr.Cashdays.desktop /app/share/applications/io.github.Triqstr.Cashdays.desktop
+      - install -Dm644 packaging/cashdays-icon.png /app/share/icons/hicolor/256x256/apps/io.github.Triqstr.Cashdays.png
+    sources:
+      - type: dir
+        path: ..
+      - ../cargo-sources.json

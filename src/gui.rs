@@ -6,7 +6,7 @@ use crate::ledger::{
     project_account_balances, project_total_balances, AccountDailyRow, AccountDayEntry,
 };
 use crate::rules::{
-    account_name, all_items_on_date, ss_wednesday_ordinal, transaction_clear_key, AccountInfo,
+    account_name, all_items_on_date, keyed_items_on_date, ss_wednesday_ordinal, AccountInfo,
     BiweeklyIncomeRule, BiweeklyPaymentRule, FinanceConfig, FixedPaymentRule, MonthlyIncomeRule,
     OneOffItem, QuarterlyPaymentRule, SemiannualPaymentRule, SemimonthlyIncomeRule,
     SocialSecurityRule, ThemeChoice, TransferRule, WeeklyIncomeRule, YearlyPaymentRule,
@@ -247,6 +247,18 @@ pub struct FinanceGuiApp {
     new_oneoff_name: String,
     new_oneoff_amount: Cents,
     new_oneoff_date: String,
+
+    /// What the config file looked like when this window last read or wrote it. If it differs
+    /// at save time, another window changed it.
+    disk_stamp: crate::storage::Stamp,
+    /// Account whose Remove button was clicked, waiting for the user to confirm.
+    pending_remove_account: Option<String>,
+    /// In that dialog: the account to move the rules to, or None to delete them with it.
+    remove_move_to: Option<String>,
+    /// Another window changed the config file. Saving is paused until the user picks
+    /// Reload or Keep mine in the banner.
+    external_change: bool,
+    last_disk_check: std::time::Instant,
 }
 
 impl FinanceGuiApp {
@@ -263,6 +275,7 @@ impl FinanceGuiApp {
         let first_id = cfg.accounts[0].id.clone();
         let default_date = today.fmt_ymd();
         let anchor_buf = cfg.anchor_date.clone().unwrap_or_default();
+        let disk_stamp = crate::storage::stamp(&config_path);
         let app = Self {
             tray: Default::default(),
             allow_close: false,
@@ -376,6 +389,11 @@ impl FinanceGuiApp {
             new_oneoff_name: "New Item".to_string(),
             new_oneoff_amount: 15000,
             new_oneoff_date: default_date,
+            disk_stamp,
+            pending_remove_account: None,
+            remove_move_to: None,
+            external_change: false,
+            last_disk_check: std::time::Instant::now(),
         };
         // Keep the phone file fresh on every start (errors are ignored here).
         let _ = app.export_lowest_balance();
@@ -467,7 +485,7 @@ impl FinanceGuiApp {
             .map_err(|e| format!("Could not create '{}': {e}", dir.display()))?;
         let file = dir.join("lowest_balance.txt");
         if std::fs::read_to_string(&file).ok().as_deref() != Some(out.as_str()) {
-            std::fs::write(&file, out)
+            crate::storage::write_atomic(&file.to_string_lossy(), &out)
                 .map_err(|e| format!("Could not write '{}': {e}", file.display()))?;
         }
         Ok(())
@@ -538,19 +556,140 @@ impl FinanceGuiApp {
         ctx.set_style(style);
     }
 
+    /// Saves, unless another window changed the file and the user hasn't chosen yet.
     fn save_config(&mut self) {
-        match serde_json::to_string_pretty(&self.cfg) {
-            Ok(json) => match std::fs::write(&self.config_path, json) {
-                Ok(()) => {
-                    self.status_msg = format!("Saved {}", self.config_path);
-                    self.needs_save = false;
-                    if let Err(e) = self.export_lowest_balance() {
-                        self.status_msg = format!("Saved, but phone file failed: {e}");
-                    }
+        if self.external_change {
+            self.status_msg = "NOT SAVED: another Cashdays window changed the data file. \
+                Choose Reload or Keep mine in the red bar at the top."
+                .to_string();
+            return;
+        }
+        self.write_config();
+    }
+
+    /// Checks (at most every 2 seconds) whether another window changed the config file.
+    fn poll_external_change(&mut self) {
+        if self.external_change
+            || self.last_disk_check.elapsed() < std::time::Duration::from_secs(2)
+        {
+            return;
+        }
+        self.last_disk_check = std::time::Instant::now();
+        let now = crate::storage::stamp(&self.config_path);
+        if crate::storage::changed_externally(&self.disk_stamp, &now) {
+            self.external_change = true;
+        }
+    }
+
+    /// Throws away this window's unsaved edits and loads the file as it is now.
+    fn reload_config(&mut self) {
+        let loaded = std::fs::read_to_string(&self.config_path)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| {
+                serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string())
+            })
+            .and_then(|mut v| {
+                crate::rules::migrate_legacy_config(&mut v);
+                crate::rules::adopt_legacy_balance(&mut v);
+                serde_json::from_value::<FinanceConfig>(v).map_err(|e| e.to_string())
+            });
+        match loaded {
+            Ok(mut cfg) => {
+                cfg.ensure_accounts();
+                self.cfg = cfg;
+                self.disk_stamp = crate::storage::stamp(&self.config_path);
+                self.external_change = false;
+                self.needs_save = false;
+                self.anchor_buf = self.cfg.anchor_date.clone().unwrap_or_default();
+                let exists = |id: &Option<String>, cfg: &FinanceConfig| {
+                    id.as_ref().map_or(true, |i| cfg.accounts.iter().any(|a| &a.id == i))
+                };
+                if !exists(&self.balance_filter_account_id, &self.cfg) {
+                    self.balance_filter_account_id = None;
                 }
-                Err(e) => self.status_msg = format!("Save failed: {e}"),
-            },
-            Err(e) => self.status_msg = format!("Serialize failed: {e}"),
+                if !exists(&self.transaction_filter_account_id, &self.cfg) {
+                    self.transaction_filter_account_id = None;
+                }
+                if !self.cfg.accounts.iter().any(|a| a.id == self.add_to_account_id) {
+                    self.add_to_account_id = self.cfg.accounts[0].id.clone();
+                }
+                self.pending_remove_account = None;
+                self.status_msg = "Reloaded the data file changed by another window".to_string();
+            }
+            Err(e) => {
+                self.status_msg = format!("Could not reload ({e}); keeping what is on screen");
+            }
+        }
+    }
+
+    /// Red bar shown on every tab while another window's changes are waiting.
+    fn draw_conflict_bar(&mut self, ui: &mut egui::Ui) {
+        let mut reload = false;
+        let mut keep = false;
+        egui::Frame::new()
+            .fill(pal::banner_bill())
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(pal::red(), egui::RichText::new("Another Cashdays window changed your data.").strong());
+                    ui.label("Saving is paused here until you choose:");
+                    if ui
+                        .button("Reload")
+                        .on_hover_text("Discard this window's unsaved edits and load the file as it is now")
+                        .clicked()
+                    {
+                        reload = true;
+                    }
+                    if ui
+                        .button("Keep mine")
+                        .on_hover_text("Save this window's version over the file; the other version is kept as a copy")
+                        .clicked()
+                    {
+                        keep = true;
+                    }
+                });
+            });
+        if reload {
+            self.reload_config();
+        } else if keep {
+            self.external_change = false;
+            self.write_config();
+            self.needs_save = false;
+        }
+    }
+
+    fn write_config(&mut self) {
+        let json = match serde_json::to_string_pretty(&self.cfg) {
+            Ok(j) => j,
+            Err(e) => {
+                self.status_msg = format!("Serialize failed: {e}");
+                return;
+            }
+        };
+        // Warning, not an error: if another Cashdays window changed the file since this one
+        // read or wrote it, keep a copy of their version before replacing it.
+        let mut warning = String::new();
+        let now = crate::storage::stamp(&self.config_path);
+        if crate::storage::changed_externally(&self.disk_stamp, &now) {
+            warning = match crate::storage::keep_copy_of_disk_version(&self.config_path) {
+                Ok(copy) => format!(
+                    " WARNING: the file was changed by another window; its version was kept as {copy}."
+                ),
+                Err(e) => format!(
+                    " WARNING: the file was changed by another window and its version could not be kept ({e})."
+                ),
+            };
+        }
+        match crate::storage::write_atomic(&self.config_path, &json) {
+            Ok(()) => {
+                self.disk_stamp = crate::storage::stamp(&self.config_path);
+                self.status_msg = format!("Saved {}.{warning}", self.config_path);
+                self.needs_save = false;
+                if let Err(e) = self.export_lowest_balance() {
+                    self.status_msg = format!("Saved, but phone file failed: {e}.{warning}");
+                }
+            }
+            Err(e) => self.status_msg = format!("Save failed: {e}"),
         }
     }
 
@@ -760,6 +899,22 @@ impl FinanceGuiApp {
                     ui.selectable_value(&mut self.cfg.theme, ThemeChoice::Dark, "Dark");
                 });
             if self.cfg.theme != before {
+                self.needs_save = true;
+            }
+            ui.separator();
+            ui.label("Bill Reminders:");
+            if ui
+                .checkbox(&mut self.cfg.bill_banner_enabled, "Banner")
+                .on_hover_text("Show the bill reminder banner at the top of the window")
+                .changed()
+            {
+                self.needs_save = true;
+            }
+            if ui
+                .checkbox(&mut self.cfg.bill_notifications_enabled, "Notifications")
+                .on_hover_text("Send hourly desktop notifications while a bill is due")
+                .changed()
+            {
                 self.needs_save = true;
             }
             ui.separator();
@@ -1457,11 +1612,12 @@ impl FinanceGuiApp {
         let cleared_set: std::collections::HashSet<&String> =
             self.cfg.cleared_transactions.iter().collect();
         let search_q = self.tx_search.trim().to_lowercase();
-        let mut tx_list: Vec<(CivilDate, String, String, String, Cents)> = Vec::new();
+        // (date, account name, account id, label, amount, clear key)
+        let mut tx_list: Vec<(CivilDate, String, String, String, Cents, String)> = Vec::new();
         for offset in 0..=span {
             let d = start.add_days(offset);
-            if let Ok(items) = all_items_on_date(&self.cfg, d) {
-                for tagged in items {
+            if let Ok(items) = keyed_items_on_date(&self.cfg, d) {
+                for (tagged, key) in items {
                     if let Some(filter) = &self.transaction_filter_account_id {
                         if &tagged.account_id != filter {
                             continue;
@@ -1476,16 +1632,11 @@ impl FinanceGuiApp {
                             continue;
                         }
                     }
-                    if self.tx_hide_cleared {
-                        let k = transaction_clear_key(
-                            &d.fmt_ymd(),
-                            &tagged.account_id,
-                            &tagged.item.label,
-                            tagged.item.delta,
-                        );
-                        if cleared_set.contains(&k) && !self.tx_keep_visible.contains(&k) {
-                            continue;
-                        }
+                    if self.tx_hide_cleared
+                        && cleared_set.contains(&key)
+                        && !self.tx_keep_visible.contains(&key)
+                    {
+                        continue;
                     }
                     let acc_name = account_name(&self.cfg, &tagged.account_id).to_string();
                     tx_list.push((
@@ -1494,6 +1645,7 @@ impl FinanceGuiApp {
                         tagged.account_id,
                         tagged.item.label,
                         tagged.item.delta,
+                        key,
                     ));
                 }
             }
@@ -1503,7 +1655,7 @@ impl FinanceGuiApp {
         if !search_q.is_empty() {
             let mut match_dep: Cents = 0;
             let mut match_wd: Cents = 0;
-            for (_, _, _, _, delta) in &tx_list {
+            for (_, _, _, _, delta, _) in &tx_list {
                 if *delta >= 0 {
                     match_dep += *delta;
                 } else {
@@ -1538,9 +1690,8 @@ impl FinanceGuiApp {
         let mut sel_count = 0usize;
         let mut sel_income: Cents = 0;
         let mut sel_expense: Cents = 0;
-        for (date, _acct, account_id, label, delta) in &tx_list {
-            let key = transaction_clear_key(&date.fmt_ymd(), account_id, label, *delta);
-            if self.tx_selected.contains(&key) {
+        for (_date, _acct, _account_id, _label, delta, key) in &tx_list {
+            if self.tx_selected.contains(key) {
                 sel_count += 1;
                 if *delta >= 0 {
                     sel_income += *delta;
@@ -1621,10 +1772,10 @@ impl FinanceGuiApp {
                     });
                 }
 
-                for (idx, (date, acct, account_id, label, delta)) in tx_list.into_iter().enumerate()
+                for (idx, (date, acct, _account_id, label, delta, key)) in
+                    tx_list.into_iter().enumerate()
                 {
                     let date_str = date.fmt_ymd();
-                    let key = transaction_clear_key(&date_str, &account_id, &label, delta);
                     let mut is_cleared = self.cfg.cleared_transactions.contains(&key);
                     let is_sel = self.tx_selected.contains(&key);
 
@@ -1926,7 +2077,14 @@ impl FinanceGuiApp {
                     });
                 }
                 if let Some(id) = remove_id {
-                    self.remove_account(&id);
+                    // Nothing changes until the user confirms in the dialog.
+                    self.remove_move_to = self
+                        .cfg
+                        .accounts
+                        .iter()
+                        .find(|a| a.id != id)
+                        .map(|a| a.id.clone());
+                    self.pending_remove_account = Some(id);
                 }
 
                 ui.add_space(6.0);
@@ -3443,91 +3601,134 @@ impl FinanceGuiApp {
         });
     }
 
-    fn remove_account(&mut self, acc_id: &str) {
-        if self.cfg.accounts.len() <= 1 {
-            self.status_msg = "Cannot remove the last account".to_string();
+    /// Confirmation window for the Remove button on the Accounts list. The user picks what
+    /// happens to the account's rules: move them to another account, or delete them.
+    fn draw_remove_account_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.pending_remove_account.clone() else {
             return;
-        }
-        let fallback = self
+        };
+        let Some(name) = self
             .cfg
             .accounts
             .iter()
-            .find(|a| a.id != acc_id)
+            .find(|a| a.id == id)
+            .map(|a| a.name.clone())
+        else {
+            self.pending_remove_account = None;
+            return;
+        };
+        let others: Vec<(String, String)> = self
+            .cfg
+            .accounts
+            .iter()
+            .filter(|a| a.id != id)
             .map(|a| (a.id.clone(), a.name.clone()))
-            .unwrap();
-        let mut moved = 0;
-        for r in &mut self.cfg.monthly_incomes {
-            if r.account_id == acc_id {
-                r.account_id = fallback.0.clone();
-                moved += 1;
+            .collect();
+        if others.is_empty() {
+            self.pending_remove_account = None;
+            return;
+        }
+        // Keep the choice valid (for example if the chosen account disappeared).
+        if let Some(t) = &self.remove_move_to {
+            if !others.iter().any(|(oid, _)| oid == t) {
+                self.remove_move_to = Some(others[0].0.clone());
             }
         }
-        for r in &mut self.cfg.semimonthly_incomes {
-            if r.account_id == acc_id {
-                r.account_id = fallback.0.clone();
-                moved += 1;
-            }
+        let (rules, transfers) = crate::rules::account_usage(&self.cfg, &id);
+        let mut confirm = false;
+        let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        egui::Window::new("Remove account?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("Remove the account \"{name}\"?"));
+                ui.add_space(4.0);
+                if rules == 0 {
+                    ui.label("No rules or one-off items use this account.");
+                } else {
+                    ui.label(format!(
+                        "{rules} rule(s) and one-off item(s) use this account. What should happen to them?"
+                    ));
+                    let selected = match &self.remove_move_to {
+                        Some(t) => format!(
+                            "Move to {}",
+                            others
+                                .iter()
+                                .find(|(oid, _)| oid == t)
+                                .map(|(_, n)| n.as_str())
+                                .unwrap_or("?")
+                        ),
+                        None => "Delete them with the account".to_string(),
+                    };
+                    egui::ComboBox::from_id_salt("remove_move_to")
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            for (oid, oname) in &others {
+                                ui.selectable_value(
+                                    &mut self.remove_move_to,
+                                    Some(oid.clone()),
+                                    format!("Move to {oname}"),
+                                );
+                            }
+                            ui.selectable_value(
+                                &mut self.remove_move_to,
+                                None,
+                                "Delete them with the account",
+                            );
+                        });
+                    if self.remove_move_to.is_none() {
+                        ui.colored_label(
+                            pal::red(),
+                            format!("{rules} rule(s)/item(s) will be permanently deleted."),
+                        );
+                    } else {
+                        ui.label("The account they move to will show them in its forecast.");
+                    }
+                }
+                ui.label(format!(
+                    "{transfers} transfer(s) involving this account will be deleted."
+                ));
+                ui.label("The change is saved right away. A copy of the current file is kept first.");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Remove account").clicked() {
+                        confirm = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if confirm {
+            self.pending_remove_account = None;
+            let backup = format!("{}.bak-before-account-removal", self.config_path);
+            let _ = std::fs::copy(&self.config_path, backup);
+            let target = self.remove_move_to.clone();
+            self.remove_account(&id, target.as_deref());
+        } else if cancel {
+            self.pending_remove_account = None;
         }
-        for r in &mut self.cfg.weekly_incomes {
-            if r.account_id == acc_id {
-                r.account_id = fallback.0.clone();
-                moved += 1;
+    }
+
+    fn remove_account(&mut self, acc_id: &str, move_to: Option<&str>) {
+        let moved_name = move_to.and_then(|id| {
+            self.cfg
+                .accounts
+                .iter()
+                .find(|a| a.id == id)
+                .map(|a| a.name.clone())
+        });
+        let report = match crate::rules::remove_account(&mut self.cfg, acc_id, move_to) {
+            Ok(r) => r,
+            Err(e) => {
+                self.status_msg = e;
+                return;
             }
-        }
-        for r in &mut self.cfg.fixed_payments {
-            if r.account_id == acc_id {
-                r.account_id = fallback.0.clone();
-                moved += 1;
-            }
-        }
-        for r in &mut self.cfg.yearly_payments {
-            if r.account_id == acc_id {
-                r.account_id = fallback.0.clone();
-                moved += 1;
-            }
-        }
-        for r in &mut self.cfg.semiannual_payments {
-            if r.account_id == acc_id {
-                r.account_id = fallback.0.clone();
-                moved += 1;
-            }
-        }
-        for r in &mut self.cfg.quarterly_payments {
-            if r.account_id == acc_id {
-                r.account_id = fallback.0.clone();
-                moved += 1;
-            }
-        }
-        for r in &mut self.cfg.biweekly_incomes {
-            if r.account_id == acc_id {
-                r.account_id = fallback.0.clone();
-                moved += 1;
-            }
-        }
-        for r in &mut self.cfg.biweekly_payments {
-            if r.account_id == acc_id {
-                r.account_id = fallback.0.clone();
-                moved += 1;
-            }
-        }
-        for r in &mut self.cfg.social_security_incomes {
-            if r.account_id == acc_id {
-                r.account_id = fallback.0.clone();
-                moved += 1;
-            }
-        }
-        for r in &mut self.cfg.one_off_items {
-            if r.account_id == acc_id {
-                r.account_id = fallback.0.clone();
-                moved += 1;
-            }
-        }
-        self.cfg
-            .transfers
-            .retain(|t| t.from_account != acc_id && t.to_account != acc_id);
-        self.cfg.accounts.retain(|a| a.id != acc_id);
+        };
+        let fallback = self.cfg.accounts[0].id.clone();
         if self.add_to_account_id == acc_id {
-            self.add_to_account_id = fallback.0.clone();
+            self.add_to_account_id = fallback;
         }
         if self.balance_filter_account_id.as_deref() == Some(acc_id) {
             self.balance_filter_account_id = None;
@@ -3535,10 +3736,16 @@ impl FinanceGuiApp {
         if self.transaction_filter_account_id.as_deref() == Some(acc_id) {
             self.transaction_filter_account_id = None;
         }
-        self.status_msg = format!(
-            "Removed account; moved {moved} rules to '{}'",
-            fallback.1
-        );
+        self.status_msg = match moved_name {
+            Some(n) => format!(
+                "Removed account; moved {} rules to '{n}'",
+                report.rules_affected
+            ),
+            None => format!(
+                "Removed account; deleted {} rules with it",
+                report.rules_affected
+            ),
+        };
         self.save_config();
     }
 }
@@ -3578,6 +3785,7 @@ impl eframe::App for FinanceGuiApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             }
         }
+        self.poll_external_change();
         let due_bills = crate::reminders::due_bills(&self.cfg, self.today);
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
@@ -3587,8 +3795,14 @@ impl eframe::App for FinanceGuiApp {
         egui::TopBottomPanel::top("donate_bar").show(ctx, |ui| {
             self.draw_donate_bar(ui);
         });
+        // Another window changed the data file: shown on every tab until the user chooses.
+        if self.external_change {
+            egui::TopBottomPanel::top("conflict_bar").show(ctx, |ui| {
+                self.draw_conflict_bar(ui);
+            });
+        }
         // Row below the donate bar: new-year reminder, shown on every tab until dismissed.
-        if !due_bills.is_empty() {
+        if self.cfg.bill_banner_enabled && !due_bills.is_empty() {
             egui::TopBottomPanel::top("bill_reminder_bar").show(ctx, |ui| {
                 self.draw_bill_bar(ui, &due_bills);
             });
@@ -3598,6 +3812,7 @@ impl eframe::App for FinanceGuiApp {
                 self.draw_reminder_bar(ui);
             });
         }
+        self.draw_remove_account_dialog(ctx);
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.label(&self.status_msg);
         });

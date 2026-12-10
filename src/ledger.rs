@@ -163,3 +163,213 @@ pub fn print_daily_ledger(rows: &[AccountDailyRow], show_all_days: bool) {
     }
     println!();
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::{FixedPaymentRule, OneOffItem, TransferRule};
+
+    fn d(y: i32, m: u32, day: u32) -> CivilDate {
+        CivilDate::new(y, m, day).unwrap()
+    }
+
+    /// A config with the given accounts (id, starting balance) and no rules at all.
+    fn empty_cfg(accounts: &[(&str, Cents)]) -> FinanceConfig {
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts = accounts
+            .iter()
+            .map(|(id, bal)| AccountInfo {
+                id: id.to_string(),
+                name: id.to_string(),
+                starting_balance: *bal,
+            })
+            .collect();
+        cfg.monthly_incomes.clear();
+        cfg.fixed_payments.clear();
+        cfg.yearly_payments.clear();
+        cfg.biweekly_incomes.clear();
+        cfg
+    }
+
+    fn transfer(from: &str, to: &str, amount: Cents, date: &str) -> TransferRule {
+        TransferRule {
+            name: "t".into(),
+            from_account: from.into(),
+            to_account: to.into(),
+            amount,
+            date: date.into(),
+        }
+    }
+
+    #[test]
+    fn default_config_december_by_hand() {
+        // Start $1,200. Dec 1 pension +1850, Dec 10 utilities -145, Dec 11 paycheck +950,
+        // Dec 20 phone -25, Dec 25 paycheck +950.
+        let cfg = FinanceConfig::default();
+        let rows = project_total_balances(&cfg, d(2026, 12, 9), d(2026, 12, 1), 30).unwrap();
+        assert_eq!(rows.len(), 31, "one row per day, both ends included");
+        let bal = |day: u32| rows[(day - 1) as usize].total_balance;
+        assert_eq!(bal(1), 120_000 + 185_000);
+        assert_eq!(bal(9), 305_000);
+        assert_eq!(bal(10), 305_000 - 14_500);
+        assert_eq!(bal(11), 290_500 + 95_000);
+        assert_eq!(bal(19), 385_500);
+        assert_eq!(bal(20), 385_500 - 2_500);
+        assert_eq!(bal(25), 383_000 + 95_000);
+        assert_eq!(bal(31), 478_000);
+    }
+
+    #[test]
+    fn each_row_balance_is_previous_plus_net_change() {
+        let cfg = FinanceConfig::default();
+        let rows = project_total_balances(&cfg, d(2026, 12, 9), d(2026, 12, 1), 60).unwrap();
+        let mut prev = 120_000;
+        for r in &rows {
+            assert_eq!(r.total_balance, prev + r.total_net_change, "on {}", r.date.fmt_ymd());
+            prev = r.total_balance;
+        }
+    }
+
+    #[test]
+    fn rows_are_consecutive_days_and_mark_today_once() {
+        let cfg = FinanceConfig::default();
+        let rows = project_total_balances(&cfg, d(2026, 12, 9), d(2026, 12, 1), 20).unwrap();
+        for (i, r) in rows.iter().enumerate() {
+            assert_eq!(r.date, d(2026, 12, 1).add_days(i as i64));
+        }
+        let todays: Vec<_> = rows.iter().filter(|r| r.is_today).collect();
+        assert_eq!(todays.len(), 1);
+        assert_eq!(todays[0].date, d(2026, 12, 9));
+    }
+
+    #[test]
+    fn zero_days_ahead_gives_just_the_start_day() {
+        let cfg = FinanceConfig::default();
+        let rows = project_total_balances(&cfg, d(2026, 12, 9), d(2026, 12, 1), 0).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_balance, 305_000);
+    }
+
+    #[test]
+    fn real_zero_balance_projects_from_zero() {
+        let cfg = empty_cfg(&[("main", 0)]);
+        let rows = project_total_balances(&cfg, d(2026, 12, 9), d(2026, 12, 1), 3).unwrap();
+        assert!(rows.iter().all(|r| r.total_balance == 0));
+    }
+
+    #[test]
+    fn balance_can_go_negative() {
+        let mut cfg = empty_cfg(&[("main", 5_000)]);
+        cfg.one_off_items.push(OneOffItem {
+            account_id: "main".into(),
+            name: "Repair".into(),
+            amount: -20_000,
+            date: "2026-12-02".into(),
+        });
+        let rows = project_total_balances(&cfg, d(2026, 12, 1), d(2026, 12, 1), 2).unwrap();
+        assert_eq!(rows[0].total_balance, 5_000);
+        assert_eq!(rows[1].total_balance, -15_000);
+        assert_eq!(rows[1].total_net_change, -20_000);
+        assert_eq!(rows[2].total_balance, -15_000);
+    }
+
+    #[test]
+    fn transfer_moves_money_between_accounts_but_not_the_total() {
+        let mut cfg = empty_cfg(&[("main", 100_000), ("sav", 20_000)]);
+        cfg.transfers.push(transfer("main", "sav", 30_000, "2026-12-05"));
+        let rows = project_total_balances(&cfg, d(2026, 12, 1), d(2026, 12, 4), 2).unwrap();
+        assert_eq!(rows[0].account_balances, vec![100_000, 20_000]);
+        assert_eq!(rows[1].account_balances, vec![70_000, 50_000]);
+        assert_eq!(rows[1].total_balance, 120_000);
+        assert_eq!(rows[1].total_net_change, 0, "a transfer is not income or spending");
+        assert!(rows[1].notes.iter().any(|n| n.contains("[Transfer]")));
+        assert_eq!(rows[2].account_balances, vec![70_000, 50_000]);
+    }
+
+    #[test]
+    fn single_account_view_shows_transfer_in_and_out() {
+        let mut cfg = empty_cfg(&[("main", 100_000), ("sav", 20_000)]);
+        cfg.transfers.push(transfer("main", "sav", 30_000, "2026-12-05"));
+        let main = cfg.accounts[0].clone();
+        let sav = cfg.accounts[1].clone();
+        let m = project_account_balances(&cfg, &main, d(2026, 12, 1), d(2026, 12, 4), 2).unwrap();
+        let s = project_account_balances(&cfg, &sav, d(2026, 12, 1), d(2026, 12, 4), 2).unwrap();
+        assert_eq!(m[1].ending_balance, 70_000);
+        assert_eq!(m[1].net_change, -30_000);
+        assert!(m[1].notes[0].starts_with("[Transfer out]"));
+        assert_eq!(s[1].ending_balance, 50_000);
+        assert_eq!(s[1].net_change, 30_000);
+        assert!(s[1].notes[0].starts_with("[Transfer in]"));
+    }
+
+    #[test]
+    fn per_account_projections_add_up_to_the_total() {
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts.push(AccountInfo {
+            id: "sav".into(),
+            name: "Savings".into(),
+            starting_balance: 50_000,
+        });
+        cfg.transfers.push(transfer("main", "sav", 10_000, "2026-12-12"));
+        let total = project_total_balances(&cfg, d(2026, 12, 9), d(2026, 12, 1), 45).unwrap();
+        let per: Vec<Vec<AccountDayEntry>> = cfg
+            .accounts
+            .iter()
+            .map(|a| project_account_balances(&cfg, a, d(2026, 12, 9), d(2026, 12, 1), 45).unwrap())
+            .collect();
+        for (i, row) in total.iter().enumerate() {
+            let sum: Cents = per.iter().map(|p| p[i].ending_balance).sum();
+            assert_eq!(row.total_balance, sum, "on {}", row.date.fmt_ymd());
+            for (a, p) in per.iter().enumerate() {
+                assert_eq!(row.account_balances[a], p[i].ending_balance);
+            }
+        }
+    }
+
+    #[test]
+    fn rule_on_day_31_lands_on_the_last_day_of_short_months() {
+        let mut cfg = empty_cfg(&[("main", 100_000)]);
+        cfg.fixed_payments.push(FixedPaymentRule {
+            account_id: "main".into(),
+            name: "Rent".into(),
+            amount: 50_000,
+            day_of_month: 31,
+            from_date: None,
+            to_date: None,
+            skip_dates: Vec::new(),
+        });
+        let rows = project_total_balances(&cfg, d(2027, 2, 1), d(2027, 2, 26), 4).unwrap();
+        // Feb 2027 has 28 days: Feb 26, 27 untouched, Feb 28 pays, Mar 1 does not.
+        assert_eq!(rows[1].total_balance, 100_000);
+        assert_eq!(rows[2].total_balance, 50_000);
+        assert_eq!(rows[2].date, d(2027, 2, 28));
+        assert_eq!(rows[3].total_balance, 50_000);
+    }
+
+    #[test]
+    fn skipped_and_out_of_window_payments_do_not_count() {
+        let mut cfg = empty_cfg(&[("main", 100_000)]);
+        cfg.fixed_payments.push(FixedPaymentRule {
+            account_id: "main".into(),
+            name: "Gym".into(),
+            amount: 1_000,
+            day_of_month: 10,
+            from_date: Some("2027-01-01".into()),
+            to_date: None,
+            skip_dates: vec!["2027-02-10".into()],
+        });
+        let rows = project_total_balances(&cfg, d(2026, 12, 1), d(2026, 12, 9), 100).unwrap();
+        let on = |y, m, day| rows.iter().find(|r| r.date == d(y, m, day)).unwrap();
+        assert_eq!(on(2026, 12, 10).total_net_change, 0, "before From date");
+        assert_eq!(on(2027, 1, 10).total_net_change, -1_000);
+        assert_eq!(on(2027, 2, 10).total_net_change, 0, "skipped date");
+        assert_eq!(on(2027, 3, 10).total_net_change, -1_000);
+    }
+
+    #[test]
+    fn leap_year_boundary_is_one_row_per_day() {
+        let cfg = empty_cfg(&[("main", 0)]);
+        let rows = project_total_balances(&cfg, d(2028, 2, 1), d(2028, 2, 27), 3).unwrap();
+        let dates: Vec<String> = rows.iter().map(|r| r.date.fmt_ymd()).collect();
+        assert_eq!(dates, ["2028-02-27", "2028-02-28", "2028-02-29", "2028-03-01"]);
+    }
+}
