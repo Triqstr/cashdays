@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::calendar::{local_today_date, CivilDate};
 use crate::money::{fmt_dollars, Cents};
-use crate::rules::{all_items_on_date, transaction_clear_key, FinanceConfig};
+use crate::rules::{keyed_items_on_date, FinanceConfig};
 
 /// Start reminding this many days before the due date (1 = the day before).
 pub const LEAD_DAYS: i64 = 1;
@@ -60,17 +60,11 @@ pub fn due_bills(cfg: &FinanceConfig, today: CivilDate) -> Vec<DueBill> {
     let mut out = Vec::new();
     let mut d = start;
     while d <= end {
-        if let Ok(items) = all_items_on_date(cfg, d) {
-            for t in items {
+        if let Ok(items) = keyed_items_on_date(cfg, d) {
+            for (t, key) in items {
                 if t.item.delta >= 0 {
                     continue;
                 }
-                let key = transaction_clear_key(
-                    &d.fmt_ymd(),
-                    &t.account_id,
-                    &t.item.label,
-                    t.item.delta,
-                );
                 if cfg.cleared_transactions.contains(&key)
                     || cfg.dismissed_reminders.contains(&key)
                 {
@@ -195,7 +189,10 @@ pub fn spawn_notifier(config_path: String, fixed_today: Option<CivilDate>) {
             if let Some(cfg) = read_config(&config_path) {
                 let today = fixed_today.unwrap_or_else(local_today_date);
                 let bills = due_bills(&cfg, today);
-                if gate.due(Instant::now(), !bills.is_empty()) {
+                // With notifications off the gate sees "no bills", so it resets and
+                // notifies right away if they are switched back on.
+                let want = cfg.bill_notifications_enabled && !bills.is_empty();
+                if gate.due(Instant::now(), want) {
                     send_notification(&summary_line(&bills, today), bills.len());
                 }
             }
@@ -477,6 +474,37 @@ mod tests {
         // Dismissed: stops, and a new bill notifies again right away.
         assert!(!gate.due(t0 + Duration::from_secs(3800), false));
         assert!(gate.due(t0 + Duration::from_secs(3900), true));
+    }
+
+    #[test]
+    fn two_identical_bills_are_cleared_separately() {
+        let mut cfg = cfg_since(d(2026, 12, 1));
+        let dup = cfg.fixed_payments[0].clone();
+        cfg.fixed_payments.push(dup);
+        let today = d(2026, 12, 9);
+        let bills = due_bills(&cfg, today);
+        assert_eq!(bills.len(), 2);
+        assert_ne!(bills[0].key, bills[1].key);
+        // Marking one cleared leaves the other reminder in place.
+        cfg.cleared_transactions.push(bills[0].key.clone());
+        let left = due_bills(&cfg, today);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].key, bills[1].key);
+    }
+
+    #[test]
+    fn banner_and_notification_switches_default_on_even_for_old_configs() {
+        assert!(FinanceConfig::default().bill_banner_enabled);
+        assert!(FinanceConfig::default().bill_notifications_enabled);
+        // A config saved before these options existed has no such keys: both stay on.
+        let old: FinanceConfig = serde_json::from_str("{\"version\": 2}").unwrap();
+        assert!(old.bill_banner_enabled && old.bill_notifications_enabled);
+        // Explicitly off is remembered.
+        let off: FinanceConfig = serde_json::from_str(
+            "{\"version\": 2, \"bill_banner_enabled\": false, \"bill_notifications_enabled\": false}",
+        )
+        .unwrap();
+        assert!(!off.bill_banner_enabled && !off.bill_notifications_enabled);
     }
 
     #[test]

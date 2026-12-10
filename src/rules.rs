@@ -20,6 +20,10 @@ pub enum ThemeChoice {
     Dark,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_font_color_light() -> [u8; 3] {
     [28, 36, 44]
 }
@@ -97,6 +101,12 @@ pub struct FinanceConfig {
     /// Keys (same format as cleared transactions) of bills whose reminder was dismissed.
     #[serde(default)]
     pub dismissed_reminders: Vec<String>,
+    /// Show the bill reminder banner at the top of the window (default on).
+    #[serde(default = "default_true")]
+    pub bill_banner_enabled: bool,
+    /// Send desktop notifications for due bills (default on).
+    #[serde(default = "default_true")]
+    pub bill_notifications_enabled: bool,
     /// Daily Balances: hide rows dated before today.
     #[serde(default)]
     pub hide_past_dates: bool,
@@ -228,6 +238,8 @@ impl Default for FinanceConfig {
             reminder_dismissed_year: None,
             reminders_since: None,
             dismissed_reminders: Vec::new(),
+            bill_banner_enabled: true,
+            bill_notifications_enabled: true,
             hide_past_dates: false,
             font_color: default_font_color(),
             font_color_light: default_font_color_light(),
@@ -588,6 +600,120 @@ pub fn all_items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<Tag
     Ok(out)
 }
 
+/// Like `all_items_on_date`, but each item comes with its clear key. Two items on the same
+/// day with the same account, label and amount would get the same plain key, so marking one
+/// cleared would clear both. Here the first one keeps the plain key (everything already marked
+/// cleared stays cleared) and later duplicates get "#2", "#3", ... in schedule order.
+pub fn keyed_items_on_date(
+    cfg: &FinanceConfig,
+    date: CivilDate,
+) -> Result<Vec<(TaggedItem, String)>, String> {
+    let ymd = date.fmt_ymd();
+    let mut seen: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for t in all_items_on_date(cfg, date)? {
+        let base = transaction_clear_key(&ymd, &t.account_id, &t.item.label, t.item.delta);
+        let n = seen.entry(base.clone()).or_insert(0);
+        *n += 1;
+        let key = if *n == 1 { base } else { format!("{base}#{n}") };
+        out.push((t, key));
+    }
+    Ok(out)
+}
+
+/// How many rules and one-off items use `acc_id`, and how many transfers involve it.
+pub fn account_usage(cfg: &FinanceConfig, acc_id: &str) -> (usize, usize) {
+    let mut rules = 0;
+    macro_rules! count {
+        ($v:expr) => {
+            rules += $v.iter().filter(|r| r.account_id == acc_id).count()
+        };
+    }
+    count!(cfg.monthly_incomes);
+    count!(cfg.semimonthly_incomes);
+    count!(cfg.weekly_incomes);
+    count!(cfg.fixed_payments);
+    count!(cfg.yearly_payments);
+    count!(cfg.semiannual_payments);
+    count!(cfg.quarterly_payments);
+    count!(cfg.biweekly_incomes);
+    count!(cfg.biweekly_payments);
+    count!(cfg.social_security_incomes);
+    count!(cfg.one_off_items);
+    let transfers = cfg
+        .transfers
+        .iter()
+        .filter(|t| t.from_account == acc_id || t.to_account == acc_id)
+        .count();
+    (rules, transfers)
+}
+
+/// What `remove_account` did: rules/one-offs moved or deleted, and transfers deleted.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RemovalReport {
+    pub rules_affected: usize,
+    pub transfers_deleted: usize,
+}
+
+/// Removes an account. Its rules and one-off items are either moved to `move_to`, or, when
+/// `move_to` is None, deleted with the account. Transfers involving it are always deleted.
+/// Nothing is changed if the request is invalid (last account, unknown account, or a
+/// `move_to` that is missing or is the account itself).
+pub fn remove_account(
+    cfg: &mut FinanceConfig,
+    acc_id: &str,
+    move_to: Option<&str>,
+) -> Result<RemovalReport, String> {
+    if !cfg.accounts.iter().any(|a| a.id == acc_id) {
+        return Err("No such account".to_string());
+    }
+    if cfg.accounts.len() <= 1 {
+        return Err("Cannot remove the last account".to_string());
+    }
+    let target: Option<String> = match move_to {
+        Some(id) if id != acc_id && cfg.accounts.iter().any(|a| a.id == id) => Some(id.to_string()),
+        Some(_) => return Err("Pick a different account to move the rules to".to_string()),
+        None => None,
+    };
+    let (_, transfers_deleted) = account_usage(cfg, acc_id);
+    let mut affected = 0usize;
+    macro_rules! handle {
+        ($v:expr) => {
+            match &target {
+                Some(t) => {
+                    for r in $v.iter_mut().filter(|r| r.account_id == acc_id) {
+                        r.account_id = t.clone();
+                        affected += 1;
+                    }
+                }
+                None => {
+                    let before = $v.len();
+                    $v.retain(|r| r.account_id != acc_id);
+                    affected += before - $v.len();
+                }
+            }
+        };
+    }
+    handle!(cfg.monthly_incomes);
+    handle!(cfg.semimonthly_incomes);
+    handle!(cfg.weekly_incomes);
+    handle!(cfg.fixed_payments);
+    handle!(cfg.yearly_payments);
+    handle!(cfg.semiannual_payments);
+    handle!(cfg.quarterly_payments);
+    handle!(cfg.biweekly_incomes);
+    handle!(cfg.biweekly_payments);
+    handle!(cfg.social_security_incomes);
+    handle!(cfg.one_off_items);
+    cfg.transfers
+        .retain(|t| t.from_account != acc_id && t.to_account != acc_id);
+    cfg.accounts.retain(|a| a.id != acc_id);
+    Ok(RemovalReport {
+        rules_affected: affected,
+        transfers_deleted,
+    })
+}
+
 pub fn transfers_on_date<'a>(cfg: &'a FinanceConfig, date: CivilDate) -> Vec<&'a TransferRule> {
     let ymd = date.fmt_ymd();
     cfg.transfers.iter().filter(|t| t.date == ymd).collect()
@@ -649,9 +775,143 @@ pub fn migrate_legacy_config(v: &mut serde_json::Value) -> bool {
     true
 }
 
+/// Old single-account files keep their balance in the top-level `starting_balance` and have no
+/// accounts. Turn that into a real "Main" account here, while we can still tell a genuine $0
+/// from a missing value. (`ensure_accounts` can't: it only sees the number, and would swap a
+/// real 0 for its $1,200 starter amount.) Call after `migrate_legacy_config`.
+pub fn adopt_legacy_balance(v: &mut serde_json::Value) {
+    let Some(obj) = v.as_object_mut() else { return };
+    let has_accounts = obj
+        .get("accounts")
+        .and_then(|a| a.as_array())
+        .map_or(false, |a| !a.is_empty());
+    if has_accounts {
+        return;
+    }
+    let Some(balance) = obj.get("starting_balance").and_then(|b| b.as_i64()) else {
+        return;
+    };
+    obj.insert(
+        "accounts".to_string(),
+        serde_json::json!([{ "id": "main", "name": "Main", "starting_balance": balance }]),
+    );
+    obj.insert("starting_balance".to_string(), serde_json::Value::from(0));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn load_old(text: &str) -> FinanceConfig {
+        let mut v: serde_json::Value = serde_json::from_str(text).unwrap();
+        migrate_legacy_config(&mut v);
+        adopt_legacy_balance(&mut v);
+        let mut cfg: FinanceConfig = serde_json::from_value(v).unwrap();
+        cfg.ensure_accounts();
+        cfg
+    }
+
+    #[test]
+    fn old_single_account_file_keeps_a_real_zero_balance() {
+        let cfg = load_old(r#"{"starting_balance": 0.0}"#);
+        assert_eq!(cfg.accounts.len(), 1);
+        assert_eq!(cfg.accounts[0].starting_balance, 0);
+        let cfg = load_old(r#"{"starting_balance": 1500.5}"#);
+        assert_eq!(cfg.accounts[0].starting_balance, 150_050);
+        // Only a file with no balance at all gets the starter amount.
+        let cfg = load_old(r#"{}"#);
+        assert_eq!(cfg.accounts[0].starting_balance, 120_000);
+    }
+
+    #[test]
+    fn identical_bills_get_separate_clear_keys() {
+        let mut cfg = FinanceConfig::default();
+        let rule = cfg.fixed_payments[0].clone();
+        cfg.fixed_payments.push(rule);
+        let date = CivilDate::new(2026, 12, 10).unwrap();
+        let keyed = keyed_items_on_date(&cfg, date).unwrap();
+        let utilities: Vec<&String> = keyed
+            .iter()
+            .filter(|(t, _)| t.item.label.ends_with("Utilities / Internet"))
+            .map(|(_, k)| k)
+            .collect();
+        assert_eq!(utilities.len(), 2);
+        assert_ne!(utilities[0], utilities[1]);
+        // The first keeps the original key, so old "cleared" marks still match.
+        assert_eq!(
+            utilities[0],
+            "2026-12-10|main|[Fixed Payment] Utilities / Internet|-14500"
+        );
+        assert!(utilities[1].ends_with("#2"));
+    }
+
+    fn two_account_cfg() -> FinanceConfig {
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts.push(AccountInfo {
+            id: "sav".into(),
+            name: "Savings".into(),
+            starting_balance: 0,
+        });
+        cfg.accounts.push(AccountInfo {
+            id: "joint".into(),
+            name: "Joint".into(),
+            starting_balance: 0,
+        });
+        cfg.fixed_payments[0].account_id = "sav".into(); // Utilities
+        cfg.one_off_items.push(OneOffItem {
+            account_id: "sav".into(),
+            name: "Gift".into(),
+            amount: -5_000,
+            date: "2026-12-20".into(),
+        });
+        cfg.transfers.push(TransferRule {
+            name: "t".into(),
+            from_account: "main".into(),
+            to_account: "sav".into(),
+            amount: 1_000,
+            date: "2026-12-05".into(),
+        });
+        cfg
+    }
+
+    #[test]
+    fn removing_an_account_can_move_its_rules_to_a_chosen_account() {
+        let mut cfg = two_account_cfg();
+        assert_eq!(account_usage(&cfg, "sav"), (2, 1));
+        let rep = remove_account(&mut cfg, "sav", Some("joint")).unwrap();
+        assert_eq!(rep, RemovalReport { rules_affected: 2, transfers_deleted: 1 });
+        assert!(cfg.accounts.iter().all(|a| a.id != "sav"));
+        assert_eq!(cfg.fixed_payments[0].account_id, "joint", "not simply the first account");
+        assert_eq!(cfg.one_off_items[0].account_id, "joint");
+        assert!(cfg.transfers.is_empty());
+        assert_eq!(cfg.fixed_payments.len(), 2, "no rules lost");
+    }
+
+    #[test]
+    fn removing_an_account_can_delete_its_rules_with_it() {
+        let mut cfg = two_account_cfg();
+        let rep = remove_account(&mut cfg, "sav", None).unwrap();
+        assert_eq!(rep, RemovalReport { rules_affected: 2, transfers_deleted: 1 });
+        assert_eq!(cfg.fixed_payments.len(), 1);
+        assert_eq!(cfg.fixed_payments[0].name, "Phone Plan");
+        assert!(cfg.one_off_items.is_empty());
+        // Other accounts' rules are untouched.
+        assert_eq!(cfg.monthly_incomes.len(), 1);
+        assert_eq!(cfg.biweekly_incomes.len(), 1);
+    }
+
+    #[test]
+    fn invalid_removals_change_nothing() {
+        let mut cfg = two_account_cfg();
+        let before = serde_json::to_string(&cfg).unwrap();
+        assert!(remove_account(&mut cfg, "nope", None).is_err());
+        assert!(remove_account(&mut cfg, "sav", Some("sav")).is_err());
+        assert!(remove_account(&mut cfg, "sav", Some("ghost")).is_err());
+        assert_eq!(serde_json::to_string(&cfg).unwrap(), before);
+        let mut single = FinanceConfig::default();
+        assert!(remove_account(&mut single, "main", None).is_err());
+        assert_eq!(single.accounts.len(), 1);
+    }
 
     fn legacy_json() -> serde_json::Value {
         serde_json::json!({

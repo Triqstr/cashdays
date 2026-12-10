@@ -5,6 +5,7 @@ mod ledger;
 mod money;
 mod reminders;
 mod rules;
+mod storage;
 
 use std::env;
 use std::fs;
@@ -62,7 +63,8 @@ fn load_or_init_config(path: &str) -> Result<FinanceConfig, String> {
         let default_cfg = FinanceConfig::default();
         let json = serde_json::to_string_pretty(&default_cfg)
             .map_err(|e| format!("Failed to serialize default config: {e}"))?;
-        fs::write(path, json).map_err(|e| format!("Failed to write default '{path}': {e}"))?;
+        storage::write_atomic(path, &json)
+            .map_err(|e| format!("Failed to write default '{path}': {e}"))?;
         println!("Created starter config at '{path}'.");
     }
     let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read '{path}': {e}"))?;
@@ -72,6 +74,8 @@ fn load_or_init_config(path: &str) -> Result<FinanceConfig, String> {
     // Old config files stored amounts as decimal dollars. Convert them to integer cents,
     // keeping a backup of the original file the first time.
     let migrated = rules::migrate_legacy_config(&mut value);
+    // Single-account files: keep a real $0 balance instead of replacing it with a default.
+    rules::adopt_legacy_balance(&mut value);
 
     let mut cfg: FinanceConfig = serde_json::from_value(value)
         .map_err(|e| format!("Failed to parse '{path}': {e}"))?;
@@ -85,7 +89,8 @@ fn load_or_init_config(path: &str) -> Result<FinanceConfig, String> {
         }
         let json = serde_json::to_string_pretty(&cfg)
             .map_err(|e| format!("Failed to serialize migrated config: {e}"))?;
-        fs::write(path, json).map_err(|e| format!("Failed to write migrated '{path}': {e}"))?;
+        storage::write_atomic(path, &json)
+            .map_err(|e| format!("Failed to write migrated '{path}': {e}"))?;
         println!("Upgraded '{path}' to integer-cents format (backup: '{backup}').");
     }
     Ok(cfg)
