@@ -23,6 +23,13 @@ pub struct AccountDailyRow {
     pub notes: Vec<String>,
 }
 
+/// A transfer is only applied when both of its accounts exist. Otherwise money would leave one
+/// account and arrive nowhere (or the reverse), and the forecast would be wrong.
+fn transfer_is_valid(cfg: &FinanceConfig, t: &crate::rules::TransferRule) -> bool {
+    let has = |id: &str| cfg.accounts.iter().any(|a| a.id == id);
+    has(&t.from_account) && has(&t.to_account)
+}
+
 /// Project balances for a single account.
 pub fn project_account_balances(
     cfg: &FinanceConfig,
@@ -46,6 +53,9 @@ pub fn project_account_balances(
         }
 
         for t in transfers_on_date(cfg, d) {
+            if !transfer_is_valid(cfg, t) {
+                continue;
+            }
             if t.from_account == account.id {
                 running -= t.amount;
                 day_net -= t.amount;
@@ -106,6 +116,9 @@ pub fn project_total_balances(
         }
 
         for t in transfers_on_date(cfg, d) {
+            if !transfer_is_valid(cfg, t) {
+                continue;
+            }
             let from_idx = cfg.accounts.iter().position(|a| a.id == t.from_account);
             let to_idx = cfg.accounts.iter().position(|a| a.id == t.to_account);
             if let Some(fi) = from_idx {
@@ -283,6 +296,20 @@ mod tests {
         assert_eq!(rows[1].total_net_change, 0, "a transfer is not income or spending");
         assert!(rows[1].notes.iter().any(|n| n.contains("[Transfer]")));
         assert_eq!(rows[2].account_balances, vec![70_000, 50_000]);
+    }
+
+    #[test]
+    fn a_transfer_to_a_missing_account_moves_no_money() {
+        // Built directly, as a hand-edited file or another program could.
+        let mut cfg = empty_cfg(&[("main", 100_000)]);
+        cfg.transfers.push(transfer("main", "ghost", 30_000, "2026-12-05"));
+        cfg.transfers.push(transfer("ghost", "main", 20_000, "2026-12-05"));
+        let rows = project_total_balances(&cfg, d(2026, 12, 1), d(2026, 12, 4), 2).unwrap();
+        assert!(rows.iter().all(|r| r.total_balance == 100_000));
+        assert!(rows[1].notes.is_empty());
+        let main = cfg.accounts[0].clone();
+        let one = project_account_balances(&cfg, &main, d(2026, 12, 1), d(2026, 12, 4), 2).unwrap();
+        assert!(one.iter().all(|r| r.ending_balance == 100_000 && r.notes.is_empty()));
     }
 
     #[test]

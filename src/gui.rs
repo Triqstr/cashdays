@@ -117,7 +117,7 @@ enum Tab {
 }
 
 pub struct FinanceGuiApp {
-    tray: std::sync::Arc<crate::reminders::TrayShared>,
+    tray: std::sync::Arc<crate::desktop_reminders::TrayShared>,
     /// Set when the user really wants to quit (Quit button / tray Quit).
     allow_close: bool,
     window_hidden: bool,
@@ -3835,7 +3835,7 @@ pub fn run_gui(
     today: CivilDate,
     today_fixed: bool,
 ) -> Result<(), String> {
-    crate::reminders::spawn_notifier(config_path.clone(), if today_fixed { Some(today) } else { None });
+    crate::desktop_reminders::spawn_notifier(config_path.clone(), if today_fixed { Some(today) } else { None });
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
         ..Default::default()
@@ -3848,7 +3848,7 @@ pub fn run_gui(
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut app = FinanceGuiApp::new(config_path, cfg, today);
             app.today_fixed = today_fixed;
-            crate::reminders::spawn_tray(cc.egui_ctx.clone(), app.tray.clone());
+            crate::desktop_reminders::spawn_tray(cc.egui_ctx.clone(), app.tray.clone());
             Ok(Box::new(app))
         }),
     )
