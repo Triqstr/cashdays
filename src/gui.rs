@@ -56,6 +56,22 @@ fn make_account_id(existing: &[AccountInfo], base: &str) -> String {
     format!("account{}", existing.len() + 1)
 }
 
+/// Id of the account named "Main" (not case sensitive), if there is one.
+fn main_account_id(cfg: &FinanceConfig) -> Option<String> {
+    cfg.accounts
+        .iter()
+        .find(|a| a.name.trim().eq_ignore_ascii_case("main"))
+        .map(|a| a.id.clone())
+}
+
+/// Description without the "[Rule type] " prefix the engine puts in front of it.
+fn clean_label(label: &str) -> &str {
+    match label.find("] ") {
+        Some(pos) => &label[pos + 2..],
+        None => label,
+    }
+}
+
 /// Colors that must stay readable on both the dark and the light theme.
 mod pal {
     use eframe::egui::Color32;
@@ -158,6 +174,8 @@ pub struct FinanceGuiApp {
     tx_hide_cleared: bool,
     /// Transactions tab: text typed into the description search box.
     tx_search: String,
+    /// The Transactions tab was opened by clicking a day on the Perpetual Calendar.
+    tx_from_calendar: bool,
     /// Rows cleared while "Hide cleared" is on stay visible until the toggle is flipped.
     tx_keep_visible: std::collections::HashSet<String>,
     /// Transactions tab date range (text boxes; invalid text falls back to the default).
@@ -281,6 +299,8 @@ impl FinanceGuiApp {
             cfg.reminder_dismissed_year = Some(today.year);
         }
         let first_id = cfg.accounts[0].id.clone();
+        // Daily Balances opens on the account named "Main" when there is one.
+        let main_id = main_account_id(&cfg);
         let default_date = today.fmt_ymd();
         let anchor_buf = cfg.anchor_date.clone().unwrap_or_default();
         let disk_stamp = crate::storage::stamp(&config_path);
@@ -300,7 +320,7 @@ impl FinanceGuiApp {
             status_msg: "Ready".to_string(),
             needs_save: seeded_reminder || seeded_bills,
             highlight_from: None,
-            balance_filter_account_id: None,
+            balance_filter_account_id: main_id,
             transaction_filter_account_id: None,
             add_to_account_id: first_id.clone(),
             tx_selected: std::collections::HashSet::new(),
@@ -310,6 +330,7 @@ impl FinanceGuiApp {
             multi_content_w: 0.0,
             tx_hide_cleared: false,
             tx_search: String::new(),
+            tx_from_calendar: false,
             tx_keep_visible: std::collections::HashSet::new(),
             tx_from_buf: today.add_days(-7).fmt_ymd(),
             tx_to_buf: today.add_days(45).fmt_ymd(),
@@ -1589,6 +1610,59 @@ impl FinanceGuiApp {
         }
     }
 
+    /// Rows for the Transactions tab from `start` through `span` days later, after the
+    /// account filter, search box and "Hide cleared" are applied:
+    /// (date, account name, account id, label, amount, clear key).
+    fn transaction_rows(
+        &self,
+        start: CivilDate,
+        span: i64,
+    ) -> Vec<(CivilDate, String, String, String, Cents, String)> {
+        let cleared_set: std::collections::HashSet<&String> =
+            self.cfg.cleared_transactions.iter().collect();
+        let search_q = self.tx_search.trim().to_lowercase();
+        // (date, account name, account id, label, amount, clear key)
+        let mut tx_list: Vec<(CivilDate, String, String, String, Cents, String)> = Vec::new();
+        for offset in 0..=span {
+            let d = start.add_days(offset);
+            {
+                let (items, _warnings) = keyed_items_on_date_lenient(&self.cfg, d);
+                for (tagged, key) in items {
+                    if let Some(filter) = &self.transaction_filter_account_id {
+                        if &tagged.account_id != filter {
+                            continue;
+                        }
+                    }
+                    if !search_q.is_empty() {
+                        let desc = match tagged.item.label.find("] ") {
+                            Some(pos) => &tagged.item.label[pos + 2..],
+                            None => &tagged.item.label[..],
+                        };
+                        if !desc.to_lowercase().contains(&search_q) {
+                            continue;
+                        }
+                    }
+                    if self.tx_hide_cleared
+                        && cleared_set.contains(&key)
+                        && !self.tx_keep_visible.contains(&key)
+                    {
+                        continue;
+                    }
+                    let acc_name = account_name(&self.cfg, &tagged.account_id).to_string();
+                    tx_list.push((
+                        d,
+                        acc_name,
+                        tagged.account_id,
+                        tagged.item.label,
+                        tagged.item.delta,
+                        key,
+                    ));
+                }
+            }
+        }
+        tx_list
+    }
+
     fn draw_transactions_tab(&mut self, ui: &mut egui::Ui) {
         let anchor = self.anchor_start();
         let default_from = self.today.add_days(-7);
@@ -1640,6 +1714,25 @@ impl FinanceGuiApp {
                 self.save_config();
             }
         });
+
+        if self.tx_from_calendar && self.tx_from_buf.trim() == self.tx_to_buf.trim() {
+            let day = self.tx_from_buf.trim().to_string();
+            ui.horizontal(|ui| {
+                ui.strong(format!("Showing {day} from the Perpetual Calendar (all accounts)."));
+                if ui.button("Back to Calendar").clicked() {
+                    self.tab = Tab::Calendar;
+                }
+                if ui
+                    .button("Default range")
+                    .on_hover_text("7 days back through Days Ahead")
+                    .clicked()
+                {
+                    self.tx_from_buf = self.today.add_days(-7).fmt_ymd();
+                    self.tx_to_buf = self.today.add_days(self.days_ahead).fmt_ymd();
+                    self.tx_from_calendar = false;
+                }
+            });
+        }
 
         // ── Range + filter row ──
         let today = self.today;
@@ -1727,48 +1820,8 @@ impl FinanceGuiApp {
         });
         ui.separator();
 
-        let cleared_set: std::collections::HashSet<&String> =
-            self.cfg.cleared_transactions.iter().collect();
         let search_q = self.tx_search.trim().to_lowercase();
-        // (date, account name, account id, label, amount, clear key)
-        let mut tx_list: Vec<(CivilDate, String, String, String, Cents, String)> = Vec::new();
-        for offset in 0..=span {
-            let d = start.add_days(offset);
-            {
-                let (items, _warnings) = keyed_items_on_date_lenient(&self.cfg, d);
-                for (tagged, key) in items {
-                    if let Some(filter) = &self.transaction_filter_account_id {
-                        if &tagged.account_id != filter {
-                            continue;
-                        }
-                    }
-                    if !search_q.is_empty() {
-                        let desc = match tagged.item.label.find("] ") {
-                            Some(pos) => &tagged.item.label[pos + 2..],
-                            None => &tagged.item.label[..],
-                        };
-                        if !desc.to_lowercase().contains(&search_q) {
-                            continue;
-                        }
-                    }
-                    if self.tx_hide_cleared
-                        && cleared_set.contains(&key)
-                        && !self.tx_keep_visible.contains(&key)
-                    {
-                        continue;
-                    }
-                    let acc_name = account_name(&self.cfg, &tagged.account_id).to_string();
-                    tx_list.push((
-                        d,
-                        acc_name,
-                        tagged.account_id,
-                        tagged.item.label,
-                        tagged.item.delta,
-                        key,
-                    ));
-                }
-            }
-        }
+        let tx_list = self.transaction_rows(start, span);
 
         // ── Search totals: withdrawals, deposits and net of every matching row ──
         if !search_q.is_empty() {
@@ -2050,6 +2103,7 @@ impl FinanceGuiApp {
         let total_days = days_in_month(self.cal_year, self.cal_month);
         let first = CivilDate::new(self.cal_year, self.cal_month, 1).unwrap_or(self.today);
         let leading_blanks = first.weekday_sun0();
+        let mut clicked_day: Option<CivilDate> = None;
 
         egui::Grid::new("perpetual_cal_grid")
             .num_columns(7)
@@ -2068,7 +2122,8 @@ impl FinanceGuiApp {
 
                 for d in 1..=total_days {
                     let dt = CivilDate::new(self.cal_year, self.cal_month, d).unwrap_or(self.today);
-                    let has_event = !all_items_on_date_lenient(&self.cfg, dt).0.is_empty();
+                    let items = all_items_on_date_lenient(&self.cfg, dt).0;
+                    let has_event = !items.is_empty();
                     let is_today = self.today == dt;
                     let text = if is_today && has_event {
                         format!("[{d}*]")
@@ -2079,15 +2134,40 @@ impl FinanceGuiApp {
                     } else {
                         format!("{d}")
                     };
-                    if is_today {
-                        ui.colored_label(
-                            pal::warn(),
-                            egui::RichText::new(text).strong(),
-                        );
+                    let rich = if is_today {
+                        egui::RichText::new(text).color(pal::warn()).strong()
                     } else if has_event {
-                        ui.colored_label(pal::green(), text);
+                        egui::RichText::new(text).color(pal::green())
                     } else {
-                        ui.label(text);
+                        egui::RichText::new(text)
+                    };
+                    let mut tip = format!("{}\n", dt.fmt_ymd());
+                    if items.is_empty() {
+                        tip.push_str("Nothing scheduled.\n");
+                    }
+                    for t in &items {
+                        let amount = if t.item.delta >= 0 {
+                            format!("+{}", fmt_dollars(t.item.delta))
+                        } else {
+                            format!("-{}", fmt_dollars(t.item.delta.abs()))
+                        };
+                        tip.push_str(&format!(
+                            "{}  {amount}  ({})\n",
+                            clean_label(&t.item.label),
+                            account_name(&self.cfg, &t.account_id)
+                        ));
+                    }
+                    tip.push_str("Click to see this day on the Transactions tab.");
+                    let day = ui
+                        .add(
+                            egui::Label::new(rich)
+                                .selectable(false)
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(tip);
+                    if day.clicked() {
+                        clicked_day = Some(dt);
                     }
                     col += 1;
                     if col == 7 {
@@ -2100,7 +2180,24 @@ impl FinanceGuiApp {
                 }
             });
         ui.add_space(10.0);
-        ui.label("[D] = Today   |   D* = Scheduled cash rule item");
+        ui.label("[D] = Today   |   D* = Scheduled cash rule item   |   Click a day to see its bills and deposits");
+        if let Some(d) = clicked_day {
+            self.show_day_on_transactions(d);
+        }
+    }
+
+    /// Opens the Transactions tab on one day: every bill, deposit and transfer of every
+    /// account, cleared ones included, with the search box emptied.
+    fn show_day_on_transactions(&mut self, date: CivilDate) {
+        self.tx_from_buf = date.fmt_ymd();
+        self.tx_to_buf = date.fmt_ymd();
+        self.transaction_filter_account_id = None;
+        self.tx_search.clear();
+        self.tx_hide_cleared = false;
+        self.tx_keep_visible.clear();
+        self.tx_selected.clear();
+        self.tx_from_calendar = true;
+        self.tab = Tab::Transactions;
     }
 
     fn draw_rules_and_guides_tab(&mut self, ui: &mut egui::Ui) {
@@ -2251,8 +2348,58 @@ impl FinanceGuiApp {
                         "Add at least 2 accounts to create transfers.",
                     );
                 }
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_transfer_name);
+                    egui::ComboBox::from_id_salt("new_tx_from")
+                        .selected_text(resolve_name(&self.new_transfer_from))
+                        .show_ui(ui, |ui| {
+                            for (id, name) in &accounts_snapshot {
+                                ui.selectable_value(&mut self.new_transfer_from, id.clone(), name);
+                            }
+                        });
+                    ui.label("→");
+                    egui::ComboBox::from_id_salt("new_tx_to")
+                        .selected_text(resolve_name(&self.new_transfer_to))
+                        .show_ui(ui, |ui| {
+                            for (id, name) in &accounts_snapshot {
+                                ui.selectable_value(&mut self.new_transfer_to, id.clone(), name);
+                            }
+                        });
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_transfer_amount)
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
+                    );
+                    ui.label("on");
+                    ui.text_edit_singleline(&mut self.new_transfer_date);
+                    if ui.button("+ Add").clicked() {
+                        if self.new_transfer_from == self.new_transfer_to {
+                            self.status_msg = "From and To must be different".to_string();
+                        } else if CivilDate::parse_ymd(self.new_transfer_date.trim()).is_err() {
+                            self.status_msg = "Invalid date".to_string();
+                        } else {
+                            let name = if self.new_transfer_name.trim().is_empty() {
+                                "Transfer".to_string()
+                            } else {
+                                self.new_transfer_name.trim().to_string()
+                            };
+                            self.cfg.transfers.push(TransferRule {
+                                name,
+                                from_account: self.new_transfer_from.clone(),
+                                to_account: self.new_transfer_to.clone(),
+                                amount: self.new_transfer_amount.abs(),
+                                date: self.new_transfer_date.trim().to_string(),
+                            });
+                            self.save_config();
+                        }
+                    }
+                });
+                ui.separator();
+                ui.label("Newest entries first.");
                 let mut remove_idx: Option<usize> = None;
-                for (idx, t) in self.cfg.transfers.iter_mut().enumerate() {
+                for (idx, t) in self.cfg.transfers.iter_mut().enumerate().rev() {
                     ui.push_id(("transfer", idx), |ui| {
                         ui.horizontal(|ui| {
                             ui.label("[Transfer]");
@@ -2309,56 +2456,6 @@ impl FinanceGuiApp {
                     self.cfg.transfers.remove(idx);
                     self.save_config();
                 }
-
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("Name:");
-                    ui.text_edit_singleline(&mut self.new_transfer_name);
-                    egui::ComboBox::from_id_salt("new_tx_from")
-                        .selected_text(resolve_name(&self.new_transfer_from))
-                        .show_ui(ui, |ui| {
-                            for (id, name) in &accounts_snapshot {
-                                ui.selectable_value(&mut self.new_transfer_from, id.clone(), name);
-                            }
-                        });
-                    ui.label("→");
-                    egui::ComboBox::from_id_salt("new_tx_to")
-                        .selected_text(resolve_name(&self.new_transfer_to))
-                        .show_ui(ui, |ui| {
-                            for (id, name) in &accounts_snapshot {
-                                ui.selectable_value(&mut self.new_transfer_to, id.clone(), name);
-                            }
-                        });
-                    ui.add(
-                        egui::DragValue::new(&mut self.new_transfer_amount)
-                            .speed(500.0)
-                            .custom_formatter(drag_fmt)
-                            .custom_parser(drag_parse),
-                    );
-                    ui.label("on");
-                    ui.text_edit_singleline(&mut self.new_transfer_date);
-                    if ui.button("+ Add").clicked() {
-                        if self.new_transfer_from == self.new_transfer_to {
-                            self.status_msg = "From and To must be different".to_string();
-                        } else if CivilDate::parse_ymd(self.new_transfer_date.trim()).is_err() {
-                            self.status_msg = "Invalid date".to_string();
-                        } else {
-                            let name = if self.new_transfer_name.trim().is_empty() {
-                                "Transfer".to_string()
-                            } else {
-                                self.new_transfer_name.trim().to_string()
-                            };
-                            self.cfg.transfers.push(TransferRule {
-                                name,
-                                from_account: self.new_transfer_from.clone(),
-                                to_account: self.new_transfer_to.clone(),
-                                amount: self.new_transfer_amount.abs(),
-                                date: self.new_transfer_date.trim().to_string(),
-                            });
-                            self.save_config();
-                        }
-                    }
-                });
             });
 
             // ─── One-Off ──────────────────────────────────────────────
@@ -2458,45 +2555,6 @@ impl FinanceGuiApp {
             // ─── Monthly Income ───────────────────────────────────────
             ui.collapsing("Monthly Income", |ui| {
                 ui.label("Recurring income once per calendar month.");
-                let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.monthly_incomes.iter_mut().enumerate() {
-                    ui.push_id(("monthly", idx), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("[Monthly Income]");
-                            Self::account_dropdown(
-                                ui,
-                                ("monthly_acc", idx),
-                                &accounts_snapshot,
-                                &mut item.account_id,
-                                &mut self.needs_save,
-                            );
-                            ui.text_edit_singleline(&mut item.name);
-                            ui.add(
-                                egui::DragValue::new(&mut item.amount)
-                                    .speed(500.0)
-                                    .custom_formatter(drag_fmt)
-                                    .custom_parser(drag_parse),
-                            );
-                            ui.label("Day:");
-                            ui.add(egui::DragValue::new(&mut item.day_of_month).range(1..=31));
-                            if ui.button("Remove").clicked() {
-                                remove_idx = Some(idx);
-                            }
-                        });
-                        Self::from_to_row(
-                            ui,
-                            &mut item.from_date,
-                            &mut item.to_date,
-                            &mut self.needs_save,
-                        );
-                    });
-                }
-                if let Some(idx) = remove_idx {
-                    self.cfg.monthly_incomes.remove(idx);
-                    self.save_config();
-                }
-
-                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut self.new_monthly_name);
@@ -2537,19 +2595,16 @@ impl FinanceGuiApp {
                     ui.label("To:");
                     ui.text_edit_singleline(&mut self.new_monthly_to);
                 });
-            });
-
-            // ─── Semimonthly Income ───────────────────────────────────
-            ui.collapsing("Semimonthly Income (Twice a Month)", |ui| {
-                ui.label("Two fixed days per month, both clamped to month-end.");
+                ui.separator();
+                ui.label("Newest entries first.");
                 let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.semimonthly_incomes.iter_mut().enumerate() {
-                    ui.push_id(("semimonthly", idx), |ui| {
+                for (idx, item) in self.cfg.monthly_incomes.iter_mut().enumerate().rev() {
+                    ui.push_id(("monthly", idx), |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("[Semimonthly]");
+                            ui.label("[Monthly Income]");
                             Self::account_dropdown(
                                 ui,
-                                ("semi_acc", idx),
+                                ("monthly_acc", idx),
                                 &accounts_snapshot,
                                 &mut item.account_id,
                                 &mut self.needs_save,
@@ -2561,10 +2616,8 @@ impl FinanceGuiApp {
                                     .custom_formatter(drag_fmt)
                                     .custom_parser(drag_parse),
                             );
-                            ui.label("Days:");
-                            ui.add(egui::DragValue::new(&mut item.day_of_month_a).range(1..=31));
-                            ui.label("&");
-                            ui.add(egui::DragValue::new(&mut item.day_of_month_b).range(1..=31));
+                            ui.label("Day:");
+                            ui.add(egui::DragValue::new(&mut item.day_of_month).range(1..=31));
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(idx);
                             }
@@ -2578,11 +2631,14 @@ impl FinanceGuiApp {
                     });
                 }
                 if let Some(idx) = remove_idx {
-                    self.cfg.semimonthly_incomes.remove(idx);
+                    self.cfg.monthly_incomes.remove(idx);
                     self.save_config();
                 }
+            });
 
-                ui.add_space(6.0);
+            // ─── Semimonthly Income ───────────────────────────────────
+            ui.collapsing("Semimonthly Income (Twice a Month)", |ui| {
+                ui.label("Two fixed days per month, both clamped to month-end.");
                 ui.horizontal(|ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut self.new_semimonthly_name);
@@ -2624,19 +2680,16 @@ impl FinanceGuiApp {
                     ui.label("To:");
                     ui.text_edit_singleline(&mut self.new_semimonthly_to);
                 });
-            });
-
-            // ─── Weekly Income ────────────────────────────────────────
-            ui.collapsing("Weekly Income", |ui| {
-                ui.label("Income every 7 days from a start date.");
+                ui.separator();
+                ui.label("Newest entries first.");
                 let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.weekly_incomes.iter_mut().enumerate() {
-                    ui.push_id(("weekly", idx), |ui| {
+                for (idx, item) in self.cfg.semimonthly_incomes.iter_mut().enumerate().rev() {
+                    ui.push_id(("semimonthly", idx), |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("[Weekly]");
+                            ui.label("[Semimonthly]");
                             Self::account_dropdown(
                                 ui,
-                                ("wk_acc", idx),
+                                ("semi_acc", idx),
                                 &accounts_snapshot,
                                 &mut item.account_id,
                                 &mut self.needs_save,
@@ -2648,9 +2701,10 @@ impl FinanceGuiApp {
                                     .custom_formatter(drag_fmt)
                                     .custom_parser(drag_parse),
                             );
-                            ui.label("Start:");
-                            ui.text_edit_singleline(&mut item.start_date);
-                            Self::date_note(ui, &item.start_date, true);
+                            ui.label("Days:");
+                            ui.add(egui::DragValue::new(&mut item.day_of_month_a).range(1..=31));
+                            ui.label("&");
+                            ui.add(egui::DragValue::new(&mut item.day_of_month_b).range(1..=31));
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(idx);
                             }
@@ -2664,11 +2718,14 @@ impl FinanceGuiApp {
                     });
                 }
                 if let Some(idx) = remove_idx {
-                    self.cfg.weekly_incomes.remove(idx);
+                    self.cfg.semimonthly_incomes.remove(idx);
                     self.save_config();
                 }
+            });
 
-                ui.add_space(6.0);
+            // ─── Weekly Income ────────────────────────────────────────
+            ui.collapsing("Weekly Income", |ui| {
+                ui.label("Income every 7 days from a start date.");
                 ui.horizontal(|ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut self.new_weekly_name);
@@ -2712,13 +2769,104 @@ impl FinanceGuiApp {
                     ui.label("To:");
                     ui.text_edit_singleline(&mut self.new_weekly_to);
                 });
+                ui.separator();
+                ui.label("Newest entries first.");
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.weekly_incomes.iter_mut().enumerate().rev() {
+                    ui.push_id(("weekly", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("[Weekly]");
+                            Self::account_dropdown(
+                                ui,
+                                ("wk_acc", idx),
+                                &accounts_snapshot,
+                                &mut item.account_id,
+                                &mut self.needs_save,
+                            );
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
+                            );
+                            ui.label("Start:");
+                            ui.text_edit_singleline(&mut item.start_date);
+                            Self::date_note(ui, &item.start_date, true);
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                        Self::from_to_row(
+                            ui,
+                            &mut item.from_date,
+                            &mut item.to_date,
+                            &mut self.needs_save,
+                        );
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.weekly_incomes.remove(idx);
+                    self.save_config();
+                }
             });
 
             // ─── Social Security ──────────────────────────────────────
             ui.collapsing("Social Security Income", |ui| {
                 ui.label("Payment date derived from birth day-of-month. Birth 1–10 → 2nd Wed, 11–20 → 3rd Wed, 21–31 → 4th Wed.");
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_ss_name);
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_ss_amount)
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
+                    );
+                    if self.new_ss_override_enabled {
+                        ui.label("Day:");
+                        ui.add(egui::DragValue::new(&mut self.new_ss_override_day).range(1..=31));
+                    } else {
+                        ui.label("Birth day:");
+                        ui.add(egui::DragValue::new(&mut self.new_ss_birth_day).range(1..=31));
+                    }
+                    ui.checkbox(&mut self.new_ss_override_enabled, "Fixed day");
+                    if ui.button("+ Add").clicked() {
+                        let f = parse_opt_date(&self.new_ss_from, "From");
+                        let t = parse_opt_date(&self.new_ss_to, "To");
+                        if let (Ok(f), Ok(t)) = (f, t) {
+                            let name = if self.new_ss_name.trim().is_empty() {
+                                "Social Security".to_string()
+                            } else {
+                                self.new_ss_name.trim().to_string()
+                            };
+                            self.cfg.social_security_incomes.push(SocialSecurityRule {
+                                account_id: self.add_to_account_id.clone(),
+                                name,
+                                amount: self.new_ss_amount.abs(),
+                                birth_day: self.new_ss_birth_day.clamp(1, 31),
+                                payment_day_override: if self.new_ss_override_enabled {
+                                    Some(self.new_ss_override_day.clamp(1, 31))
+                                } else {
+                                    None
+                                },
+                                from_date: f,
+                                to_date: t,
+                            });
+                            self.save_config();
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("From:");
+                    ui.text_edit_singleline(&mut self.new_ss_from);
+                    ui.label("To:");
+                    ui.text_edit_singleline(&mut self.new_ss_to);
+                });
+                ui.separator();
+                ui.label("Newest entries first.");
                 let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.social_security_incomes.iter_mut().enumerate() {
+                for (idx, item) in self.cfg.social_security_incomes.iter_mut().enumerate().rev() {
                     ui.push_id(("ss", idx), |ui| {
                         ui.horizontal(|ui| {
                             ui.label("[Social Security]");
@@ -2780,46 +2928,39 @@ impl FinanceGuiApp {
                     self.cfg.social_security_incomes.remove(idx);
                     self.save_config();
                 }
+            });
 
-                ui.add_space(6.0);
+            // ─── Fixed Payments ───────────────────────────────────────
+            ui.collapsing("Fixed Payments (Monthly Bills)", |ui| {
+                ui.label("Recurring monthly bills.");
                 ui.horizontal(|ui| {
                     ui.label("Name:");
-                    ui.text_edit_singleline(&mut self.new_ss_name);
+                    ui.text_edit_singleline(&mut self.new_fixed_name);
                     ui.add(
-                        egui::DragValue::new(&mut self.new_ss_amount)
+                        egui::DragValue::new(&mut self.new_fixed_amount)
                             .speed(500.0)
                             .custom_formatter(drag_fmt)
                             .custom_parser(drag_parse),
                     );
-                    if self.new_ss_override_enabled {
-                        ui.label("Day:");
-                        ui.add(egui::DragValue::new(&mut self.new_ss_override_day).range(1..=31));
-                    } else {
-                        ui.label("Birth day:");
-                        ui.add(egui::DragValue::new(&mut self.new_ss_birth_day).range(1..=31));
-                    }
-                    ui.checkbox(&mut self.new_ss_override_enabled, "Fixed day");
+                    ui.label("Day:");
+                    ui.add(egui::DragValue::new(&mut self.new_fixed_day).range(1..=31));
                     if ui.button("+ Add").clicked() {
-                        let f = parse_opt_date(&self.new_ss_from, "From");
-                        let t = parse_opt_date(&self.new_ss_to, "To");
+                        let f = parse_opt_date(&self.new_fixed_from, "From");
+                        let t = parse_opt_date(&self.new_fixed_to, "To");
                         if let (Ok(f), Ok(t)) = (f, t) {
-                            let name = if self.new_ss_name.trim().is_empty() {
-                                "Social Security".to_string()
+                            let name = if self.new_fixed_name.trim().is_empty() {
+                                "Bill".to_string()
                             } else {
-                                self.new_ss_name.trim().to_string()
+                                self.new_fixed_name.trim().to_string()
                             };
-                            self.cfg.social_security_incomes.push(SocialSecurityRule {
+                            self.cfg.fixed_payments.push(FixedPaymentRule {
                                 account_id: self.add_to_account_id.clone(),
                                 name,
-                                amount: self.new_ss_amount.abs(),
-                                birth_day: self.new_ss_birth_day.clamp(1, 31),
-                                payment_day_override: if self.new_ss_override_enabled {
-                                    Some(self.new_ss_override_day.clamp(1, 31))
-                                } else {
-                                    None
-                                },
+                                amount: self.new_fixed_amount.abs(),
+                                day_of_month: self.new_fixed_day,
                                 from_date: f,
                                 to_date: t,
+                                skip_dates: Vec::new(),
                             });
                             self.save_config();
                         }
@@ -2827,17 +2968,14 @@ impl FinanceGuiApp {
                 });
                 ui.horizontal(|ui| {
                     ui.label("From:");
-                    ui.text_edit_singleline(&mut self.new_ss_from);
+                    ui.text_edit_singleline(&mut self.new_fixed_from);
                     ui.label("To:");
-                    ui.text_edit_singleline(&mut self.new_ss_to);
+                    ui.text_edit_singleline(&mut self.new_fixed_to);
                 });
-            });
-
-            // ─── Fixed Payments ───────────────────────────────────────
-            ui.collapsing("Fixed Payments (Monthly Bills)", |ui| {
-                ui.label("Recurring monthly bills.");
+                ui.separator();
+                ui.label("Newest entries first.");
                 let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.fixed_payments.iter_mut().enumerate() {
+                for (idx, item) in self.cfg.fixed_payments.iter_mut().enumerate().rev() {
                     ui.push_id(("fixed", idx), |ui| {
                         ui.horizontal(|ui| {
                             ui.label("[Fixed Payment]");
@@ -2913,92 +3051,10 @@ impl FinanceGuiApp {
                     self.cfg.fixed_payments.remove(idx);
                     self.save_config();
                 }
-
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("Name:");
-                    ui.text_edit_singleline(&mut self.new_fixed_name);
-                    ui.add(
-                        egui::DragValue::new(&mut self.new_fixed_amount)
-                            .speed(500.0)
-                            .custom_formatter(drag_fmt)
-                            .custom_parser(drag_parse),
-                    );
-                    ui.label("Day:");
-                    ui.add(egui::DragValue::new(&mut self.new_fixed_day).range(1..=31));
-                    if ui.button("+ Add").clicked() {
-                        let f = parse_opt_date(&self.new_fixed_from, "From");
-                        let t = parse_opt_date(&self.new_fixed_to, "To");
-                        if let (Ok(f), Ok(t)) = (f, t) {
-                            let name = if self.new_fixed_name.trim().is_empty() {
-                                "Bill".to_string()
-                            } else {
-                                self.new_fixed_name.trim().to_string()
-                            };
-                            self.cfg.fixed_payments.push(FixedPaymentRule {
-                                account_id: self.add_to_account_id.clone(),
-                                name,
-                                amount: self.new_fixed_amount.abs(),
-                                day_of_month: self.new_fixed_day,
-                                from_date: f,
-                                to_date: t,
-                                skip_dates: Vec::new(),
-                            });
-                            self.save_config();
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("From:");
-                    ui.text_edit_singleline(&mut self.new_fixed_from);
-                    ui.label("To:");
-                    ui.text_edit_singleline(&mut self.new_fixed_to);
-                });
             });
 
             // ─── Yearly Payments ──────────────────────────────────────
             ui.collapsing("Yearly Payments", |ui| {
-                let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.yearly_payments.iter_mut().enumerate() {
-                    ui.push_id(("yearly", idx), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("[Yearly]");
-                            Self::account_dropdown(
-                                ui,
-                                ("yr_acc", idx),
-                                &accounts_snapshot,
-                                &mut item.account_id,
-                                &mut self.needs_save,
-                            );
-                            ui.text_edit_singleline(&mut item.name);
-                            ui.add(
-                                egui::DragValue::new(&mut item.amount)
-                                    .speed(500.0)
-                                    .custom_formatter(drag_fmt)
-                                    .custom_parser(drag_parse),
-                            );
-                            ui.label("Month:");
-                            ui.add(egui::DragValue::new(&mut item.month).range(1..=12));
-                            ui.label("Day:");
-                            ui.add(egui::DragValue::new(&mut item.day).range(1..=31));
-                            if ui.button("Remove").clicked() {
-                                remove_idx = Some(idx);
-                            }
-                        });
-                        Self::from_to_row(
-                            ui,
-                            &mut item.from_date,
-                            &mut item.to_date,
-                            &mut self.needs_save,
-                        );
-                    });
-                }
-                if let Some(idx) = remove_idx {
-                    self.cfg.yearly_payments.remove(idx);
-                    self.save_config();
-                }
-
-                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut self.new_yearly_name);
@@ -3040,18 +3096,16 @@ impl FinanceGuiApp {
                     ui.label("To:");
                     ui.text_edit_singleline(&mut self.new_yearly_to);
                 });
-            });
-
-            // ─── Semiannual ───────────────────────────────────────────
-            ui.collapsing("Semiannual Payments (Twice a Year)", |ui| {
+                ui.separator();
+                ui.label("Newest entries first.");
                 let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.semiannual_payments.iter_mut().enumerate() {
-                    ui.push_id(("semiannual", idx), |ui| {
+                for (idx, item) in self.cfg.yearly_payments.iter_mut().enumerate().rev() {
+                    ui.push_id(("yearly", idx), |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("[Semiannual]");
+                            ui.label("[Yearly]");
                             Self::account_dropdown(
                                 ui,
-                                ("sa_acc", idx),
+                                ("yr_acc", idx),
                                 &accounts_snapshot,
                                 &mut item.account_id,
                                 &mut self.needs_save,
@@ -3063,8 +3117,8 @@ impl FinanceGuiApp {
                                     .custom_formatter(drag_fmt)
                                     .custom_parser(drag_parse),
                             );
-                            ui.label("Start Month:");
-                            ui.add(egui::DragValue::new(&mut item.start_month).range(1..=12));
+                            ui.label("Month:");
+                            ui.add(egui::DragValue::new(&mut item.month).range(1..=12));
                             ui.label("Day:");
                             ui.add(egui::DragValue::new(&mut item.day).range(1..=31));
                             if ui.button("Remove").clicked() {
@@ -3080,11 +3134,13 @@ impl FinanceGuiApp {
                     });
                 }
                 if let Some(idx) = remove_idx {
-                    self.cfg.semiannual_payments.remove(idx);
+                    self.cfg.yearly_payments.remove(idx);
                     self.save_config();
                 }
+            });
 
-                ui.add_space(6.0);
+            // ─── Semiannual ───────────────────────────────────────────
+            ui.collapsing("Semiannual Payments (Twice a Year)", |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut self.new_semiannual_name);
@@ -3128,18 +3184,16 @@ impl FinanceGuiApp {
                     ui.label("To:");
                     ui.text_edit_singleline(&mut self.new_semiannual_to);
                 });
-            });
-
-            // ─── Quarterly ────────────────────────────────────────────
-            ui.collapsing("Quarterly Payments", |ui| {
+                ui.separator();
+                ui.label("Newest entries first.");
                 let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.quarterly_payments.iter_mut().enumerate() {
-                    ui.push_id(("quarterly", idx), |ui| {
+                for (idx, item) in self.cfg.semiannual_payments.iter_mut().enumerate().rev() {
+                    ui.push_id(("semiannual", idx), |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("[Quarterly]");
+                            ui.label("[Semiannual]");
                             Self::account_dropdown(
                                 ui,
-                                ("q_acc", idx),
+                                ("sa_acc", idx),
                                 &accounts_snapshot,
                                 &mut item.account_id,
                                 &mut self.needs_save,
@@ -3168,11 +3222,13 @@ impl FinanceGuiApp {
                     });
                 }
                 if let Some(idx) = remove_idx {
-                    self.cfg.quarterly_payments.remove(idx);
+                    self.cfg.semiannual_payments.remove(idx);
                     self.save_config();
                 }
+            });
 
-                ui.add_space(6.0);
+            // ─── Quarterly ────────────────────────────────────────────
+            ui.collapsing("Quarterly Payments", |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut self.new_quarterly_name);
@@ -3216,18 +3272,16 @@ impl FinanceGuiApp {
                     ui.label("To:");
                     ui.text_edit_singleline(&mut self.new_quarterly_to);
                 });
-            });
-
-            // ─── Biweekly Income ──────────────────────────────────────
-            ui.collapsing("Biweekly Income", |ui| {
+                ui.separator();
+                ui.label("Newest entries first.");
                 let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.biweekly_incomes.iter_mut().enumerate() {
-                    ui.push_id(("biweekly", idx), |ui| {
+                for (idx, item) in self.cfg.quarterly_payments.iter_mut().enumerate().rev() {
+                    ui.push_id(("quarterly", idx), |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("[Biweekly]");
+                            ui.label("[Quarterly]");
                             Self::account_dropdown(
                                 ui,
-                                ("bw_acc", idx),
+                                ("q_acc", idx),
                                 &accounts_snapshot,
                                 &mut item.account_id,
                                 &mut self.needs_save,
@@ -3239,9 +3293,10 @@ impl FinanceGuiApp {
                                     .custom_formatter(drag_fmt)
                                     .custom_parser(drag_parse),
                             );
-                            ui.label("Start:");
-                            ui.text_edit_singleline(&mut item.start_date);
-                            Self::date_note(ui, &item.start_date, true);
+                            ui.label("Start Month:");
+                            ui.add(egui::DragValue::new(&mut item.start_month).range(1..=12));
+                            ui.label("Day:");
+                            ui.add(egui::DragValue::new(&mut item.day).range(1..=31));
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(idx);
                             }
@@ -3255,11 +3310,13 @@ impl FinanceGuiApp {
                     });
                 }
                 if let Some(idx) = remove_idx {
-                    self.cfg.biweekly_incomes.remove(idx);
+                    self.cfg.quarterly_payments.remove(idx);
                     self.save_config();
                 }
+            });
 
-                ui.add_space(6.0);
+            // ─── Biweekly Income ──────────────────────────────────────
+            ui.collapsing("Biweekly Income", |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut self.new_biweekly_name);
@@ -3303,18 +3360,16 @@ impl FinanceGuiApp {
                     ui.label("To:");
                     ui.text_edit_singleline(&mut self.new_biweekly_to);
                 });
-            });
-
-            // ─── Biweekly Payments ────────────────────────────────────
-            ui.collapsing("Biweekly Payments", |ui| {
+                ui.separator();
+                ui.label("Newest entries first.");
                 let mut remove_idx: Option<usize> = None;
-                for (idx, item) in self.cfg.biweekly_payments.iter_mut().enumerate() {
-                    ui.push_id(("bwp", idx), |ui| {
+                for (idx, item) in self.cfg.biweekly_incomes.iter_mut().enumerate().rev() {
+                    ui.push_id(("biweekly", idx), |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("[Biweekly Payment]");
+                            ui.label("[Biweekly]");
                             Self::account_dropdown(
                                 ui,
-                                ("bwp_acc", idx),
+                                ("bw_acc", idx),
                                 &accounts_snapshot,
                                 &mut item.account_id,
                                 &mut self.needs_save,
@@ -3342,11 +3397,13 @@ impl FinanceGuiApp {
                     });
                 }
                 if let Some(idx) = remove_idx {
-                    self.cfg.biweekly_payments.remove(idx);
+                    self.cfg.biweekly_incomes.remove(idx);
                     self.save_config();
                 }
+            });
 
-                ui.add_space(6.0);
+            // ─── Biweekly Payments ────────────────────────────────────
+            ui.collapsing("Biweekly Payments", |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut self.new_biweekly_payment_name);
@@ -3390,6 +3447,46 @@ impl FinanceGuiApp {
                     ui.label("To:");
                     ui.text_edit_singleline(&mut self.new_biweekly_payment_to);
                 });
+                ui.separator();
+                ui.label("Newest entries first.");
+                let mut remove_idx: Option<usize> = None;
+                for (idx, item) in self.cfg.biweekly_payments.iter_mut().enumerate().rev() {
+                    ui.push_id(("bwp", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("[Biweekly Payment]");
+                            Self::account_dropdown(
+                                ui,
+                                ("bwp_acc", idx),
+                                &accounts_snapshot,
+                                &mut item.account_id,
+                                &mut self.needs_save,
+                            );
+                            ui.text_edit_singleline(&mut item.name);
+                            ui.add(
+                                egui::DragValue::new(&mut item.amount)
+                                    .speed(500.0)
+                                    .custom_formatter(drag_fmt)
+                                    .custom_parser(drag_parse),
+                            );
+                            ui.label("Start:");
+                            ui.text_edit_singleline(&mut item.start_date);
+                            Self::date_note(ui, &item.start_date, true);
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                        Self::from_to_row(
+                            ui,
+                            &mut item.from_date,
+                            &mut item.to_date,
+                            &mut self.needs_save,
+                        );
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    self.cfg.biweekly_payments.remove(idx);
+                    self.save_config();
+                }
             });
 
             // ─── Quick Reference ──────────────────────────────────────
@@ -3409,6 +3506,8 @@ impl FinanceGuiApp {
                 ui.label("• Social Security: birth 1–10 → 2nd Wed, 11–20 → 3rd Wed, 21–31 → 4th Wed. Use \"Fixed day\" for SSI (1st) or pre-1997 (3rd).");
                 ui.label("• Low-balance warning: set \"Warn below\" on Daily Balance tab.");
                 ui.label("• Click a date in Daily Balances to highlight it and every row after.");
+                ui.label("• Click a day on the Perpetual Calendar to see that day's bills and deposits on the Transactions tab.");
+                ui.label("• In each Agenda section the New box is at the top and the newest rules are listed first.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Effective Dates (From / To)").strong());
                 ui.label("Enter a start date for a bill in From and an end date in To. Use for COLA updates, rent increases, subscriptions.");
@@ -4077,5 +4176,278 @@ mod export_tests {
         assert!(text.contains("Updated: 2026-12-07"), "{text}");
         println!("{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Tests for v0.1.7: calendar day click, Daily Balances on Main, newest-first Agenda lists.
+/// They draw the real screens with egui in memory (no window) and click like a person would.
+#[cfg(test)]
+mod v017_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static N: AtomicUsize = AtomicUsize::new(0);
+    const W: f32 = 1400.0;
+    const H: f32 = 3000.0;
+
+    fn today() -> CivilDate {
+        CivilDate::new(2026, 12, 7).unwrap()
+    }
+
+    fn make_app(cfg: FinanceConfig) -> FinanceGuiApp {
+        let dir = std::env::temp_dir().join(format!(
+            "cashdays_v017_{}_{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("finance_config.json").to_string_lossy().into_owned();
+        FinanceGuiApp::new(path, cfg, today())
+    }
+
+    /// One frame of one tab. Returns every piece of text drawn and where (its rectangle).
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut FinanceGuiApp,
+        events: Vec<egui::Event>,
+        draw: fn(&mut FinanceGuiApp, &mut egui::Ui),
+    ) -> Vec<(String, egui::Rect)> {
+        // About 60 frames a second, so a press and release count as a click.
+        let t = ctx.input(|i| i.time) + 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(W, H))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| draw(app, ui));
+        });
+        fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                )),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for c in &out.shapes {
+            collect(&c.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn find(texts: &[(String, egui::Rect)], text: &str) -> egui::Rect {
+        texts
+            .iter()
+            .find(|(t, _)| t == text)
+            .unwrap_or_else(|| panic!("\"{text}\" was not drawn"))
+            .1
+    }
+
+    /// Moves the mouse to `pos`, presses and releases the left button (three frames).
+    fn click(
+        ctx: &egui::Context,
+        app: &mut FinanceGuiApp,
+        pos: egui::Pos2,
+        draw: fn(&mut FinanceGuiApp, &mut egui::Ui),
+    ) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(ctx, app, vec![egui::Event::PointerMoved(pos)], draw);
+        frame(ctx, app, vec![button(true)], draw);
+        frame(ctx, app, vec![button(false)], draw);
+    }
+
+    fn quiet_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        ctx
+    }
+
+    #[test]
+    fn daily_balances_starts_on_main() {
+        let app = make_app(FinanceConfig::default());
+        println!("Accounts: Main. Daily Balances shows: {:?}", app.balance_filter_account_id);
+        assert_eq!(app.balance_filter_account_id.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn daily_balances_starts_on_all_when_there_is_no_main() {
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts[0].name = "Checking".to_string();
+        let app = make_app(cfg);
+        println!("Accounts: Checking. Daily Balances shows: {:?} (None = All accounts)", app.balance_filter_account_id);
+        assert_eq!(app.balance_filter_account_id, None);
+    }
+
+    #[test]
+    fn clicking_a_calendar_day_lists_its_bills_and_deposits_on_transactions() {
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts.push(AccountInfo {
+            id: "savings".into(),
+            name: "Savings".into(),
+            starting_balance: 0,
+        });
+        // A planned deposit into another account on the same day as the Dec 10 utility bill.
+        cfg.one_off_items.push(OneOffItem {
+            account_id: "savings".into(),
+            name: "Birthday money".into(),
+            amount: 5_000,
+            date: "2026-12-10".into(),
+        });
+        let mut app = make_app(cfg);
+        app.tab = Tab::Calendar;
+        // Settings that would hide rows; the calendar click must show everything anyway.
+        app.transaction_filter_account_id = Some("main".into());
+        app.tx_search = "phone".into();
+        app.tx_hide_cleared = true;
+        let bill_key = keyed_items_on_date_lenient(&app.cfg, CivilDate::new(2026, 12, 10).unwrap())
+            .0
+            .into_iter()
+            .find(|(t, _)| t.item.delta < 0)
+            .unwrap()
+            .1;
+        app.cfg.cleared_transactions.push(bill_key);
+
+        let ctx = quiet_ctx();
+        let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_calendar_tab);
+        let day10 = find(&texts, "10*");
+        click(&ctx, &mut app, day10.center(), FinanceGuiApp::draw_calendar_tab);
+
+        println!("Clicked \"10*\" on the December 2026 calendar.");
+        println!("Tab now: {}", if app.tab == Tab::Transactions { "Transactions" } else { "other" });
+        println!("From {} To {}", app.tx_from_buf, app.tx_to_buf);
+        assert!(app.tab == Tab::Transactions);
+        assert_eq!(app.tx_from_buf, "2026-12-10");
+        assert_eq!(app.tx_to_buf, "2026-12-10");
+        assert_eq!(app.transaction_filter_account_id, None);
+        assert!(app.tx_search.is_empty());
+        assert!(!app.tx_hide_cleared);
+
+        // The Transactions tab itself, as drawn after the click.
+        let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_transactions_tab);
+        let rows = app.transaction_rows(CivilDate::new(2026, 12, 10).unwrap(), 0);
+        for (d, acct, _, label, delta, _) in &rows {
+            println!("  row: {}  {:<8} {:<28} {:>9}", d.fmt_ymd(), acct, clean_label(label), fmt_signed(*delta));
+        }
+        assert_eq!(rows.len(), 2, "one bill and one deposit");
+        assert!(rows.iter().any(|r| r.4 == -14_500 && r.1 == "Main"));
+        assert!(rows.iter().any(|r| r.4 == 5_000 && r.1 == "Savings"));
+        find(&texts, "Utilities / Internet");
+        find(&texts, "Birthday money");
+        find(&texts, "Showing 2026-12-10 from the Perpetual Calendar (all accounts).");
+
+        // "Back to Calendar" returns to the calendar.
+        let back = find(&texts, "Back to Calendar");
+        click(&ctx, &mut app, back.center(), FinanceGuiApp::draw_transactions_tab);
+        assert!(app.tab == Tab::Calendar);
+        println!("Back to Calendar: OK");
+    }
+
+    #[test]
+    fn clicking_an_empty_day_opens_an_empty_list() {
+        let mut app = make_app(FinanceConfig::default());
+        let ctx = quiet_ctx();
+        let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_calendar_tab);
+        click(&ctx, &mut app, find(&texts, "3").center(), FinanceGuiApp::draw_calendar_tab);
+        assert!(app.tab == Tab::Transactions);
+        assert_eq!(app.tx_from_buf, "2026-12-03");
+        let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_transactions_tab);
+        find(&texts, "No transactions to show in this range.");
+        println!("Clicked Dec 3 (nothing scheduled): Transactions says \"No transactions to show in this range.\"");
+    }
+
+    #[test]
+    fn agenda_puts_the_new_box_on_top_and_newest_rules_first() {
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts.push(AccountInfo {
+            id: "savings".into(),
+            name: "Savings".into(),
+            starting_balance: 0,
+        });
+        for name in ["Older", "Newer"] {
+            cfg.transfers.push(TransferRule {
+                name: format!("{name} transfer"),
+                from_account: "main".into(),
+                to_account: "savings".into(),
+                amount: 100,
+                date: "2026-12-20".into(),
+            });
+            cfg.monthly_incomes.push(MonthlyIncomeRule {
+                account_id: "main".into(),
+                name: format!("{name} income"),
+                amount: 100,
+                day_of_month: 5,
+                from_date: None,
+                to_date: None,
+            });
+            cfg.fixed_payments.push(FixedPaymentRule {
+                account_id: "main".into(),
+                name: format!("{name} bill"),
+                amount: 100,
+                day_of_month: 5,
+                from_date: None,
+                to_date: None,
+                skip_dates: Vec::new(),
+            });
+            cfg.biweekly_payments.push(BiweeklyPaymentRule {
+                account_id: "main".into(),
+                name: format!("{name} biweekly"),
+                amount: 100,
+                start_date: "2026-12-04".into(),
+                from_date: None,
+                to_date: None,
+            });
+        }
+        let mut app = make_app(cfg);
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_rules_and_guides_tab;
+        // (section header, text in its New box, newer rule, older rule, oldest rule if any)
+        let sections = [
+            ("Transfers", "Transfer", "Newer transfer", "Older transfer", None),
+            ("Monthly Income", "New Monthly Income", "Newer income", "Older income", Some("Monthly Pension / Stipend")),
+            ("Fixed Payments (Monthly Bills)", "New Bill", "Newer bill", "Older bill", Some("Utilities / Internet")),
+            ("Biweekly Payments", "New Biweekly Payment", "Newer biweekly", "Older biweekly", None),
+        ];
+        // Open each section by clicking its header, like a person would.
+        for (header, ..) in sections {
+            let texts = frame(&ctx, &mut app, vec![], draw);
+            click(&ctx, &mut app, find(&texts, header).center(), draw);
+        }
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let below = |text: &str, y: f32| -> f32 {
+            texts
+                .iter()
+                .filter(|(t, r)| t == text && r.min.y > y)
+                .map(|(_, r)| r.min.y)
+                .fold(f32::INFINITY, f32::min)
+        };
+        for (header, new_box, newer, older, oldest) in sections {
+            let h = find(&texts, header).min.y;
+            let new_y = below(new_box, h);
+            let note_y = below("Newest entries first.", h);
+            let newer_y = below(newer, h);
+            let older_y = below(older, h);
+            println!(
+                "{header}: header y={h:.0}, New box y={new_y:.0}, \"Newest entries first.\" y={note_y:.0}, \
+                 {newer} y={newer_y:.0}, {older} y={older_y:.0}"
+            );
+            assert!(new_y < note_y, "{header}: New box must be above the list");
+            assert!(note_y < newer_y, "{header}: list starts below the note");
+            assert!(newer_y < older_y, "{header}: newest rule first");
+            if let Some(o) = oldest {
+                let oldest_y = below(o, h);
+                println!("    {o} (oldest) y={oldest_y:.0}");
+                assert!(older_y < oldest_y, "{header}: oldest rule last");
+            }
+        }
     }
 }
