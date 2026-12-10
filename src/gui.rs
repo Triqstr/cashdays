@@ -6,7 +6,8 @@ use crate::ledger::{
     project_account_balances, project_total_balances, AccountDailyRow, AccountDayEntry,
 };
 use crate::rules::{
-    account_name, all_items_on_date, keyed_items_on_date, ss_wednesday_ordinal, AccountInfo,
+    account_name, all_items_on_date_lenient, config_warnings, keyed_items_on_date_lenient,
+    ss_wednesday_ordinal, AccountInfo, ConfigError,
     BiweeklyIncomeRule, BiweeklyPaymentRule, FinanceConfig, FixedPaymentRule, MonthlyIncomeRule,
     OneOffItem, QuarterlyPaymentRule, SemiannualPaymentRule, SemimonthlyIncomeRule,
     SocialSecurityRule, ThemeChoice, TransferRule, WeeklyIncomeRule, YearlyPaymentRule,
@@ -88,6 +89,10 @@ mod pal {
     }
     pub fn banner_year() -> Color32 {
         pick(Color32::from_rgb(90, 70, 20), Color32::from_rgb(255, 236, 179))
+    }
+    /// Orange: a rule has a problem but the app keeps working.
+    pub fn banner_problem() -> Color32 {
+        pick(Color32::from_rgb(120, 70, 10), Color32::from_rgb(255, 224, 178))
     }
     pub fn banner_bill() -> Color32 {
         pick(Color32::from_rgb(120, 40, 40), Color32::from_rgb(255, 205, 205))
@@ -258,6 +263,9 @@ pub struct FinanceGuiApp {
     /// Another window changed the config file. Saving is paused until the user picks
     /// Reload or Keep mine in the banner.
     external_change: bool,
+    /// The data file on disk was saved by a newer Cashdays (or its version can't be read).
+    /// While set, nothing is written to the file and the file is not reloaded.
+    file_problem: Option<ConfigError>,
     last_disk_check: std::time::Instant,
 }
 
@@ -393,6 +401,7 @@ impl FinanceGuiApp {
             pending_remove_account: None,
             remove_move_to: None,
             external_change: false,
+            file_problem: None,
             last_disk_check: std::time::Instant::now(),
         };
         // Keep the phone file fresh on every start (errors are ignored here).
@@ -558,6 +567,12 @@ impl FinanceGuiApp {
 
     /// Saves, unless another window changed the file and the user hasn't chosen yet.
     fn save_config(&mut self) {
+        if self.file_problem.is_some() {
+            self.status_msg = "NOT SAVED: the data file is from a newer version of Cashdays, \
+                so this window will not change it (see the red bar at the top)."
+                .to_string();
+            return;
+        }
         if self.external_change {
             self.status_msg = "NOT SAVED: another Cashdays window changed the data file. \
                 Choose Reload or Keep mine in the red bar at the top."
@@ -570,6 +585,7 @@ impl FinanceGuiApp {
     /// Checks (at most every 2 seconds) whether another window changed the config file.
     fn poll_external_change(&mut self) {
         if self.external_change
+            || self.file_problem.is_some()
             || self.last_disk_check.elapsed() < std::time::Duration::from_secs(2)
         {
             return;
@@ -577,25 +593,30 @@ impl FinanceGuiApp {
         self.last_disk_check = std::time::Instant::now();
         let now = crate::storage::stamp(&self.config_path);
         if crate::storage::changed_externally(&self.disk_stamp, &now) {
-            self.external_change = true;
+            // Someone replaced the file. If it is now from a newer Cashdays, lock instead of
+            // offering Reload / Keep mine: neither may touch it.
+            match crate::storage::refuse_if_newer(&self.config_path) {
+                Err(problem) => self.file_problem = Some(problem),
+                Ok(()) => self.external_change = true,
+            }
         }
     }
 
     /// Throws away this window's unsaved edits and loads the file as it is now.
     fn reload_config(&mut self) {
-        let loaded = std::fs::read_to_string(&self.config_path)
-            .map_err(|e| e.to_string())
-            .and_then(|raw| {
-                serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string())
-            })
-            .and_then(|mut v| {
-                crate::rules::migrate_legacy_config(&mut v);
-                crate::rules::adopt_legacy_balance(&mut v);
-                serde_json::from_value::<FinanceConfig>(v).map_err(|e| e.to_string())
-            });
+        let loaded = match std::fs::read_to_string(&self.config_path) {
+            Err(e) => Err(ConfigError::Other(e.to_string())),
+            Ok(raw) => crate::rules::parse_config_text(&raw, &self.config_path).map(|p| p.cfg),
+        };
+        if let Err(ConfigError::TooNew(n)) = &loaded {
+            self.file_problem = Some(ConfigError::TooNew(n.clone()));
+            self.external_change = false;
+            self.status_msg = "Not reloaded: the data file is from a newer version of Cashdays.".to_string();
+            return;
+        }
+        let loaded = loaded.map_err(|e| e.to_string());
         match loaded {
-            Ok(mut cfg) => {
-                cfg.ensure_accounts();
+            Ok(cfg) => {
                 self.cfg = cfg;
                 self.disk_stamp = crate::storage::stamp(&self.config_path);
                 self.external_change = false;
@@ -658,7 +679,104 @@ impl FinanceGuiApp {
         }
     }
 
+    /// Red bar: the data file is from a newer Cashdays, so nothing here will be saved.
+    fn draw_newer_file_bar(&mut self, ui: &mut egui::Ui) {
+        let text = self.file_problem.as_ref().map(|p| p.to_string()).unwrap_or_default();
+        let mut check = false;
+        egui::Frame::new()
+            .fill(pal::banner_bill())
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.colored_label(
+                        pal::red(),
+                        egui::RichText::new(
+                            "Saving is switched off. Changes you make in this window will NOT be saved.",
+                        )
+                        .strong(),
+                    );
+                    ui.label(&text);
+                    if ui
+                        .button("Check again")
+                        .on_hover_text("Look at the file again, for example after you restored an older copy")
+                        .clicked()
+                    {
+                        check = true;
+                    }
+                });
+            });
+        if check {
+            match crate::storage::refuse_if_newer(&self.config_path) {
+                Err(problem) => {
+                    self.file_problem = Some(problem);
+                    self.status_msg = "The data file is still from a newer version.".to_string();
+                }
+                Ok(()) => {
+                    // The file is readable again. Let the person choose which version to keep.
+                    self.file_problem = None;
+                    self.external_change = true;
+                    self.status_msg = "The data file can be used again. Choose Reload or Keep mine.".to_string();
+                }
+            }
+        }
+    }
+
+    /// Orange bar listing every rule with an invalid date. Stays until the rules are fixed.
+    fn draw_warning_bar(&mut self, ui: &mut egui::Ui, warnings: &[crate::rules::ScheduleWarning]) {
+        const SHOWN: usize = 6;
+        let mut go = false;
+        egui::Frame::new()
+            .fill(pal::banner_problem())
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    let left_out = warnings.iter().filter(|w| w.rule_left_out).count();
+                    let head = if left_out > 0 {
+                        format!(
+                            "{left_out} bill/income rule(s) are being left out because of an invalid date. \
+                             Everything else still works."
+                        )
+                    } else {
+                        "A date in your rules is invalid and is being ignored.".to_string()
+                    };
+                    ui.colored_label(pal::warn(), egui::RichText::new(head).strong());
+                    for w in warnings.iter().take(SHOWN) {
+                        ui.label(format!("• {w}"));
+                    }
+                    if warnings.len() > SHOWN {
+                        ui.label(format!("… and {} more", warnings.len() - SHOWN));
+                    }
+                    if ui.button("Fix in Agenda").clicked() {
+                        go = true;
+                    }
+                });
+            });
+        if go {
+            self.tab = Tab::RulesAndGuides;
+        }
+    }
+
+    /// Shown on the Balances tab when the projection cannot be calculated.
+    fn draw_projection_error(&mut self, ui: &mut egui::Ui, error: &str) {
+        ui.colored_label(
+            pal::red(),
+            egui::RichText::new("The balance projection can't be calculated.").strong(),
+        );
+        ui.colored_label(pal::red(), error);
+        ui.label("Your Transactions and Calendar tabs still work. Fix the rule named above:");
+        if ui.button("Fix in Agenda").clicked() {
+            self.tab = Tab::RulesAndGuides;
+        }
+    }
+
     fn write_config(&mut self) {
+        // Last line of defence, checked on every write (Save, Keep mine, removing an account):
+        // never replace a file that a newer Cashdays wrote.
+        if let Err(problem) = crate::storage::refuse_if_newer(&self.config_path) {
+            self.file_problem = Some(problem);
+            self.status_msg = "NOT SAVED: the data file is from a newer version of Cashdays.".to_string();
+            return;
+        }
         let json = match serde_json::to_string_pretty(&self.cfg) {
             Ok(j) => j,
             Err(e) => {
@@ -1100,10 +1218,10 @@ impl FinanceGuiApp {
                 self.render_single_rows(ui, &rows, threshold);
             }
             (_, Err(e), _) if !e.is_empty() => {
-                ui.colored_label(egui::Color32::RED, format!("Projection error: {e}"));
+                self.draw_projection_error(ui, &e);
             }
             (_, _, Err(e)) if !e.is_empty() => {
-                ui.colored_label(egui::Color32::RED, format!("Projection error: {e}"));
+                self.draw_projection_error(ui, &e);
             }
             _ => {}
         }
@@ -1616,7 +1734,8 @@ impl FinanceGuiApp {
         let mut tx_list: Vec<(CivilDate, String, String, String, Cents, String)> = Vec::new();
         for offset in 0..=span {
             let d = start.add_days(offset);
-            if let Ok(items) = keyed_items_on_date(&self.cfg, d) {
+            {
+                let (items, _warnings) = keyed_items_on_date_lenient(&self.cfg, d);
                 for (tagged, key) in items {
                     if let Some(filter) = &self.transaction_filter_account_id {
                         if &tagged.account_id != filter {
@@ -1949,9 +2068,7 @@ impl FinanceGuiApp {
 
                 for d in 1..=total_days {
                     let dt = CivilDate::new(self.cal_year, self.cal_month, d).unwrap_or(self.today);
-                    let has_event = all_items_on_date(&self.cfg, dt)
-                        .map(|v| !v.is_empty())
-                        .unwrap_or(false);
+                    let has_event = !all_items_on_date_lenient(&self.cfg, dt).0.is_empty();
                     let is_today = self.today == dt;
                     let text = if is_today && has_event {
                         format!("[{d}*]")
@@ -2181,6 +2298,7 @@ impl FinanceGuiApp {
                             if ui.text_edit_singleline(&mut t.date).changed() {
                                 self.needs_save = true;
                             }
+                            Self::date_note(ui, &t.date, true);
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(idx);
                             }
@@ -2324,6 +2442,7 @@ impl FinanceGuiApp {
                             );
                             ui.label("Date:");
                             ui.text_edit_singleline(&mut item.date);
+                            Self::date_note(ui, &item.date, true);
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(idx);
                             }
@@ -2531,6 +2650,7 @@ impl FinanceGuiApp {
                             );
                             ui.label("Start:");
                             ui.text_edit_singleline(&mut item.start_date);
+                            Self::date_note(ui, &item.start_date, true);
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(idx);
                             }
@@ -3121,6 +3241,7 @@ impl FinanceGuiApp {
                             );
                             ui.label("Start:");
                             ui.text_edit_singleline(&mut item.start_date);
+                            Self::date_note(ui, &item.start_date, true);
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(idx);
                             }
@@ -3207,6 +3328,7 @@ impl FinanceGuiApp {
                             );
                             ui.label("Start:");
                             ui.text_edit_singleline(&mut item.start_date);
+                            Self::date_note(ui, &item.start_date, true);
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(idx);
                             }
@@ -3570,6 +3692,17 @@ impl FinanceGuiApp {
         }
     }
 
+    /// Red note beside a date box whose text is not a valid YYYY-MM-DD date.
+    fn date_note(ui: &mut egui::Ui, text: &str, required: bool) {
+        let t = text.trim();
+        if t.is_empty() && !required {
+            return;
+        }
+        if CivilDate::parse_ymd(t).is_err() {
+            ui.colored_label(pal::red(), "✖ invalid date (use YYYY-MM-DD)");
+        }
+    }
+
     /// Shared From/To row helper.
     fn from_to_row(
         ui: &mut egui::Ui,
@@ -3584,20 +3717,22 @@ impl FinanceGuiApp {
                 *from = if fs.trim().is_empty() {
                     None
                 } else {
-                    Some(fs)
+                    Some(fs.clone())
                 };
                 *needs_save = true;
             }
+            Self::date_note(ui, &fs, false);
             ui.label("To:");
             let mut ts = to.clone().unwrap_or_default();
             if ui.text_edit_singleline(&mut ts).changed() {
                 *to = if ts.trim().is_empty() {
                     None
                 } else {
-                    Some(ts)
+                    Some(ts.clone())
                 };
                 *needs_save = true;
             }
+            Self::date_note(ui, &ts, false);
         });
     }
 
@@ -3801,6 +3936,19 @@ impl eframe::App for FinanceGuiApp {
                 self.draw_conflict_bar(ui);
             });
         }
+        // The data file is from a newer Cashdays: saving is off until that is sorted out.
+        if self.file_problem.is_some() {
+            egui::TopBottomPanel::top("newer_file_bar").show(ctx, |ui| {
+                self.draw_newer_file_bar(ui);
+            });
+        }
+        // Rules with an invalid date: shown until they are fixed. Never hidden by a dismiss.
+        let warnings = config_warnings(&self.cfg);
+        if !warnings.is_empty() {
+            egui::TopBottomPanel::top("rule_problem_bar").show(ctx, |ui| {
+                self.draw_warning_bar(ui, &warnings);
+            });
+        }
         // Row below the donate bar: new-year reminder, shown on every tab until dismissed.
         if self.cfg.bill_banner_enabled && !due_bills.is_empty() {
             egui::TopBottomPanel::top("bill_reminder_bar").show(ctx, |ui| {
@@ -3853,6 +4001,58 @@ pub fn run_gui(
         }),
     )
     .map_err(|e| format!("GUI error: {e}"))
+}
+
+/// A small window for start-up problems when there is no terminal to print to (started from
+/// the desktop menu or Flatpak). It shows the message and, for a file from a newer version,
+/// the file path and both version numbers. It starts no tray and no notifier.
+pub fn show_startup_error(error: &ConfigError) {
+    let message = error.to_string();
+    let (path, found, supported) = match error {
+        ConfigError::TooNew(n) => (
+            Some(n.path.clone()),
+            Some(n.file_version),
+            Some(n.supported_version),
+        ),
+        ConfigError::Other(_) => (None, None, None),
+    };
+    let mut details = format!("Cashdays {}\n{message}", env!("CARGO_PKG_VERSION"));
+    if let (Some(p), Some(f), Some(s)) = (&path, found, supported) {
+        details.push_str(&format!(
+            "\nFile: {p}\nVersion in file: {f}\nHighest version this Cashdays understands: {s}"
+        ));
+    }
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([580.0, 320.0])
+            .with_title("Cashdays can't open your data"),
+        ..Default::default()
+    };
+    let _ = eframe::run_simple_native("Cashdays", options, move |ctx, _frame| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Cashdays can't open your data file");
+            ui.add_space(6.0);
+            ui.label(&message);
+            ui.add_space(8.0);
+            if let (Some(p), Some(f), Some(s)) = (&path, found, supported) {
+                ui.label("File:");
+                ui.add(egui::Label::new(egui::RichText::new(p.as_str()).monospace()).wrap());
+                ui.label(format!("Version in file: {f}"));
+                ui.label(format!("Highest version this Cashdays understands: {s}"));
+            }
+            ui.add_space(8.0);
+            ui.label("Nothing was changed. Your file is exactly as it was.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Copy details").clicked() {
+                    ctx.copy_text(details.clone());
+                }
+                if ui.button("Close").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
+    });
 }
 
 #[cfg(test)]

@@ -14,9 +14,12 @@ use finance_cal::rules::FinanceConfig;
 /// How often the background thread re-reads the config file.
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 
+/// Reads the config for the notifier. This only ever READS. A file from a newer version of
+/// Cashdays (or any file that does not parse) gives `None`, so the notifier stays quiet
+/// instead of acting on data it does not understand.
 fn read_config(path: &str) -> Option<FinanceConfig> {
     let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+    crate::rules::parse_config_text(&raw, path).ok().map(|p| p.cfg)
 }
 
 #[cfg(target_os = "linux")]

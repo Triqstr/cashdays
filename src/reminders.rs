@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::calendar::CivilDate;
 use crate::money::{fmt_dollars, Cents};
-use crate::rules::{keyed_items_on_date, FinanceConfig};
+use crate::rules::{keyed_items_on_date_lenient, FinanceConfig};
 
 /// Start reminding this many days before the due date (1 = the day before).
 pub const LEAD_DAYS: i64 = 1;
@@ -42,7 +42,8 @@ pub fn seed_since(cfg: &mut FinanceConfig, today: CivilDate) -> bool {
     }
 }
 
-/// Bills that currently need a reminder, oldest first.
+/// Bills that currently need a reminder, oldest first. A rule with an invalid date is left
+/// out (see `rules::config_warnings`); it never hides the other bills.
 pub fn due_bills(cfg: &FinanceConfig, today: CivilDate) -> Vec<DueBill> {
     let since = cfg
         .reminders_since
@@ -56,7 +57,10 @@ pub fn due_bills(cfg: &FinanceConfig, today: CivilDate) -> Vec<DueBill> {
     let mut out = Vec::new();
     let mut d = start;
     while d <= end {
-        if let Ok(items) = keyed_items_on_date(cfg, d) {
+        {
+            // A rule with a bad date is left out; the other bills that day still count.
+            // (The window's warning bar tells the user about the bad rule.)
+            let (items, _warnings) = keyed_items_on_date_lenient(cfg, d);
             for (t, key) in items {
                 if t.item.delta >= 0 {
                     continue;
@@ -310,5 +314,28 @@ mod tests {
         assert_eq!(cfg.reminders_since.as_deref(), Some("2026-12-08"));
         assert!(!seed_since(&mut cfg, d(2027, 1, 1)));
         assert_eq!(cfg.reminders_since.as_deref(), Some("2026-12-08"));
+    }
+
+    #[test]
+    fn a_rule_with_a_bad_date_does_not_hide_the_other_bills_due_that_day() {
+        let mut cfg = cfg_since(d(2026, 12, 1));
+        cfg.fixed_payments.push(crate::rules::FixedPaymentRule {
+            account_id: "main".into(),
+            name: "Water".into(),
+            amount: 3_000,
+            day_of_month: 10,
+            from_date: None,
+            to_date: None,
+            skip_dates: Vec::new(),
+        });
+        // Utilities (also due Dec 10) gets a half-typed From date.
+        cfg.fixed_payments[0].from_date = Some("2".into());
+        let bills = due_bills(&cfg, d(2026, 12, 9));
+        assert_eq!(bills.len(), 1, "{bills:?}");
+        assert_eq!(bills[0].name, "Water");
+        // And the problem is reported, by name.
+        let w = crate::rules::config_warnings(&cfg);
+        assert_eq!(w.len(), 1);
+        assert!(w[0].rule.contains("Utilities"));
     }
 }
