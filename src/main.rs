@@ -1,11 +1,13 @@
-mod calendar;
+#[cfg(feature = "desktop")]
+mod desktop_reminders;
 mod guides;
+#[cfg(feature = "desktop")]
 mod gui;
-mod ledger;
-mod money;
-mod reminders;
-mod rules;
-mod storage;
+
+// The engine lives in the library crate; these names keep `crate::calendar::...` style paths
+// working in the modules of this program.
+#[allow(unused_imports)]
+use finance_cal::{calendar, ledger, money, reminders, rules, storage};
 
 use std::env;
 use std::fs;
@@ -151,7 +153,18 @@ fn run() -> Result<(), String> {
     }
 
     if positional.is_empty() && !force_cli {
-        return gui::run_gui(config_path, cfg, today, today_fixed);
+        #[cfg(feature = "desktop")]
+        {
+            return gui::run_gui(config_path, cfg, today, today_fixed);
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            let _ = today_fixed;
+            return Err(
+                "This build has no desktop window. Give a command: balance, cal or guide (see --help)."
+                    .to_string(),
+            );
+        }
     }
 
     let cmd = positional.first().map(|s| s.as_str()).unwrap_or("balance");
