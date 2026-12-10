@@ -399,4 +399,22 @@ mod tests {
         let dates: Vec<String> = rows.iter().map(|r| r.date.fmt_ymd()).collect();
         assert_eq!(dates, ["2028-02-27", "2028-02-28", "2028-02-29", "2028-03-01"]);
     }
+
+    #[test]
+    fn projection_reports_a_rule_it_cannot_evaluate_by_name_instead_of_guessing() {
+        let mut cfg = empty_cfg(&[("main", 100_000)]);
+        cfg.fixed_payments.push(FixedPaymentRule {
+            account_id: "main".into(),
+            name: "Rent".into(),
+            amount: 50_000,
+            day_of_month: 5,
+            from_date: Some("2027-13-01".into()),
+            to_date: None,
+            skip_dates: Vec::new(),
+        });
+        let err = project_total_balances(&cfg, d(2026, 12, 1), d(2026, 12, 1), 10).unwrap_err();
+        assert!(err.contains("Rent") && err.contains("From date"), "{err}");
+        let main = cfg.accounts[0].clone();
+        assert!(project_account_balances(&cfg, &main, d(2026, 12, 1), d(2026, 12, 1), 10).is_err());
+    }
 }

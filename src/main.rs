@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use calendar::{local_today_date, print_perpetual_month, CivilDate};
 use guides::print_guide;
 use ledger::{print_daily_ledger, project_total_balances};
-use rules::{all_items_on_date, FinanceConfig};
+use rules::all_items_on_date_lenient;
 
 /// Legacy location: relative to the directory the app was launched from.
 const LEGACY_CONFIG_PATH: &str = "finance_config.json";
@@ -60,44 +60,6 @@ fn resolve_config_path() -> Result<String, String> {
     Ok(target.to_string_lossy().into_owned())
 }
 
-fn load_or_init_config(path: &str) -> Result<FinanceConfig, String> {
-    if !Path::new(path).exists() {
-        let default_cfg = FinanceConfig::default();
-        let json = serde_json::to_string_pretty(&default_cfg)
-            .map_err(|e| format!("Failed to serialize default config: {e}"))?;
-        storage::write_atomic(path, &json)
-            .map_err(|e| format!("Failed to write default '{path}': {e}"))?;
-        println!("Created starter config at '{path}'.");
-    }
-    let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read '{path}': {e}"))?;
-    let mut value: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse '{path}': {e}"))?;
-
-    // Old config files stored amounts as decimal dollars. Convert them to integer cents,
-    // keeping a backup of the original file the first time.
-    let migrated = rules::migrate_legacy_config(&mut value);
-    // Single-account files: keep a real $0 balance instead of replacing it with a default.
-    rules::adopt_legacy_balance(&mut value);
-
-    let mut cfg: FinanceConfig = serde_json::from_value(value)
-        .map_err(|e| format!("Failed to parse '{path}': {e}"))?;
-    cfg.ensure_accounts();
-
-    if migrated {
-        let backup = format!("{path}.bak-before-cents");
-        if !Path::new(&backup).exists() {
-            fs::write(&backup, &raw)
-                .map_err(|e| format!("Could not back up '{path}' to '{backup}': {e}"))?;
-        }
-        let json = serde_json::to_string_pretty(&cfg)
-            .map_err(|e| format!("Failed to serialize migrated config: {e}"))?;
-        storage::write_atomic(path, &json)
-            .map_err(|e| format!("Failed to write migrated '{path}': {e}"))?;
-        println!("Upgraded '{path}' to integer-cents format (backup: '{backup}').");
-    }
-    Ok(cfg)
-}
-
 fn print_help() {
     println!("Cashdays v{} - Personal Finance Calendar (Rust)", env!("CARGO_PKG_VERSION"));
     println!("\nDefault:\n  cargo run                    Launch desktop GUI");
@@ -116,8 +78,6 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    let config_path = resolve_config_path()?;
-    let cfg = load_or_init_config(&config_path)?;
 
     let mut today = local_today_date();
     let mut positional = Vec::new();
@@ -152,6 +112,32 @@ fn run() -> Result<(), String> {
         i += 1;
     }
 
+    // Opening the window (no command given) means the person may have no terminal, so
+    // start-up problems are also shown in a small window, not only printed.
+    let window_mode = positional.is_empty() && !force_cli && cfg!(feature = "desktop");
+
+    let loaded = resolve_config_path()
+        .map_err(rules::ConfigError::Other)
+        .and_then(|path| {
+            storage::load_or_init_config(&path).map(|(cfg, notes)| (path, cfg, notes))
+        });
+    let (config_path, cfg, notes) = match loaded {
+        Ok(v) => v,
+        Err(err) => {
+            #[cfg(feature = "desktop")]
+            if window_mode {
+                eprintln!("Error: {err}");
+                gui::show_startup_error(&err);
+                std::process::exit(1);
+            }
+            let _ = window_mode;
+            return Err(err.to_string());
+        }
+    };
+    for note in &notes {
+        println!("{note}");
+    }
+
     if positional.is_empty() && !force_cli {
         #[cfg(feature = "desktop")]
         {
@@ -159,7 +145,7 @@ fn run() -> Result<(), String> {
         }
         #[cfg(not(feature = "desktop"))]
         {
-            let _ = today_fixed;
+            let _ = (today_fixed, &config_path);
             return Err(
                 "This build has no desktop window. Give a command: balance, cal or guide (see --help)."
                     .to_string(),
@@ -192,9 +178,13 @@ fn run() -> Result<(), String> {
             let mut event_days = Vec::new();
             for d in 1..=total {
                 let dt = CivilDate::new(year, month, d)?;
-                if !all_items_on_date(&cfg, dt)?.is_empty() {
+                if !all_items_on_date_lenient(&cfg, dt).0.is_empty() {
                     event_days.push(d);
                 }
+            }
+            // A rule with a bad date is left out of the calendar; say so instead of hiding it.
+            for w in rules::config_warnings(&cfg) {
+                eprintln!("Warning: {w}{}", if w.rule_left_out { " (left out)" } else { "" });
             }
             print_perpetual_month(year, month, today, &event_days)?;
         }

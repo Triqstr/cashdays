@@ -422,37 +422,140 @@ pub fn account_name<'a>(cfg: &'a FinanceConfig, id: &str) -> &'a str {
         .unwrap_or("?")
 }
 
-fn date_in_window(
-    date: CivilDate,
-    from: &Option<String>,
-    to: &Option<String>,
-) -> Result<bool, String> {
-    if let Some(f) = from {
-        let s = f.trim();
-        if !s.is_empty() && date < CivilDate::parse_ymd(s)? {
-            return Ok(false);
-        }
-    }
-    if let Some(t) = to {
-        let s = t.trim();
-        if !s.is_empty() && date > CivilDate::parse_ymd(s)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+// ─── Scheduling ─────────────────────────────────────────────────────────────────────────
+
+/// One thing wrong with one rule (or one other setting), in words a person can act on.
+///
+/// The scheduler never fails the whole day because of one bad rule. It leaves that rule out,
+/// carries on with the good ones, and reports a `ScheduleWarning` for the bad one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleWarning {
+    /// Which rule, e.g. `Fixed Payment "Rent"`.
+    pub rule: String,
+    /// What is wrong, e.g. `From date "2" is not valid: ...`.
+    pub problem: String,
+    /// True when the rule is left out of the schedule because of this problem. False when the
+    /// rule still works and only the bad part (for example one skip date) is ignored.
+    pub rule_left_out: bool,
 }
 
-/// Returns the items that fire on `date` for the given account.
-pub fn items_for_account(
+impl std::fmt::Display for ScheduleWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.rule, self.problem)
+    }
+}
+
+fn warnings_as_text(warnings: &[ScheduleWarning]) -> String {
+    warnings
+        .iter()
+        .map(|w| w.to_string())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Problem with a date that may be left empty (From / To). Empty or spaces-only is fine.
+fn optional_date_problem(field: &str, text: &Option<String>) -> Option<String> {
+    let s = text.as_deref()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    CivilDate::parse_ymd(s)
+        .err()
+        .map(|e| format!("{field} \"{s}\" is not valid: {e}"))
+}
+
+/// Problem with a date that must be filled in (start date, one-off date, transfer date).
+fn required_date_problem(field: &str, text: &str) -> Option<String> {
+    let s = text.trim();
+    if s.is_empty() {
+        return Some(format!("{field} is empty (use YYYY-MM-DD)"));
+    }
+    CivilDate::parse_ymd(s)
+        .err()
+        .map(|e| format!("{field} \"{s}\" is not valid: {e}"))
+}
+
+/// Problems with a rule's optional From / To window.
+fn window_problems(from: &Option<String>, to: &Option<String>) -> Vec<String> {
+    let mut v = Vec::new();
+    v.extend(optional_date_problem("From date", from));
+    v.extend(optional_date_problem("To date", to));
+    v
+}
+
+/// Same as `window_problems`, plus a required start date.
+fn window_and_start_problems(
+    from: &Option<String>,
+    to: &Option<String>,
+    start: &str,
+) -> Vec<String> {
+    let mut v = window_problems(from, to);
+    v.extend(required_date_problem("Start date", start));
+    v
+}
+
+/// True when the rule has no problems. Otherwise records a warning for it and returns false,
+/// and the caller leaves the rule out.
+fn rule_usable(
+    warnings: &mut Vec<ScheduleWarning>,
+    kind: &str,
+    name: &str,
+    problems: Vec<String>,
+) -> bool {
+    if problems.is_empty() {
+        return true;
+    }
+    warnings.push(ScheduleWarning {
+        rule: format!("{kind} \"{name}\""),
+        problem: problems.join("; "),
+        rule_left_out: true,
+    });
+    false
+}
+
+/// True when `date` is inside the From / To window. Both ends were checked by
+/// `window_problems` first; an unreadable end (which cannot reach here) counts as "no limit".
+fn in_window(date: CivilDate, from: &Option<String>, to: &Option<String>) -> bool {
+    let parse = |o: &Option<String>| {
+        o.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| CivilDate::parse_ymd(s).ok())
+    };
+    if let Some(f) = parse(from) {
+        if date < f {
+            return false;
+        }
+    }
+    if let Some(t) = parse(to) {
+        if date > t {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when `text` is a valid date equal to `date`. "2026-12-5" and "2026-12-05" are the
+/// same day.
+fn same_day(text: &str, date: CivilDate) -> bool {
+    CivilDate::parse_ymd(text).map_or(false, |d| d == date)
+}
+
+/// Items that fire on `date` for the given account, plus a warning for every rule that has
+/// a bad date and was therefore left out. Good rules are never affected by bad ones.
+pub fn items_for_account_lenient(
     cfg: &FinanceConfig,
     account_id: &str,
     date: CivilDate,
-) -> Result<Vec<ScheduledItem>, String> {
+) -> (Vec<ScheduledItem>, Vec<ScheduleWarning>) {
     let mut items = Vec::new();
+    let mut warnings = Vec::new();
     let m = |id: &str| id == account_id;
 
     for r in cfg.monthly_incomes.iter().filter(|r| m(&r.account_id)) {
-        if !date_in_window(date, &r.from_date, &r.to_date)? { continue; }
+        let problems = window_problems(&r.from_date, &r.to_date);
+        if !rule_usable(&mut warnings, "Monthly Income", &r.name, problems) { continue; }
+        if !in_window(date, &r.from_date, &r.to_date) { continue; }
         if CivilDate::clamped(date.year, date.month, r.day_of_month) == date {
             items.push(ScheduledItem {
                 label: format!("[Monthly Income] {}", r.name),
@@ -462,7 +565,9 @@ pub fn items_for_account(
     }
 
     for r in cfg.semimonthly_incomes.iter().filter(|r| m(&r.account_id)) {
-        if !date_in_window(date, &r.from_date, &r.to_date)? { continue; }
+        let problems = window_problems(&r.from_date, &r.to_date);
+        if !rule_usable(&mut warnings, "Semimonthly Income", &r.name, problems) { continue; }
+        if !in_window(date, &r.from_date, &r.to_date) { continue; }
         let a = CivilDate::clamped(date.year, date.month, r.day_of_month_a);
         let b = CivilDate::clamped(date.year, date.month, r.day_of_month_b);
         if (a == date) || (b == date && b != a) {
@@ -474,8 +579,10 @@ pub fn items_for_account(
     }
 
     for r in cfg.weekly_incomes.iter().filter(|r| m(&r.account_id)) {
-        if !date_in_window(date, &r.from_date, &r.to_date)? { continue; }
-        let anchor = CivilDate::parse_ymd(&r.start_date)?;
+        let problems = window_and_start_problems(&r.from_date, &r.to_date, &r.start_date);
+        if !rule_usable(&mut warnings, "Weekly Income", &r.name, problems) { continue; }
+        if !in_window(date, &r.from_date, &r.to_date) { continue; }
+        let Ok(anchor) = CivilDate::parse_ymd(&r.start_date) else { continue };
         let diff = date.to_days() - anchor.to_days();
         if diff >= 0 && diff % 7 == 0 {
             items.push(ScheduledItem {
@@ -486,7 +593,9 @@ pub fn items_for_account(
     }
 
     for r in cfg.social_security_incomes.iter().filter(|r| m(&r.account_id)) {
-        if !date_in_window(date, &r.from_date, &r.to_date)? { continue; }
+        let problems = window_problems(&r.from_date, &r.to_date);
+        if !rule_usable(&mut warnings, "Social Security", &r.name, problems) { continue; }
+        if !in_window(date, &r.from_date, &r.to_date) { continue; }
         let fires = if let Some(ov) = r.payment_day_override {
             CivilDate::clamped(date.year, date.month, ov) == date
         } else {
@@ -501,8 +610,20 @@ pub fn items_for_account(
     }
 
     for r in cfg.fixed_payments.iter().filter(|r| m(&r.account_id)) {
-        if !date_in_window(date, &r.from_date, &r.to_date)? { continue; }
-        if r.skip_dates.contains(&date.fmt_ymd()) { continue; }
+        let problems = window_problems(&r.from_date, &r.to_date);
+        if !rule_usable(&mut warnings, "Fixed Payment", &r.name, problems) { continue; }
+        // A bad skip date only means that one skip is ignored; the bill itself still counts.
+        for sd in &r.skip_dates {
+            if let Some(p) = required_date_problem("Skip date", sd) {
+                warnings.push(ScheduleWarning {
+                    rule: format!("Fixed Payment \"{}\"", r.name),
+                    problem: format!("{p}; this skip is ignored"),
+                    rule_left_out: false,
+                });
+            }
+        }
+        if !in_window(date, &r.from_date, &r.to_date) { continue; }
+        if r.skip_dates.iter().any(|sd| same_day(sd, date)) { continue; }
         if CivilDate::clamped(date.year, date.month, r.day_of_month) == date {
             items.push(ScheduledItem {
                 label: format!("[Fixed Payment] {}", r.name),
@@ -512,7 +633,9 @@ pub fn items_for_account(
     }
 
     for r in cfg.yearly_payments.iter().filter(|r| m(&r.account_id)) {
-        if !date_in_window(date, &r.from_date, &r.to_date)? { continue; }
+        let problems = window_problems(&r.from_date, &r.to_date);
+        if !rule_usable(&mut warnings, "Yearly Payment", &r.name, problems) { continue; }
+        if !in_window(date, &r.from_date, &r.to_date) { continue; }
         if r.month == date.month && CivilDate::clamped(date.year, r.month, r.day) == date {
             items.push(ScheduledItem {
                 label: format!("[Yearly Payment] {}", r.name),
@@ -522,7 +645,9 @@ pub fn items_for_account(
     }
 
     for r in cfg.semiannual_payments.iter().filter(|r| m(&r.account_id)) {
-        if !date_in_window(date, &r.from_date, &r.to_date)? { continue; }
+        let problems = window_problems(&r.from_date, &r.to_date);
+        if !rule_usable(&mut warnings, "Semiannual Payment", &r.name, problems) { continue; }
+        if !in_window(date, &r.from_date, &r.to_date) { continue; }
         let diff = (date.month as i32 - r.start_month.clamp(1, 12) as i32).rem_euclid(6);
         if diff == 0 && CivilDate::clamped(date.year, date.month, r.day) == date {
             items.push(ScheduledItem {
@@ -533,7 +658,9 @@ pub fn items_for_account(
     }
 
     for r in cfg.quarterly_payments.iter().filter(|r| m(&r.account_id)) {
-        if !date_in_window(date, &r.from_date, &r.to_date)? { continue; }
+        let problems = window_problems(&r.from_date, &r.to_date);
+        if !rule_usable(&mut warnings, "Quarterly Payment", &r.name, problems) { continue; }
+        if !in_window(date, &r.from_date, &r.to_date) { continue; }
         let diff = (date.month as i32 - r.start_month.clamp(1, 12) as i32).rem_euclid(3);
         if diff == 0 && CivilDate::clamped(date.year, date.month, r.day) == date {
             items.push(ScheduledItem {
@@ -544,8 +671,10 @@ pub fn items_for_account(
     }
 
     for r in cfg.biweekly_incomes.iter().filter(|r| m(&r.account_id)) {
-        if !date_in_window(date, &r.from_date, &r.to_date)? { continue; }
-        let anchor = CivilDate::parse_ymd(&r.start_date)?;
+        let problems = window_and_start_problems(&r.from_date, &r.to_date, &r.start_date);
+        if !rule_usable(&mut warnings, "Biweekly Income", &r.name, problems) { continue; }
+        if !in_window(date, &r.from_date, &r.to_date) { continue; }
+        let Ok(anchor) = CivilDate::parse_ymd(&r.start_date) else { continue };
         let diff = date.to_days() - anchor.to_days();
         if diff >= 0 && diff % 14 == 0 {
             items.push(ScheduledItem {
@@ -556,8 +685,10 @@ pub fn items_for_account(
     }
 
     for r in cfg.biweekly_payments.iter().filter(|r| m(&r.account_id)) {
-        if !date_in_window(date, &r.from_date, &r.to_date)? { continue; }
-        let anchor = CivilDate::parse_ymd(&r.start_date)?;
+        let problems = window_and_start_problems(&r.from_date, &r.to_date, &r.start_date);
+        if !rule_usable(&mut warnings, "Biweekly Payment", &r.name, problems) { continue; }
+        if !in_window(date, &r.from_date, &r.to_date) { continue; }
+        let Ok(anchor) = CivilDate::parse_ymd(&r.start_date) else { continue };
         let diff = date.to_days() - anchor.to_days();
         if diff >= 0 && diff % 14 == 0 {
             items.push(ScheduledItem {
@@ -568,7 +699,9 @@ pub fn items_for_account(
     }
 
     for item in cfg.one_off_items.iter().filter(|i| m(&i.account_id)) {
-        if CivilDate::parse_ymd(&item.date)? == date {
+        let problems: Vec<String> = required_date_problem("Date", &item.date).into_iter().collect();
+        if !rule_usable(&mut warnings, "One-Off item", &item.name, problems) { continue; }
+        if same_day(&item.date, date) {
             let tag = if item.amount >= 0 { "[One-Off Deposit]" } else { "[One-Off Withdrawal]" };
             items.push(ScheduledItem {
                 label: format!("{tag} {}", item.name),
@@ -577,7 +710,25 @@ pub fn items_for_account(
         }
     }
 
-    Ok(items)
+    (items, warnings)
+}
+
+/// Returns the items that fire on `date` for the given account. Strict: if any rule had to
+/// be left out because of a bad date, this is an error naming the rule. Use
+/// `items_for_account_lenient` when the good rules should keep working.
+pub fn items_for_account(
+    cfg: &FinanceConfig,
+    account_id: &str,
+    date: CivilDate,
+) -> Result<Vec<ScheduledItem>, String> {
+    let (items, warnings) = items_for_account_lenient(cfg, account_id, date);
+    let left_out: Vec<ScheduleWarning> =
+        warnings.into_iter().filter(|w| w.rule_left_out).collect();
+    if left_out.is_empty() {
+        Ok(items)
+    } else {
+        Err(warnings_as_text(&left_out))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -586,39 +737,113 @@ pub struct TaggedItem {
     pub item: ScheduledItem,
 }
 
-/// All items across all accounts on `date`.
-pub fn all_items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<TaggedItem>, String> {
+/// All items across all accounts on `date`, plus a warning for every rule left out.
+pub fn all_items_on_date_lenient(
+    cfg: &FinanceConfig,
+    date: CivilDate,
+) -> (Vec<TaggedItem>, Vec<ScheduleWarning>) {
     let mut out = Vec::new();
+    let mut warnings = Vec::new();
     for acc in &cfg.accounts {
-        for item in items_for_account(cfg, &acc.id, date)? {
+        let (items, w) = items_for_account_lenient(cfg, &acc.id, date);
+        warnings.extend(w);
+        for item in items {
             out.push(TaggedItem {
                 account_id: acc.id.clone(),
                 item,
             });
         }
     }
-    Ok(out)
+    (out, warnings)
 }
 
-/// Like `all_items_on_date`, but each item comes with its clear key. Two items on the same
-/// day with the same account, label and amount would get the same plain key, so marking one
-/// cleared would clear both. Here the first one keeps the plain key (everything already marked
-/// cleared stays cleared) and later duplicates get "#2", "#3", ... in schedule order.
-pub fn keyed_items_on_date(
-    cfg: &FinanceConfig,
-    date: CivilDate,
-) -> Result<Vec<(TaggedItem, String)>, String> {
+/// All items across all accounts on `date`. Strict, like `items_for_account`.
+pub fn all_items_on_date(cfg: &FinanceConfig, date: CivilDate) -> Result<Vec<TaggedItem>, String> {
+    let (items, warnings) = all_items_on_date_lenient(cfg, date);
+    let left_out: Vec<ScheduleWarning> =
+        warnings.into_iter().filter(|w| w.rule_left_out).collect();
+    if left_out.is_empty() {
+        Ok(items)
+    } else {
+        Err(warnings_as_text(&left_out))
+    }
+}
+
+/// Gives each item its clear key. Two items on the same day with the same account, label and
+/// amount would get the same plain key, so marking one cleared would clear both. Here the
+/// first one keeps the plain key (everything already marked cleared stays cleared) and later
+/// duplicates get "#2", "#3", ... in schedule order.
+fn add_clear_keys(date: CivilDate, items: Vec<TaggedItem>) -> Vec<(TaggedItem, String)> {
     let ymd = date.fmt_ymd();
     let mut seen: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     let mut out = Vec::new();
-    for t in all_items_on_date(cfg, date)? {
+    for t in items {
         let base = transaction_clear_key(&ymd, &t.account_id, &t.item.label, t.item.delta);
         let n = seen.entry(base.clone()).or_insert(0);
         *n += 1;
         let key = if *n == 1 { base } else { format!("{base}#{n}") };
         out.push((t, key));
     }
-    Ok(out)
+    out
+}
+
+/// Like `all_items_on_date_lenient`, but each item comes with its clear key (see
+/// `add_clear_keys`).
+pub fn keyed_items_on_date_lenient(
+    cfg: &FinanceConfig,
+    date: CivilDate,
+) -> (Vec<(TaggedItem, String)>, Vec<ScheduleWarning>) {
+    let (items, warnings) = all_items_on_date_lenient(cfg, date);
+    (add_clear_keys(date, items), warnings)
+}
+
+/// Like `all_items_on_date`, but each item comes with its clear key. Strict.
+pub fn keyed_items_on_date(
+    cfg: &FinanceConfig,
+    date: CivilDate,
+) -> Result<Vec<(TaggedItem, String)>, String> {
+    Ok(add_clear_keys(date, all_items_on_date(cfg, date)?))
+}
+
+/// Every date problem in the whole config, listed once per rule (not once per day). This is
+/// what the window's warning bar shows. It covers all rule types, one-off items, transfers
+/// (whose dates are matched exactly, so a bad one would otherwise never fire and nobody
+/// would know), skip dates, the anchor date and the reminder start date.
+pub fn config_warnings(cfg: &FinanceConfig) -> Vec<ScheduleWarning> {
+    let mut out = Vec::new();
+    // Rule problems do not depend on the day, so any day will do.
+    let any_day = CivilDate { year: 2000, month: 1, day: 1 };
+    for acc in &cfg.accounts {
+        out.extend(items_for_account_lenient(cfg, &acc.id, any_day).1);
+    }
+    for t in &cfg.transfers {
+        if let Some(p) = required_date_problem("Date", &t.date) {
+            out.push(ScheduleWarning {
+                rule: format!("Transfer \"{}\"", t.name),
+                problem: format!("{p}; it never happens until fixed"),
+                rule_left_out: true,
+            });
+        }
+    }
+    if let Some(a) = &cfg.anchor_date {
+        if let Some(p) = optional_date_problem("Anchor date", &Some(a.clone())) {
+            out.push(ScheduleWarning {
+                rule: "Anchor date".to_string(),
+                problem: format!("{p}; today's date is used instead"),
+                rule_left_out: false,
+            });
+        }
+    }
+    if let Some(s) = &cfg.reminders_since {
+        if let Some(p) = optional_date_problem("Reminder start date", &Some(s.clone())) {
+            out.push(ScheduleWarning {
+                rule: "Bill reminders".to_string(),
+                problem: format!("{p}; today's date is used instead"),
+                rule_left_out: false,
+            });
+        }
+    }
+    out
 }
 
 /// How many rules and one-off items use `acc_id`, and how many transfers involve it.
@@ -714,9 +939,11 @@ pub fn remove_account(
     })
 }
 
+/// Transfers that happen on `date`. Dates are compared as dates, so "2026-12-5" and
+/// "2026-12-05" are the same day; a transfer whose date is not valid never matches (the
+/// window's warning bar reports it, see `config_warnings`).
 pub fn transfers_on_date<'a>(cfg: &'a FinanceConfig, date: CivilDate) -> Vec<&'a TransferRule> {
-    let ymd = date.fmt_ymd();
-    cfg.transfers.iter().filter(|t| t.date == ymd).collect()
+    cfg.transfers.iter().filter(|t| same_day(&t.date, date)).collect()
 }
 
 /// Keys whose numeric value is money.
@@ -796,6 +1023,99 @@ pub fn adopt_legacy_balance(v: &mut serde_json::Value) {
         serde_json::json!([{ "id": "main", "name": "Main", "starting_balance": balance }]),
     );
     obj.insert("starting_balance".to_string(), serde_json::Value::from(0));
+}
+
+// ─── Config file version ────────────────────────────────────────────────────────────────
+
+/// The format version a config file says it has: its `version` number, or 1 for the old files
+/// that have none. An error if the field is there but is not a whole number, because then we
+/// cannot tell which version wrote the file and must not guess.
+pub fn file_version(v: &serde_json::Value) -> Result<u64, String> {
+    match v.get("version") {
+        None => Ok(1),
+        Some(x) => x
+            .as_u64()
+            .ok_or_else(|| format!("its \"version\" field is {x}, which is not a whole number")),
+    }
+}
+
+/// A config file written by a newer Cashdays than this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewerVersion {
+    pub path: String,
+    /// The version the file says it has.
+    pub file_version: u64,
+    /// The highest version this Cashdays understands (`CONFIG_VERSION`).
+    pub supported_version: u32,
+}
+
+impl std::fmt::Display for NewerVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The data file '{}' was saved by a newer version of Cashdays (file format version {}; \
+             this version understands up to {}). It has not been opened and will not be changed. \
+             Update Cashdays, or restore an older copy of the file.",
+            self.path, self.file_version, self.supported_version
+        )
+    }
+}
+
+/// Why a config file could not be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    /// The file is from a newer Cashdays. Nothing was read beyond its version and nothing
+    /// was changed.
+    TooNew(NewerVersion),
+    /// Anything else (unreadable, not valid JSON, unusable version field, ...).
+    Other(String),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfigError::TooNew(n) => n.fmt(f),
+            ConfigError::Other(s) => f.write_str(s),
+        }
+    }
+}
+
+/// Refuses a config file whose version is higher than `CONFIG_VERSION`, or whose version
+/// cannot be read. This is the first thing done with a file, before any upgrade, default or
+/// write, so a newer file is never altered.
+pub fn check_not_newer(v: &serde_json::Value, path: &str) -> Result<(), ConfigError> {
+    let version = file_version(v)
+        .map_err(|e| ConfigError::Other(format!("'{path}' cannot be used: {e}.")))?;
+    if version > CONFIG_VERSION as u64 {
+        return Err(ConfigError::TooNew(NewerVersion {
+            path: path.to_string(),
+            file_version: version,
+            supported_version: CONFIG_VERSION,
+        }));
+    }
+    Ok(())
+}
+
+/// A config read from text: the settings, and whether an old-format file was upgraded in
+/// memory (the caller decides whether to write that back).
+#[derive(Debug)]
+pub struct ParsedConfig {
+    pub cfg: FinanceConfig,
+    pub migrated: bool,
+}
+
+/// Turns config-file text into settings: parse, refuse newer versions, upgrade old formats,
+/// make sure every rule has an account. `path` is only used in messages.
+pub fn parse_config_text(raw: &str, path: &str) -> Result<ParsedConfig, ConfigError> {
+    let mut value: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|e| ConfigError::Other(format!("Failed to parse '{path}': {e}")))?;
+    check_not_newer(&value, path)?;
+    let migrated = migrate_legacy_config(&mut value);
+    adopt_legacy_balance(&mut value);
+    let mut cfg: FinanceConfig = serde_json::from_value(value)
+        .map_err(|e| ConfigError::Other(format!("Failed to parse '{path}': {e}")))?;
+    cfg.ensure_accounts();
+    Ok(ParsedConfig { cfg, migrated })
 }
 
 #[cfg(test)]
@@ -986,5 +1306,306 @@ mod tests {
             transaction_clear_key("2026-12-10", "main", "Rent", -60_000),
             "2026-12-10|main|Rent|-60000"
         );
+    }
+
+    // ─── Bad dates in rules ───────────────────────────────────────────────────────────
+
+    fn d(y: i32, m: u32, day: u32) -> CivilDate {
+        CivilDate::new(y, m, day).unwrap()
+    }
+
+    fn bad() -> Option<String> {
+        Some("2".to_string())
+    }
+
+    /// (label, amount) pairs, for comparing what the scheduler produced.
+    fn pairs(items: &[TaggedItem]) -> Vec<(String, Cents)> {
+        items.iter().map(|t| (t.item.label.clone(), t.item.delta)).collect()
+    }
+
+    /// Default config plus a second bill on the 10th, so Dec 10 has two bills.
+    fn cfg_with_water() -> FinanceConfig {
+        let mut cfg = FinanceConfig::default();
+        cfg.fixed_payments.push(FixedPaymentRule {
+            account_id: "main".into(),
+            name: "Water".into(),
+            amount: 3_000,
+            day_of_month: 10,
+            from_date: None,
+            to_date: None,
+            skip_dates: Vec::new(),
+        });
+        cfg
+    }
+
+    #[test]
+    fn a_bad_date_in_one_rule_does_not_hide_the_other_bills_that_day() {
+        let mut cfg = cfg_with_water();
+        cfg.fixed_payments[0].from_date = bad(); // Utilities, due Dec 10
+        let date = d(2026, 12, 10);
+
+        let (items, warnings) = items_for_account_lenient(&cfg, "main", date);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["[Fixed Payment] Water"], "the good bill is still there");
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].rule, "Fixed Payment \"Utilities / Internet\"");
+        assert!(warnings[0].problem.contains("From date \"2\""), "{}", warnings[0]);
+        assert!(warnings[0].rule_left_out);
+
+        let (keyed, w) = keyed_items_on_date_lenient(&cfg, date);
+        assert_eq!(keyed.len(), 1);
+        assert_eq!(w.len(), 1);
+
+        // The strict versions still refuse, and say which rule.
+        let err = items_for_account(&cfg, "main", date).unwrap_err();
+        assert!(err.contains("Utilities / Internet") && err.contains("From date"), "{err}");
+        assert!(all_items_on_date(&cfg, date).is_err());
+        assert!(keyed_items_on_date(&cfg, date).is_err());
+    }
+
+    #[test]
+    fn leaving_out_a_bad_rule_is_exactly_like_deleting_it() {
+        let mut with_bad = FinanceConfig::default();
+        with_bad.biweekly_incomes[0].start_date = "13-13-13".into();
+        let mut without = FinanceConfig::default();
+        without.biweekly_incomes.clear();
+        for i in 0..120 {
+            let day = d(2026, 12, 1).add_days(i);
+            let (a, wa) = all_items_on_date_lenient(&with_bad, day);
+            let (b, wb) = all_items_on_date_lenient(&without, day);
+            assert_eq!(pairs(&a), pairs(&b), "on {}", day.fmt_ymd());
+            assert_eq!(wa.len(), 1);
+            assert!(wb.is_empty());
+        }
+    }
+
+    #[test]
+    fn clear_keys_stay_the_same_when_another_rule_is_bad() {
+        let mut cfg = cfg_with_water();
+        let dup = cfg.fixed_payments[2].clone(); // Water (after Utilities and Phone)
+        cfg.fixed_payments.push(dup); // two identical "Water" bills
+        cfg.fixed_payments[0].to_date = Some("soon".into());
+        let (keyed, warnings) = keyed_items_on_date_lenient(&cfg, d(2026, 12, 10));
+        assert_eq!(warnings.len(), 1);
+        let keys: Vec<&str> = keyed.iter().map(|(_, k)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "2026-12-10|main|[Fixed Payment] Water|-3000",
+                "2026-12-10|main|[Fixed Payment] Water|-3000#2",
+            ]
+        );
+    }
+
+    /// One bad rule of every kind; each must be reported by name, in one list.
+    #[test]
+    fn every_kind_of_rule_reports_its_bad_date_by_name() {
+        let mut cfg = FinanceConfig::default();
+        cfg.monthly_incomes.clear();
+        cfg.fixed_payments.clear();
+        cfg.yearly_payments.clear();
+        cfg.biweekly_incomes.clear();
+        let a = || "main".to_string();
+        cfg.monthly_incomes.push(MonthlyIncomeRule {
+            account_id: a(), name: "m".into(), amount: 1, day_of_month: 1,
+            from_date: Some("x".into()), to_date: None,
+        });
+        cfg.semimonthly_incomes.push(SemimonthlyIncomeRule {
+            account_id: a(), name: "sm".into(), amount: 1, day_of_month_a: 1, day_of_month_b: 15,
+            from_date: None, to_date: Some("2027-02-30".into()),
+        });
+        cfg.weekly_incomes.push(WeeklyIncomeRule {
+            account_id: a(), name: "w".into(), amount: 1, start_date: "2026-13-01".into(),
+            from_date: None, to_date: None,
+        });
+        cfg.social_security_incomes.push(SocialSecurityRule {
+            account_id: a(), name: "ss".into(), amount: 1, birth_day: 5,
+            payment_day_override: None, from_date: bad(), to_date: None,
+        });
+        cfg.fixed_payments.push(FixedPaymentRule {
+            account_id: a(), name: "f".into(), amount: 1, day_of_month: 1,
+            from_date: None, to_date: Some("2027/01/01".into()), skip_dates: Vec::new(),
+        });
+        cfg.yearly_payments.push(YearlyPaymentRule {
+            account_id: a(), name: "y".into(), amount: 1, month: 1, day: 1,
+            from_date: bad(), to_date: None,
+        });
+        cfg.semiannual_payments.push(SemiannualPaymentRule {
+            account_id: a(), name: "sa".into(), amount: 1, start_month: 1, day: 1,
+            from_date: bad(), to_date: None,
+        });
+        cfg.quarterly_payments.push(QuarterlyPaymentRule {
+            account_id: a(), name: "q".into(), amount: 1, start_month: 1, day: 1,
+            from_date: bad(), to_date: None,
+        });
+        cfg.biweekly_incomes.push(BiweeklyIncomeRule {
+            account_id: a(), name: "bi".into(), amount: 1, start_date: "".into(),
+            from_date: None, to_date: None,
+        });
+        cfg.biweekly_payments.push(BiweeklyPaymentRule {
+            account_id: a(), name: "bp".into(), amount: 1, start_date: "2026-02-30".into(),
+            from_date: None, to_date: None,
+        });
+        cfg.one_off_items.push(OneOffItem {
+            account_id: a(), name: "o".into(), amount: -1, date: "tomorrow".into(),
+        });
+
+        let w = config_warnings(&cfg);
+        for rule in [
+            "Monthly Income \"m\"", "Semimonthly Income \"sm\"", "Weekly Income \"w\"",
+            "Social Security \"ss\"", "Fixed Payment \"f\"", "Yearly Payment \"y\"",
+            "Semiannual Payment \"sa\"", "Quarterly Payment \"q\"", "Biweekly Income \"bi\"",
+            "Biweekly Payment \"bp\"", "One-Off item \"o\"",
+        ] {
+            assert_eq!(w.iter().filter(|x| x.rule == rule).count(), 1, "{rule}: {w:?}");
+        }
+        assert_eq!(w.len(), 11);
+        assert!(w.iter().all(|x| x.rule_left_out));
+        // None of them produces an item, and nothing panics, on any day.
+        for i in 0..400 {
+            let (items, _) = all_items_on_date_lenient(&cfg, d(2026, 1, 1).add_days(i));
+            assert!(items.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_bad_to_date_is_reported_even_when_the_from_date_already_rules_the_day_out() {
+        let mut cfg = FinanceConfig::default();
+        cfg.fixed_payments[0].from_date = Some("2030-01-01".into());
+        cfg.fixed_payments[0].to_date = Some("garbage".into());
+        // Dec 2026 is before the From date, which used to hide the problem.
+        let (_, w) = items_for_account_lenient(&cfg, "main", d(2026, 12, 10));
+        assert_eq!(w.len(), 1);
+        assert!(w[0].problem.contains("To date \"garbage\""), "{}", w[0]);
+    }
+
+    #[test]
+    fn empty_or_blank_from_and_to_are_fine() {
+        let mut cfg = FinanceConfig::default();
+        cfg.fixed_payments[0].from_date = Some(String::new());
+        cfg.fixed_payments[0].to_date = Some("   ".into());
+        cfg.monthly_incomes[0].from_date = Some(" 2026-01-01 ".into()); // spaces around a good date
+        assert!(config_warnings(&cfg).is_empty());
+        assert!(config_warnings(&FinanceConfig::default()).is_empty());
+        assert!(items_for_account(&cfg, "main", d(2026, 12, 10)).is_ok());
+    }
+
+    #[test]
+    fn transfer_and_skip_dates_match_as_dates_not_as_text() {
+        let mut cfg = two_account_cfg(); // one transfer, dated 2026-12-05
+        cfg.transfers[0].date = "2026-12-5".into();
+        assert_eq!(transfers_on_date(&cfg, d(2026, 12, 5)).len(), 1);
+        assert!(config_warnings(&cfg).is_empty());
+
+        let mut cfg = FinanceConfig::default(); // Utilities is on the 10th
+        cfg.fixed_payments[0].skip_dates = vec!["2027-1-10".into()];
+        let jan10 = items_for_account(&cfg, "main", d(2027, 1, 10)).unwrap();
+        assert!(jan10.iter().all(|i| !i.label.contains("Utilities")), "skipped");
+        let feb10 = items_for_account(&cfg, "main", d(2027, 2, 10)).unwrap();
+        assert!(feb10.iter().any(|i| i.label.contains("Utilities")), "other months unaffected");
+    }
+
+    #[test]
+    fn a_bad_transfer_date_is_reported_and_never_fires() {
+        let mut cfg = two_account_cfg();
+        cfg.transfers[0].date = "soon".into();
+        let w = config_warnings(&cfg);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].rule, "Transfer \"t\"");
+        assert!(w[0].rule_left_out);
+        for i in 0..60 {
+            assert!(transfers_on_date(&cfg, d(2026, 12, 1).add_days(i)).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_bad_skip_date_is_ignored_but_the_bill_still_counts() {
+        let mut cfg = FinanceConfig::default();
+        cfg.fixed_payments[0].skip_dates = vec!["nope".into()];
+        // Not a rule left out, so even the strict version is happy and the bill is there.
+        let items = items_for_account(&cfg, "main", d(2026, 12, 10)).unwrap();
+        assert!(items.iter().any(|i| i.label.contains("Utilities")));
+        let w = config_warnings(&cfg);
+        assert_eq!(w.len(), 1);
+        assert!(!w[0].rule_left_out);
+        assert!(w[0].problem.contains("Skip date \"nope\""), "{}", w[0]);
+    }
+
+    #[test]
+    fn bad_anchor_and_reminder_start_dates_are_reported() {
+        let mut cfg = FinanceConfig::default();
+        cfg.anchor_date = Some("01/12/2026".into());
+        cfg.reminders_since = Some("soon".into());
+        let w = config_warnings(&cfg);
+        assert_eq!(w.len(), 2);
+        assert!(w.iter().all(|x| !x.rule_left_out));
+        cfg.anchor_date = Some("2026-12-01".into());
+        cfg.reminders_since = Some(String::new());
+        assert!(config_warnings(&cfg).is_empty());
+    }
+
+    // ─── Config file version ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_newer_file_is_refused_with_the_path_and_both_version_numbers() {
+        let err = parse_config_text(r#"{"version": 3, "accounts": []}"#, "/data/finance_config.json")
+            .unwrap_err();
+        assert_eq!(
+            err,
+            ConfigError::TooNew(NewerVersion {
+                path: "/data/finance_config.json".into(),
+                file_version: 3,
+                supported_version: CONFIG_VERSION,
+            })
+        );
+        let text = err.to_string();
+        assert!(text.contains("/data/finance_config.json"), "{text}");
+        assert!(text.contains("version 3"), "{text}");
+        assert!(text.contains("up to 2"), "{text}");
+    }
+
+    #[test]
+    fn the_version_is_checked_before_anything_else_in_the_file_is_read() {
+        // A future file may well contain things this version cannot parse.
+        let weird = r#"{"version": 9, "monthly_incomes": "now a different shape", "amount": {}}"#;
+        assert!(matches!(
+            parse_config_text(weird, "p").unwrap_err(),
+            ConfigError::TooNew(NewerVersion { file_version: 9, .. })
+        ));
+        let huge = r#"{"version": 99999999999}"#;
+        assert!(matches!(
+            parse_config_text(huge, "p").unwrap_err(),
+            ConfigError::TooNew(NewerVersion { file_version: 99_999_999_999, .. })
+        ));
+    }
+
+    #[test]
+    fn current_and_older_files_still_load() {
+        let now = parse_config_text(r#"{"version": 2}"#, "p").unwrap();
+        assert!(!now.migrated);
+        assert_eq!(now.cfg.version, 2);
+        let old = parse_config_text(r#"{"version": 1, "starting_balance": 10.5}"#, "p").unwrap();
+        assert!(old.migrated);
+        assert_eq!(old.cfg.accounts[0].starting_balance, 1_050);
+        let none = parse_config_text(r#"{"starting_balance": 10.5}"#, "p").unwrap();
+        assert!(none.migrated, "no version at all means the old format");
+        let default_text = serde_json::to_string(&FinanceConfig::default()).unwrap();
+        assert!(!parse_config_text(&default_text, "p").unwrap().migrated);
+    }
+
+    #[test]
+    fn a_version_field_that_is_not_a_whole_number_is_not_guessed_at() {
+        for text in [
+            r#"{"version": "3"}"#,
+            r#"{"version": 2.5}"#,
+            r#"{"version": -1}"#,
+            r#"{"version": null}"#,
+            r#"{"version": [3]}"#,
+        ] {
+            match parse_config_text(text, "p").unwrap_err() {
+                ConfigError::Other(msg) => assert!(msg.contains("version"), "{msg}"),
+                other => panic!("{text}: {other:?}"),
+            }
+        }
     }
 }
