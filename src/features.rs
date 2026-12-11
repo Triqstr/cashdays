@@ -56,11 +56,11 @@ const SAVED_RIGHT_AWAY: Feature = Feature {
 };
 
 const STARTING_LOCK: Feature = Feature {
-    name: "Starting balances are locked",
-    place: "Agenda > Accounts",
-    text: "Each account's starting balance shows as plain text. Click Edit and confirm in the \
-           popup to change it; Done, or leaving the Agenda, locks it again. Every balance is \
-           counted from it, so it can't be changed by accident.",
+    name: "Starting balances and the Anchor Date are locked",
+    place: "Agenda > Accounts, Settings > Daily Balances",
+    text: "Each account's starting balance and the Anchor Date show as plain text once they are \
+           set. Click Edit and confirm in the popup to change one; Done, or leaving the tab, locks \
+           it again. Every balance is counted from them, so they can't be changed by accident.",
 };
 
 const TEXT_SIZE: Feature = Feature {
@@ -153,8 +153,9 @@ pub const SECTIONS: &[Section] = &[
                 name: "Anchor Date",
                 place: "Daily Balances, Settings > Daily Balances",
                 text: "The date your starting balances are true as of. The first time, you set \
-                       it right on Daily Balances. After that it is in Settings. Change it only \
-                       when you re-base your starting balances.",
+                       it right on Daily Balances. After that it is in Settings, behind an Edit \
+                       button that asks first. Change it only when you re-base your starting \
+                       balances.",
             },
         ],
     },
@@ -225,7 +226,7 @@ pub const SECTIONS: &[Section] = &[
                 name: "Several accounts",
                 place: "Agenda > Accounts",
                 text: "Add as many accounts as you like, each with its own name and starting \
-                       balance (see Starting balances are locked). When you remove one, you \
+                       balance (see Starting balances and the Anchor Date are locked). When you remove one, you \
                        choose whether its rules move to \
                        another account or are deleted with it. A copy of your data file is kept \
                        first.",

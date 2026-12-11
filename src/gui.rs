@@ -190,6 +190,11 @@ pub struct FinanceGuiApp {
     unlocked_balance: Option<String>,
     /// Agenda > Accounts: the account whose Edit button was clicked, waiting for the popup.
     confirm_unlock_balance: Option<String>,
+    /// Settings: the Anchor Date may be edited right now (it was not set yet, or the person
+    /// confirmed in the popup). Locked again by Done or by leaving Settings.
+    anchor_unlocked: bool,
+    /// Settings: the Anchor Date's Edit button was clicked, waiting for the popup.
+    confirm_unlock_anchor: bool,
     /// Shows the "clear all one-off entries" confirmation popup.
     confirm_clear_oneoffs: bool,
     /// Shows the "clear one-off entries dated before the anchor date" confirmation popup.
@@ -342,6 +347,8 @@ impl FinanceGuiApp {
             scroll_to_today: true,
             unlocked_balance: None,
             confirm_unlock_balance: None,
+            anchor_unlocked: false,
+            confirm_unlock_anchor: false,
             confirm_clear_oneoffs: false,
             confirm_clear_past_oneoffs: false,
 
@@ -2134,6 +2141,11 @@ impl FinanceGuiApp {
             self.unlocked_balance = None;
             self.confirm_unlock_balance = None;
         }
+        if self.tab != Tab::Settings {
+            // Leaving Settings locks the Anchor Date again.
+            self.anchor_unlocked = false;
+            self.confirm_unlock_anchor = false;
+        }
         let before = self.cfg.clone();
         match self.tab {
             Tab::Balances => self.draw_balances_tab(ui),
@@ -2230,8 +2242,33 @@ impl FinanceGuiApp {
                     ui.checkbox(&mut self.cfg.show_every_day, "Show every day")
                         .on_hover_text("List every date, not only days with something scheduled");
                     ui.add_space(4.0);
+                    // Not set yet: nothing to protect, so it can be typed straight away (and
+                    // stays open while it is being typed, even once the text is a valid date).
+                    if self.cfg.anchor_date.is_none() {
+                        self.anchor_unlocked = true;
+                    }
                     ui.horizontal(|ui| {
-                        self.anchor_editor(ui);
+                        if self.anchor_unlocked {
+                            self.anchor_editor(ui);
+                            if self.cfg.anchor_date.is_some()
+                                && ui
+                                    .button("Done")
+                                    .on_hover_text("Lock the Anchor Date again")
+                                    .clicked()
+                            {
+                                self.anchor_unlocked = false;
+                            }
+                        } else {
+                            ui.label("Anchor date:");
+                            ui.label(self.cfg.anchor_date.clone().unwrap_or_default());
+                            if ui
+                                .button("Edit")
+                                .on_hover_text("Change the Anchor Date (asks first)")
+                                .clicked()
+                            {
+                                self.confirm_unlock_anchor = true;
+                            }
+                        }
                     });
                     ui.label(
                         egui::RichText::new(
@@ -2242,6 +2279,40 @@ impl FinanceGuiApp {
                         .color(pal::muted()),
                     );
                 });
+
+                if self.confirm_unlock_anchor {
+                    let mut yes = false;
+                    let mut no = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    egui::Window::new("Change Anchor Date?")
+                        .collapsible(false)
+                        .resizable(false)
+                        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                        .show(ui.ctx(), |ui| {
+                            ui.label(egui::RichText::new("Change the Anchor Date?").strong());
+                            ui.label(
+                                "Daily Balances start on this date with each account's starting \
+                                 balance. Moving it without also changing the starting balances \
+                                 (Agenda > Accounts) makes every balance wrong. Usually you change \
+                                 both together, for example once a year.",
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Change it").clicked() {
+                                    yes = true;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    no = true;
+                                }
+                            });
+                        });
+                    if yes {
+                        self.anchor_buf = self.cfg.anchor_date.clone().unwrap_or_default();
+                        self.anchor_unlocked = true;
+                        self.confirm_unlock_anchor = false;
+                    } else if no {
+                        self.confirm_unlock_anchor = false;
+                    }
+                }
 
                 group(ui, "Bill reminders", |ui| {
                     ui.checkbox(&mut self.cfg.bill_banner_enabled, "Banner")
@@ -4876,6 +4947,60 @@ mod v017_tests {
         frame(&ctx, &mut app, vec![], draw);
         assert_eq!(app.unlocked_balance, None);
         println!("Leaving the Agenda: locked again");
+    }
+
+    #[test]
+    fn anchor_date_is_locked_until_confirmed() {
+        let ctx = quiet_ctx();
+        let mut cfg = FinanceConfig::default();
+        cfg.anchor_date = Some("2026-12-01".into());
+        let mut app = make_app(cfg);
+        app.tab = Tab::Settings;
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(has(&texts, "2026-12-01") && has(&texts, "Edit") && !has(&texts, "Done"));
+        println!("Settings: Anchor date 2026-12-01 as plain text with an Edit button");
+
+        click(&ctx, &mut app, find(&texts, "Edit").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(has(&texts, "Change the Anchor Date?"));
+        click(&ctx, &mut app, find(&texts, "Cancel").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(!has(&texts, "Change the Anchor Date?") && !app.anchor_unlocked);
+        println!("Edit then Cancel: still locked");
+
+        click(&ctx, &mut app, find(&texts, "Edit").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Change it").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(app.anchor_unlocked && has(&texts, "Done") && has(&texts, "Today"));
+        println!("Edit then Change it: the date box, Today and Done appear");
+        click(&ctx, &mut app, find(&texts, "Done").center(), draw);
+        assert!(!app.anchor_unlocked);
+        println!("Done: locked again");
+
+        app.anchor_unlocked = true;
+        app.tab = Tab::Balances;
+        frame(&ctx, &mut app, vec![], draw);
+        assert!(!app.anchor_unlocked);
+        println!("Leaving Settings: locked again");
+        assert_eq!(app.cfg.anchor_date.as_deref(), Some("2026-12-01"), "nothing changed it");
+    }
+
+    #[test]
+    fn an_anchor_date_not_set_yet_can_be_typed_without_a_popup() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(FinanceConfig::default());
+        app.tab = Tab::Settings;
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(!has(&texts, "Edit"));
+        click(&ctx, &mut app, find(&texts, "Today").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert_eq!(app.cfg.anchor_date.as_deref(), Some("2026-12-07"));
+        // Still open after it became a valid date, so a typo can be fixed; Done locks it.
+        assert!(app.anchor_unlocked && has(&texts, "Done"));
+        println!("No anchor yet: set straight away (no popup), stays open until Done");
     }
 
     #[test]
