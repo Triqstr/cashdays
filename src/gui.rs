@@ -7,7 +7,7 @@ use crate::ledger::{
 };
 use crate::rules::{
     account_name, all_items_on_date_lenient, config_warnings, keyed_items_on_date_lenient,
-    ss_wednesday_ordinal, AccountInfo, ConfigError, FONT_SCALE_MAX, FONT_SCALE_MIN,
+    ss_wednesday_ordinal, AccountInfo, ConfigError, DAYS_AHEAD_MAX, FONT_SCALE_MAX, FONT_SCALE_MIN,
     BiweeklyIncomeRule, BiweeklyPaymentRule, FinanceConfig, FixedPaymentRule, MonthlyIncomeRule,
     OneOffItem, QuarterlyPaymentRule, SemiannualPaymentRule, SemimonthlyIncomeRule,
     SocialSecurityRule, ThemeChoice, TransferRule, WeeklyIncomeRule, YearlyPaymentRule,
@@ -135,6 +135,7 @@ enum Tab {
     Calendar,
     Transactions,
     RulesAndGuides,
+    Settings,
     Features,
 }
 
@@ -149,8 +150,6 @@ pub struct FinanceGuiApp {
     cfg: FinanceConfig,
     today: CivilDate,
     tab: Tab,
-    days_ahead: i64,
-    show_all_days: bool,
     cal_year: i32,
     cal_month: u32,
     status_msg: String,
@@ -186,8 +185,11 @@ pub struct FinanceGuiApp {
     anchor_buf: String,
     /// When true, the next Daily Balances frame scrolls the today row into view.
     scroll_to_today: bool,
-    /// When true, the Agenda "Anchor Date" section is forced open on its next draw.
-    open_anchor_section: bool,
+    /// Agenda > Accounts: the account whose starting balance may be edited right now (after
+    /// the person confirmed in the popup). Locked again by Done or by leaving the Agenda.
+    unlocked_balance: Option<String>,
+    /// Agenda > Accounts: the account whose Edit button was clicked, waiting for the popup.
+    confirm_unlock_balance: Option<String>,
     /// Shows the "clear all one-off entries" confirmation popup.
     confirm_clear_oneoffs: bool,
     /// Shows the "clear one-off entries dated before the anchor date" confirmation popup.
@@ -307,6 +309,7 @@ impl FinanceGuiApp {
         let default_date = today.fmt_ymd();
         let anchor_buf = cfg.anchor_date.clone().unwrap_or_default();
         let disk_stamp = crate::storage::stamp(&config_path);
+        let days_ahead = cfg.days_ahead;
         let app = Self {
             tray: Default::default(),
             allow_close: false,
@@ -316,8 +319,6 @@ impl FinanceGuiApp {
             cfg,
             today,
             tab: Tab::Balances,
-            days_ahead: 45,
-            show_all_days: false,
             cal_year: today.year,
             cal_month: today.month,
             status_msg: "Ready".to_string(),
@@ -336,10 +337,11 @@ impl FinanceGuiApp {
             tx_from_calendar: false,
             tx_keep_visible: std::collections::HashSet::new(),
             tx_from_buf: today.add_days(-7).fmt_ymd(),
-            tx_to_buf: today.add_days(45).fmt_ymd(),
+            tx_to_buf: today.add_days(days_ahead).fmt_ymd(),
             anchor_buf,
             scroll_to_today: true,
-            open_anchor_section: false,
+            unlocked_balance: None,
+            confirm_unlock_balance: None,
             confirm_clear_oneoffs: false,
             confirm_clear_past_oneoffs: false,
 
@@ -855,6 +857,7 @@ impl FinanceGuiApp {
             ui.selectable_value(&mut self.tab, Tab::Calendar, "Perpetual Calendar");
             ui.selectable_value(&mut self.tab, Tab::Transactions, "Transactions");
             ui.selectable_value(&mut self.tab, Tab::RulesAndGuides, "Agenda");
+            ui.selectable_value(&mut self.tab, Tab::Settings, "Settings");
             ui.selectable_value(&mut self.tab, Tab::Features, "Features");
             fits = ui.available_size_before_wrap().x >= self.top_bar_right_w;
             if fits {
@@ -873,44 +876,26 @@ impl FinanceGuiApp {
             .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(format!("Today: {}", self.today.fmt_ymd()));
                 ui.separator();
-                let font_color = if pal::dark() {
-                    &mut self.cfg.font_color
-                } else {
-                    &mut self.cfg.font_color_light
-                };
-                if ui
-                    .color_edit_button_srgb(font_color)
-                    .on_hover_text("Change font color (dark and light mode each remember their own)")
-                    .changed()
-                {
-                    self.needs_save = true;
+                if ui.button("A+").on_hover_text("Larger text (exact size in Settings)").clicked() {
+                    self.font_bigger();
                 }
-                ui.label("Color:");
-                ui.separator();
-                if ui.button("A+").clicked() {
-                    self.cfg.font_scale = (self.cfg.font_scale + 0.1).min(FONT_SCALE_MAX);
-                    self.needs_save = true;
-                }
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut self.cfg.font_scale)
-                            .speed(0.05)
-                            .range(FONT_SCALE_MIN..=FONT_SCALE_MAX)
-                            .fixed_decimals(2)
-                            .suffix("x"),
-                    )
-                    .changed()
-                {
-                    self.needs_save = true;
-                }
-                if ui.button("A-").clicked() {
-                    self.cfg.font_scale = (self.cfg.font_scale - 0.1).max(FONT_SCALE_MIN);
-                    self.needs_save = true;
+                if ui.button("A-").on_hover_text("Smaller text (exact size in Settings)").clicked() {
+                    self.font_smaller();
                 }
                 ui.label("Font:");
                 ui.min_rect().width() + ui.spacing().item_spacing.x
             })
             .inner;
+    }
+
+    fn font_bigger(&mut self) {
+        self.cfg.font_scale = (self.cfg.font_scale + 0.1).min(FONT_SCALE_MAX);
+        self.needs_save = true;
+    }
+
+    fn font_smaller(&mut self) {
+        self.cfg.font_scale = (self.cfg.font_scale - 0.1).max(FONT_SCALE_MIN);
+        self.needs_save = true;
     }
 
     /// Anchor date start of the projection (falls back to today if unset/invalid).
@@ -925,7 +910,7 @@ impl FinanceGuiApp {
     /// always covered, even when the anchor date is far in the past.
     fn horizon_days(&self, start: CivilDate) -> i64 {
         let since_start = (self.today.to_days() - start.to_days()) as i64;
-        since_start.max(0) + self.days_ahead
+        since_start.max(0) + self.cfg.days_ahead
     }
 
     /// Anchor date text box + "Today" button. Shared by the first-time prompt on Daily
@@ -1048,40 +1033,12 @@ impl FinanceGuiApp {
                     .on_hover_text("Closing the window keeps Cashdays in the system tray. Quit exits completely.")
                     .clicked()
             {
+                if self.needs_save {
+                    self.save_config();
+                }
                 self.allow_close = true;
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            ui.label("Theme:");
-            let before = self.cfg.theme;
-            egui::ComboBox::from_id_salt("theme_choice")
-                .selected_text(match self.cfg.theme {
-                    ThemeChoice::Light => "Light",
-                    ThemeChoice::Dark => "Dark",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.cfg.theme, ThemeChoice::Light, "Light");
-                    ui.selectable_value(&mut self.cfg.theme, ThemeChoice::Dark, "Dark");
-                });
-            if self.cfg.theme != before {
-                self.needs_save = true;
-            }
-            ui.separator();
-            ui.label("Bill Reminders:");
-            if ui
-                .checkbox(&mut self.cfg.bill_banner_enabled, "Banner")
-                .on_hover_text("Show the bill reminder banner at the top of the window")
-                .changed()
-            {
-                self.needs_save = true;
-            }
-            if ui
-                .checkbox(&mut self.cfg.bill_notifications_enabled, "Notifications")
-                .on_hover_text("Send hourly desktop notifications while a bill is due")
-                .changed()
-            {
-                self.needs_save = true;
-            }
-            ui.separator();
             // ── Donate (right side) ──
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Right-to-left: the first item added is the rightmost.
@@ -1137,68 +1094,25 @@ impl FinanceGuiApp {
                     }
                 });
             ui.separator();
-            if let Some((_, name)) = &showing_account {
-                let bal = self
-                    .cfg
-                    .accounts
-                    .iter()
-                    .find(|a| &a.name == name)
-                    .map(|a| a.starting_balance)
-                    .unwrap_or(0);
-                ui.label(format!("Starting balance: {}", fmt_dollars(bal)));
-                ui.separator();
-            } else {
-                ui.label("Starting balances: see Agenda > Accounts");
-                ui.separator();
-            }
-            ui.label("Warn below:");
+            ui.label("Days Ahead:");
             if ui
-                .add(
-                    egui::DragValue::new(&mut self.cfg.low_balance_threshold)
-                        .speed(500.0)
-                        .custom_formatter(drag_fmt)
-                        .custom_parser(drag_parse),
-                )
+                .add(egui::DragValue::new(&mut self.cfg.days_ahead).range(1..=DAYS_AHEAD_MAX))
+                .on_hover_text("How many days past today to show")
                 .changed()
             {
                 self.needs_save = true;
             }
-            ui.separator();
-            ui.label("Days Ahead:");
-            let mut days_u32 = self.days_ahead.max(1) as u32;
-            if ui
-                .add(egui::DragValue::new(&mut days_u32).range(1..=3650))
-                .changed()
-            {
-                self.days_ahead = days_u32 as i64;
-            }
-            ui.checkbox(&mut self.show_all_days, "Show every day");
             if ui
                 .checkbox(&mut self.cfg.hide_past_dates, "Hide past dates")
                 .changed()
             {
                 self.needs_save = true;
             }
-            if ui.button("Save").clicked() {
-                self.save_config();
-            }
             ui.separator();
             if self.cfg.anchor_date.is_none() {
-                // First-time setup: set the anchor right here.
+                // First-time setup: set the anchor right here. After that it is in Settings.
                 self.anchor_editor(ui);
-            } else {
-                ui.label(format!(
-                    "Anchor: {}",
-                    self.cfg.anchor_date.clone().unwrap_or_default()
-                ));
-                if ui
-                    .button("Change Anchor Date")
-                    .on_hover_text("Open Agenda > Anchor Date")
-                    .clicked()
-                {
-                    self.tab = Tab::RulesAndGuides;
-                    self.open_anchor_section = true;
-                }
+                ui.separator();
             }
             if ui
                 .button("Today")
@@ -1287,7 +1201,7 @@ impl FinanceGuiApp {
         const ROW_H: f32 = 20.0;
         let highlight_color = pal::highlight();
 
-        let show_all = self.show_all_days;
+        let show_all = self.cfg.show_every_day;
         let hide_past = self.cfg.hide_past_dates;
         let today = self.today;
         let highlight_from = self.highlight_from;
@@ -1559,7 +1473,7 @@ impl FinanceGuiApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for row in rows {
                 let has_events = !row.notes.is_empty();
-                if !self.show_all_days && !row.is_today && !has_events {
+                if !self.cfg.show_every_day && !row.is_today && !has_events {
                     continue;
                 }
                 if self.cfg.hide_past_dates && row.date < self.today {
@@ -1691,7 +1605,7 @@ impl FinanceGuiApp {
     fn draw_transactions_tab(&mut self, ui: &mut egui::Ui) {
         let anchor = self.anchor_start();
         let default_from = self.today.add_days(-7);
-        let default_to = self.today.add_days(self.days_ahead);
+        let default_to = self.today.add_days(self.cfg.days_ahead);
         let from_parsed = CivilDate::parse_ymd(self.tx_from_buf.trim());
         let to_parsed = CivilDate::parse_ymd(self.tx_to_buf.trim());
         let range_bad = from_parsed.is_err() || to_parsed.is_err();
@@ -1753,7 +1667,7 @@ impl FinanceGuiApp {
                     .clicked()
                 {
                     self.tx_from_buf = self.today.add_days(-7).fmt_ymd();
-                    self.tx_to_buf = self.today.add_days(self.days_ahead).fmt_ymd();
+                    self.tx_to_buf = self.today.add_days(self.cfg.days_ahead).fmt_ymd();
                     self.tx_from_calendar = false;
                 }
             });
@@ -1761,7 +1675,7 @@ impl FinanceGuiApp {
 
         // ── Range + filter row ──
         let today = self.today;
-        let days_ahead = self.days_ahead;
+        let days_ahead = self.cfg.days_ahead;
         ui.horizontal_wrapped(|ui| {
             ui.label("From:");
             ui.add(
@@ -2211,6 +2125,134 @@ impl FinanceGuiApp {
         }
     }
 
+    /// Draws the open tab. Every change it makes to the data is saved: the data is compared
+    /// before and after, so no edit box can be forgotten (typing in an Agenda rule used to
+    /// wait for the next save).
+    fn draw_tab(&mut self, ui: &mut egui::Ui) {
+        if self.tab != Tab::RulesAndGuides {
+            // Leaving the Agenda locks the starting balances again.
+            self.unlocked_balance = None;
+            self.confirm_unlock_balance = None;
+        }
+        let before = self.cfg.clone();
+        match self.tab {
+            Tab::Balances => self.draw_balances_tab(ui),
+            Tab::Calendar => self.draw_calendar_tab(ui),
+            Tab::Transactions => self.draw_transactions_tab(ui),
+            Tab::RulesAndGuides => self.draw_rules_and_guides_tab(ui),
+            Tab::Settings => self.draw_settings_tab(ui),
+            Tab::Features => self.draw_features_tab(ui),
+        }
+        if self.cfg != before {
+            self.needs_save = true;
+        }
+    }
+
+    /// Settings tab: look, Daily Balances and bill reminder settings in one place.
+    fn draw_settings_tab(&mut self, ui: &mut egui::Ui) {
+        fn group(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+            ui.add_space(8.0);
+            egui::Frame::group(ui.style())
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(egui::RichText::new(title).strong().size(
+                        ui.text_style_height(&egui::TextStyle::Heading) * 0.85,
+                    ));
+                    ui.add_space(4.0);
+                    body(ui);
+                });
+        }
+
+        egui::ScrollArea::vertical()
+            .id_salt("settings_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(900.0));
+                ui.heading("Settings");
+                ui.label("Changes are saved as soon as you make them.");
+
+                group(ui, "Look", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Theme:");
+                        egui::ComboBox::from_id_salt("theme_choice")
+                            .selected_text(match self.cfg.theme {
+                                ThemeChoice::Light => "Light",
+                                ThemeChoice::Dark => "Dark",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.cfg.theme, ThemeChoice::Light, "Light");
+                                ui.selectable_value(&mut self.cfg.theme, ThemeChoice::Dark, "Dark");
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Text size:");
+                        if ui.button("A-").clicked() {
+                            self.font_smaller();
+                        }
+                        ui.add(
+                            egui::DragValue::new(&mut self.cfg.font_scale)
+                                .speed(0.05)
+                                .range(FONT_SCALE_MIN..=FONT_SCALE_MAX)
+                                .fixed_decimals(2)
+                                .suffix("x"),
+                        );
+                        if ui.button("A+").clicked() {
+                            self.font_bigger();
+                        }
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "({FONT_SCALE_MIN:.2}x to {FONT_SCALE_MAX:.2}x)"
+                            ))
+                            .color(pal::muted()),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Text color, dark theme:");
+                        ui.color_edit_button_srgb(&mut self.cfg.font_color);
+                        ui.separator();
+                        ui.label("light theme:");
+                        ui.color_edit_button_srgb(&mut self.cfg.font_color_light);
+                    });
+                });
+
+                group(ui, "Daily Balances", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Warn below:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.cfg.low_balance_threshold)
+                                .speed(500.0)
+                                .custom_formatter(drag_fmt)
+                                .custom_parser(drag_parse),
+                        )
+                        .on_hover_text("Balances under this amount are shown in red");
+                    });
+                    ui.checkbox(&mut self.cfg.show_every_day, "Show every day")
+                        .on_hover_text("List every date, not only days with something scheduled");
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        self.anchor_editor(ui);
+                    });
+                    ui.label(
+                        egui::RichText::new(
+                            "The date your starting balances are true as of. Daily Balances begin \
+                             on this date. Change it only when you re-base your starting balances \
+                             (Agenda > Accounts).",
+                        )
+                        .color(pal::muted()),
+                    );
+                });
+
+                group(ui, "Bill reminders", |ui| {
+                    ui.checkbox(&mut self.cfg.bill_banner_enabled, "Banner")
+                        .on_hover_text("Show the bill reminder banner at the top of the window");
+                    ui.checkbox(&mut self.cfg.bill_notifications_enabled, "Notifications")
+                        .on_hover_text("Send hourly desktop notifications while a bill is due");
+                });
+                ui.add_space(12.0);
+            });
+    }
+
     /// Features tab: what is new in the latest release in a box at the top, then every
     /// feature grouped by tab. The text lives in `features.rs`.
     fn draw_features_tab(&mut self, ui: &mut egui::Ui) {
@@ -2317,20 +2359,11 @@ impl FinanceGuiApp {
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             // ─── Anchor Date ──────────────────────────────────────────
-            let mut anchor_header = egui::CollapsingHeader::new("Anchor Date");
-            if self.open_anchor_section {
-                anchor_header = anchor_header.open(Some(true));
-                self.open_anchor_section = false;
-            }
-            anchor_header.show(ui, |ui| {
-                ui.label(
-                    "The date your starting balances are true as of (the day your Main account was \
-                     set up). Daily Balances always begin on this date, then run through Days Ahead \
-                     beyond today. Only change it if you need to re-base your starting balances.",
-                );
-                ui.horizontal(|ui| {
-                    self.anchor_editor(ui);
-                });
+            ui.collapsing("Anchor Date", |ui| {
+                ui.label("The Anchor Date is set in Settings > Daily Balances.");
+                if ui.button("Open Settings").clicked() {
+                    self.tab = Tab::Settings;
+                }
             });
 
             // ─── Accounts ─────────────────────────────────────────────
@@ -2339,6 +2372,9 @@ impl FinanceGuiApp {
                     "Manage your financial accounts. Each account has its own starting balance.",
                 );
                 let mut remove_id: Option<String> = None;
+                let unlocked = self.unlocked_balance.clone();
+                let mut ask_unlock: Option<String> = None;
+                let mut relock = false;
                 for acc in self.cfg.accounts.iter_mut() {
                     ui.push_id(("account", &acc.id), |ui| {
                         ui.horizontal(|ui| {
@@ -2347,22 +2383,46 @@ impl FinanceGuiApp {
                                 self.needs_save = true;
                             }
                             ui.label("Starting:");
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut acc.starting_balance)
-                                        .speed(500.0)
-                                        .custom_formatter(drag_fmt)
-                                        .custom_parser(drag_parse),
-                                )
-                                .changed()
-                            {
-                                self.needs_save = true;
+                            if unlocked.as_deref() == Some(acc.id.as_str()) {
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut acc.starting_balance)
+                                            .speed(500.0)
+                                            .custom_formatter(drag_fmt)
+                                            .custom_parser(drag_parse),
+                                    )
+                                    .changed()
+                                {
+                                    self.needs_save = true;
+                                }
+                                if ui
+                                    .button("Done")
+                                    .on_hover_text("Lock the starting balance again")
+                                    .clicked()
+                                {
+                                    relock = true;
+                                }
+                            } else {
+                                ui.label(fmt_dollars(acc.starting_balance));
+                                if ui
+                                    .button("Edit")
+                                    .on_hover_text("Change this starting balance (asks first)")
+                                    .clicked()
+                                {
+                                    ask_unlock = Some(acc.id.clone());
+                                }
                             }
                             if ui.button("Remove").clicked() {
                                 remove_id = Some(acc.id.clone());
                             }
                         });
                     });
+                }
+                if relock {
+                    self.unlocked_balance = None;
+                }
+                if let Some(id) = ask_unlock {
+                    self.confirm_unlock_balance = Some(id);
                 }
                 if let Some(id) = remove_id {
                     // Nothing changes until the user confirms in the dialog.
@@ -3578,7 +3638,7 @@ impl FinanceGuiApp {
                 ui.label("• Weekly = every 7 days; Biweekly = every 14 days from start.");
                 ui.label("• Semiannual = every 6 months; Quarterly = every 3 months from start_month.");
                 ui.label("• Social Security: birth day 1–10: 2nd Wed, 11–20: 3rd Wed, 21–31: 4th Wed. Use \"Fixed day\" for SSI (1st) or pre-1997 (3rd).");
-                ui.label("• Low-balance warning: set \"Warn below\" on Daily Balance tab.");
+                ui.label("• Low-balance warning: set \"Warn below\" in Settings.");
                 ui.label("• Click a date in Daily Balances to highlight it and every row after.");
                 ui.label("• Click a day on the Perpetual Calendar to see that day's bills and deposits on the Transactions tab.");
                 ui.label("• In each Agenda section the New box is at the top and the newest rules are listed first.");
@@ -3629,7 +3689,7 @@ impl FinanceGuiApp {
                 });
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Light and dark theme").strong());
-                ui.label("Use the Theme box in the second row to choose Light or Dark. Light uses the soft blue-green Snowblind Sunset colors. The font color button changes the text color for the theme you are currently using, so dark and light mode each keep their own text color.");
+                ui.label("Use Theme in Settings to choose Light or Dark. Light uses the soft blue-green Snowblind Sunset colors. Settings has a text color for each theme, so dark and light mode each keep their own.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Bill reminders and the system tray").strong());
                 ui.label("From the day before a bill is due, a red line appears at the top of Cashdays and stays there until you click Dismiss (or mark the bill cleared on the Transactions tab). While it is showing, Cashdays also sends a desktop notification right away and then every hour. Dismissing the line stops the notifications. Reminders cover all withdrawals: fixed, yearly, quarterly, semiannual and biweekly payments and One-Off withdrawals. Deposits and transfers never remind. Only bills from the day this feature first ran onward are included.");
@@ -3643,7 +3703,7 @@ impl FinanceGuiApp {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Yearly cleanup of One-Offs").strong());
                 ui.label("Daily Balances start from each account's starting balance on the Anchor Date and add everything after it, including One-Offs. Deleting a One-Off dated after the anchor changes your balances.");
-                ui.label("To tidy up once a year: 1) set each account's starting balance to your real bank balance, 2) use Change Anchor Date to move the anchor to that same date, 3) click \"Clear One-Off Entries Before Anchor Date\" at the bottom of Agenda. It removes only entries dated before the anchor, which no longer affect anything. Upcoming entries are kept.");
+                ui.label("To tidy up once a year: 1) set each account's starting balance to your real bank balance, 2) in Settings, move the Anchor Date to that same date, 3) click \"Clear One-Off Entries Before Anchor Date\" at the bottom of Agenda. It removes only entries dated before the anchor, which no longer affect anything. Upcoming entries are kept.");
                 ui.label("Do steps 1 and 2 first. Clearing old One-Offs before re-basing will throw your balances off by their total.");
                 ui.label("\"Clear All One-Off Deposits & Withdrawals\" removes everything, including upcoming entries. Use it only when nothing upcoming is in the list.");
             });
@@ -3705,6 +3765,39 @@ impl FinanceGuiApp {
             });
             ui.add_space(8.0);
         });
+
+        if let Some(id) = self.confirm_unlock_balance.clone() {
+            let name = account_name(&self.cfg, &id).to_string();
+            let mut yes = false;
+            let mut no = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            egui::Window::new("Change starting balance?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ui.ctx(), |ui| {
+                    ui.label(egui::RichText::new(format!("Change the starting balance of {name}?")).strong());
+                    ui.label(
+                        "Every balance on Daily Balances is counted from this amount on the Anchor \
+                         Date, so changing it changes them all. Usually you change it together with \
+                         the Anchor Date (Settings > Daily Balances), for example once a year.",
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Change it").clicked() {
+                            yes = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            no = true;
+                        }
+                    });
+                });
+            if yes {
+                self.unlocked_balance = Some(id);
+                self.confirm_unlock_balance = None;
+            } else if no {
+                self.confirm_unlock_balance = None;
+            }
+        }
 
         if self.confirm_clear_past_oneoffs {
             let anchor_opt = self
@@ -4078,8 +4171,15 @@ impl eframe::App for FinanceGuiApp {
             self.window_hidden = false;
         }
         if self.tray.quit_requested.load(Ordering::SeqCst) {
+            if self.needs_save {
+                self.save_config();
+            }
             self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        // Closing the window (to the tray or for real) saves anything not saved yet.
+        if ctx.input(|i| i.viewport().close_requested()) && self.needs_save {
+            self.save_config();
         }
         if ctx.input(|i| i.viewport().close_requested())
             && !self.allow_close
@@ -4138,13 +4238,7 @@ impl eframe::App for FinanceGuiApp {
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.label(&self.status_msg);
         });
-        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::Balances => self.draw_balances_tab(ui),
-            Tab::Calendar => self.draw_calendar_tab(ui),
-            Tab::Transactions => self.draw_transactions_tab(ui),
-            Tab::RulesAndGuides => self.draw_rules_and_guides_tab(ui),
-            Tab::Features => self.draw_features_tab(ui),
-        });
+        egui::CentralPanel::default().show(ctx, |ui| self.draw_tab(ui));
 
         if self.needs_save && !ctx.input(|i| i.pointer.any_down()) {
             self.save_config();
@@ -4479,7 +4573,7 @@ mod v017_tests {
     fn top_bar_controls_never_cover_the_tab_buttons() {
         // The window opens 1100 wide and the default font is 1.35x. Before this fix the
         // Font / Color / Today controls were drawn over "Agenda" and hid "Features".
-        let tabs = ["Daily Balances", "Perpetual Calendar", "Transactions", "Agenda", "Features"];
+        let tabs = ["Daily Balances", "Perpetual Calendar", "Transactions", "Agenda", "Settings", "Features"];
         for (width, scale) in [(1100.0, 1.35), (1100.0, FONT_SCALE_MAX), (1400.0, FONT_SCALE_MIN), (1900.0, 1.35)] {
             let mut app = make_app(FinanceConfig::default());
             app.cfg.font_scale = scale;
@@ -4542,7 +4636,7 @@ mod v017_tests {
             app.cfg.font_scale = old;
             let ctx = quiet_ctx();
             app.apply_font_scale(&ctx);
-            let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_top_bar;
+            let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_settings_tab;
             let texts = frame(&ctx, &mut app, vec![], draw);
             find(&texts, shown);
             println!("old size {old:.2}x: the box shows {shown}, the window uses {:.2}x", app.cfg.font_scale);
@@ -4637,6 +4731,179 @@ mod v017_tests {
         let tos = texts.iter().filter(|(t, _)| t == "to").count();
         println!("Agenda > Transfers: \"to\" drawn {tos} times (New box + one rule)");
         assert_eq!(tos, 2);
+    }
+
+    fn has(texts: &[(String, egui::Rect)], text: &str) -> bool {
+        texts.iter().any(|(t, _)| t == text)
+    }
+
+    #[test]
+    fn daily_balances_keeps_only_its_quick_controls() {
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_balances_tab;
+        let mut app = make_app(FinanceConfig::default());
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        for kept in ["Show:", "Days Ahead:", "Hide past dates", "Today", "Anchor date:"] {
+            assert!(has(&texts, kept), "{kept} is on Daily Balances");
+        }
+        for moved in ["Warn below:", "Show every day", "Save", "Change Anchor Date"] {
+            assert!(!has(&texts, moved), "{moved} left Daily Balances");
+        }
+        assert!(!texts.iter().any(|(t, _)| t.starts_with("Starting balance")));
+        println!("No anchor yet: Show, Days Ahead, Hide past dates, the anchor prompt and Today.");
+        // Once an anchor is set, the prompt goes away (it lives in Settings from then on).
+        app.cfg.anchor_date = Some("2026-12-01".into());
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(!has(&texts, "Anchor date:") && !texts.iter().any(|(t, _)| t.starts_with("Anchor:")));
+        assert!(has(&texts, "Today"));
+        println!("Anchor set: the prompt is gone, Today is still there.");
+    }
+
+    #[test]
+    fn days_ahead_on_daily_balances_is_saved() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(FinanceConfig::default());
+        app.needs_save = false;
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        // Click the Days Ahead box (it shows 45) and type 90.
+        click(&ctx, &mut app, find(&texts, "45").center(), draw);
+        frame(&ctx, &mut app, vec![egui::Event::Key {
+            key: egui::Key::A, physical_key: None, pressed: true, repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }], draw);
+        frame(&ctx, &mut app, vec![egui::Event::Text("90".into())], draw);
+        frame(&ctx, &mut app, vec![egui::Event::Key {
+            key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false,
+            modifiers: Default::default(),
+        }], draw);
+        println!("Typed 90 into Days Ahead: days_ahead {}, needs saving {}", app.cfg.days_ahead, app.needs_save);
+        assert_eq!(app.cfg.days_ahead, 90);
+        assert!(app.needs_save);
+        app.save_config();
+        let text = std::fs::read_to_string(&app.config_path).unwrap();
+        assert!(text.contains("\"days_ahead\": 90"), "{text}");
+        println!("Data file now has \"days_ahead\": 90");
+    }
+
+    #[test]
+    fn top_rows_keep_a_minus_a_plus_today_quit_and_donate_only() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(FinanceConfig::default());
+        let top = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_top_bar);
+        for kept in ["A-", "A+", "Font:", "Today: 2026-12-07", "Settings"] {
+            assert!(has(&top, kept), "{kept} is in the top row");
+        }
+        assert!(!has(&top, "Color:") && !has(&top, "1.35x"), "color and size box moved to Settings");
+        let second = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_donate_bar);
+        assert!(has(&second, "Donate>>>"));
+        for moved in ["Theme:", "Bill Reminders:", "Banner", "Notifications"] {
+            assert!(!has(&second, moved), "{moved} moved to Settings");
+        }
+        println!("Top row: Font: A- A+ | Today. Second row: Donate (and Quit when there is a tray).");
+    }
+
+    #[test]
+    fn settings_tab_holds_the_moved_settings_and_saves_them() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(FinanceConfig::default());
+        app.tab = Tab::Settings;
+        app.needs_save = false;
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        for s in [
+            "Look", "Theme:", "Text size:", "1.35x", "Text color, dark theme:", "light theme:",
+            "Daily Balances", "Warn below:", "Show every day", "Anchor date:",
+            "Bill reminders", "Banner", "Notifications",
+        ] {
+            assert!(has(&texts, s), "Settings shows {s}");
+        }
+        click(&ctx, &mut app, find(&texts, "Show every day").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Notifications").center(), draw);
+        println!(
+            "Clicked Show every day and Notifications: show_every_day {}, notifications {}, needs saving {}",
+            app.cfg.show_every_day, app.cfg.bill_notifications_enabled, app.needs_save
+        );
+        assert!(app.cfg.show_every_day && !app.cfg.bill_notifications_enabled && app.needs_save);
+        // The Agenda's old Anchor Date section now sends you here.
+        app.tab = Tab::RulesAndGuides;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Anchor Date").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Open Settings").center(), draw);
+        assert!(app.tab == Tab::Settings);
+        println!("Agenda > Anchor Date > Open Settings: opens Settings");
+    }
+
+    #[test]
+    fn starting_balance_is_locked_until_confirmed() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(FinanceConfig::default());
+        app.tab = Tab::RulesAndGuides;
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Accounts").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(has(&texts, "$1200.00") && has(&texts, "Edit") && !has(&texts, "Done"));
+        println!("Accounts: Main shows $1200.00 as plain text with an Edit button");
+
+        // Edit, then Cancel: still locked.
+        click(&ctx, &mut app, find(&texts, "Edit").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(has(&texts, "Change the starting balance of Main?"));
+        click(&ctx, &mut app, find(&texts, "Cancel").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(!has(&texts, "Change the starting balance of Main?") && !has(&texts, "Done"));
+        assert_eq!(app.unlocked_balance, None);
+        println!("Edit then Cancel: the popup closes and the balance stays locked");
+
+        // Edit, then Change it: the box can be edited until Done.
+        click(&ctx, &mut app, find(&texts, "Edit").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Change it").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert_eq!(app.unlocked_balance.as_deref(), Some("main"));
+        assert!(has(&texts, "Done") && !has(&texts, "Edit"));
+        println!("Edit then Change it: the amount box and a Done button appear");
+        click(&ctx, &mut app, find(&texts, "Done").center(), draw);
+        assert_eq!(app.unlocked_balance, None);
+        println!("Done: locked again");
+
+        // Unlocked, then leaving the Agenda locks it again.
+        app.unlocked_balance = Some("main".into());
+        app.tab = Tab::Balances;
+        frame(&ctx, &mut app, vec![], draw);
+        assert_eq!(app.unlocked_balance, None);
+        println!("Leaving the Agenda: locked again");
+    }
+
+    #[test]
+    fn typing_in_an_existing_agenda_rule_is_saved() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(FinanceConfig::default());
+        app.tab = Tab::RulesAndGuides;
+        app.save_config();
+        assert!(!app.needs_save);
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Fixed Payments (Monthly Bills)").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        // Click into the name box of the existing "Phone Plan" bill and type.
+        click(&ctx, &mut app, find(&texts, "Phone Plan").right_center(), draw);
+        frame(&ctx, &mut app, vec![egui::Event::Key {
+            key: egui::Key::End, physical_key: None, pressed: true, repeat: false,
+            modifiers: Default::default(),
+        }], draw);
+        frame(&ctx, &mut app, vec![egui::Event::Text(" (family)".into())], draw);
+        let name = app.cfg.fixed_payments[1].name.clone();
+        println!("Typed into the bill's name: \"{name}\", needs saving: {}", app.needs_save);
+        assert_eq!(name, "Phone Plan (family)");
+        assert!(app.needs_save, "this used to stay unsaved until something else saved");
+        app.save_config();
+        let text = std::fs::read_to_string(&app.config_path).unwrap();
+        assert!(text.contains("Phone Plan (family)"));
+        println!("Saved: the data file has \"Phone Plan (family)\"");
     }
 
     #[test]

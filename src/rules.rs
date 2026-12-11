@@ -36,6 +36,13 @@ fn default_font_scale() -> f32 {
     1.35
 }
 
+fn default_days_ahead() -> i64 {
+    45
+}
+
+/// Daily Balances looks at most this many days past today.
+pub const DAYS_AHEAD_MAX: i64 = 3650;
+
 /// Smallest and largest text size (1.00x is egui's normal size).
 pub const FONT_SCALE_MIN: f32 = 1.0;
 pub const FONT_SCALE_MAX: f32 = 2.3;
@@ -50,14 +57,14 @@ pub fn clamp_font_scale(scale: f32) -> f32 {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountInfo {
     pub id: String,
     pub name: String,
     pub starting_balance: Cents,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransferRule {
     pub name: String,
     pub from_account: String,
@@ -66,7 +73,7 @@ pub struct TransferRule {
     pub date: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinanceConfig {
     /// File format version (see `CONFIG_VERSION`). Missing in old files.
     #[serde(default)]
@@ -133,6 +140,12 @@ pub struct FinanceConfig {
     pub theme: ThemeChoice,
     #[serde(default = "default_font_scale")]
     pub font_scale: f32,
+    /// Daily Balances: how many days past today to show (1 to `DAYS_AHEAD_MAX`).
+    #[serde(default = "default_days_ahead")]
+    pub days_ahead: i64,
+    /// Daily Balances: list every day, not only the days with something scheduled.
+    #[serde(default)]
+    pub show_every_day: bool,
 }
 
 impl FinanceConfig {
@@ -259,11 +272,13 @@ impl Default for FinanceConfig {
             font_color_light: default_font_color_light(),
             theme: ThemeChoice::Dark,
             font_scale: default_font_scale(),
+            days_ahead: default_days_ahead(),
+            show_every_day: false,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MonthlyIncomeRule {
     #[serde(default)]
     pub account_id: String,
@@ -276,7 +291,7 @@ pub struct MonthlyIncomeRule {
     pub to_date: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SemimonthlyIncomeRule {
     #[serde(default)]
     pub account_id: String,
@@ -290,7 +305,7 @@ pub struct SemimonthlyIncomeRule {
     pub to_date: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WeeklyIncomeRule {
     #[serde(default)]
     pub account_id: String,
@@ -303,7 +318,7 @@ pub struct WeeklyIncomeRule {
     pub to_date: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FixedPaymentRule {
     #[serde(default)]
     pub account_id: String,
@@ -318,7 +333,7 @@ pub struct FixedPaymentRule {
     pub skip_dates: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct YearlyPaymentRule {
     #[serde(default)]
     pub account_id: String,
@@ -332,7 +347,7 @@ pub struct YearlyPaymentRule {
     pub to_date: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SemiannualPaymentRule {
     #[serde(default)]
     pub account_id: String,
@@ -346,7 +361,7 @@ pub struct SemiannualPaymentRule {
     pub to_date: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuarterlyPaymentRule {
     #[serde(default)]
     pub account_id: String,
@@ -360,7 +375,7 @@ pub struct QuarterlyPaymentRule {
     pub to_date: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BiweeklyIncomeRule {
     #[serde(default)]
     pub account_id: String,
@@ -373,7 +388,7 @@ pub struct BiweeklyIncomeRule {
     pub to_date: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BiweeklyPaymentRule {
     #[serde(default)]
     pub account_id: String,
@@ -386,7 +401,7 @@ pub struct BiweeklyPaymentRule {
     pub to_date: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SocialSecurityRule {
     #[serde(default)]
     pub account_id: String,
@@ -401,7 +416,7 @@ pub struct SocialSecurityRule {
     pub to_date: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OneOffItem {
     #[serde(default)]
     pub account_id: String,
@@ -1130,6 +1145,7 @@ pub fn parse_config_text(raw: &str, path: &str) -> Result<ParsedConfig, ConfigEr
         .map_err(|e| ConfigError::Other(format!("Failed to parse '{path}': {e}")))?;
     cfg.ensure_accounts();
     cfg.font_scale = clamp_font_scale(cfg.font_scale);
+    cfg.days_ahead = cfg.days_ahead.clamp(1, DAYS_AHEAD_MAX);
     Ok(ParsedConfig { cfg, migrated })
 }
 
@@ -1628,6 +1644,28 @@ mod tests {
         let missing = parse_config_text(r#"{"version": 2}"#, "p").unwrap().cfg;
         assert_eq!(missing.font_scale, 1.35, "no font_scale: the default");
         assert_eq!(clamp_font_scale(f32::NAN), 1.35);
+    }
+
+    #[test]
+    fn days_ahead_and_show_every_day_are_saved_with_safe_defaults() {
+        // A file from before these settings existed: Days Ahead 45, Show every day off.
+        let old = parse_config_text(r#"{"version": 2}"#, "p").unwrap().cfg;
+        println!("old file: days_ahead {}, show_every_day {}", old.days_ahead, old.show_every_day);
+        assert_eq!((old.days_ahead, old.show_every_day), (45, false));
+        // Saved values come back.
+        let mut cfg = FinanceConfig::default();
+        cfg.days_ahead = 400;
+        cfg.show_every_day = true;
+        let text = serde_json::to_string_pretty(&cfg).unwrap();
+        let back = parse_config_text(&text, "p").unwrap().cfg;
+        println!("saved 400 / true, loaded {} / {}", back.days_ahead, back.show_every_day);
+        assert_eq!((back.days_ahead, back.show_every_day), (400, true));
+        assert_eq!(back, cfg, "everything else comes back unchanged too");
+        // Hand-edited nonsense is brought into range.
+        for (saved, loaded) in [("0", 1), ("-5", 1), ("99999", DAYS_AHEAD_MAX)] {
+            let text = format!(r#"{{"version": 2, "days_ahead": {saved}}}"#);
+            assert_eq!(parse_config_text(&text, "p").unwrap().cfg.days_ahead, loaded);
+        }
     }
 
     #[test]
