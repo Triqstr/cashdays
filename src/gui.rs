@@ -7,7 +7,7 @@ use crate::ledger::{
 };
 use crate::rules::{
     account_name, all_items_on_date_lenient, config_warnings, keyed_items_on_date_lenient,
-    ss_wednesday_ordinal, AccountInfo, ConfigError,
+    ss_wednesday_ordinal, AccountInfo, ConfigError, FONT_SCALE_MAX, FONT_SCALE_MIN,
     BiweeklyIncomeRule, BiweeklyPaymentRule, FinanceConfig, FixedPaymentRule, MonthlyIncomeRule,
     OneOffItem, QuarterlyPaymentRule, SemiannualPaymentRule, SemimonthlyIncomeRule,
     SocialSecurityRule, ThemeChoice, TransferRule, WeeklyIncomeRule, YearlyPaymentRule,
@@ -526,7 +526,7 @@ impl FinanceGuiApp {
     }
 
     fn apply_font_scale(&mut self, ctx: &egui::Context) {
-        self.cfg.font_scale = self.cfg.font_scale.clamp(0.8, 2.5);
+        self.cfg.font_scale = crate::rules::clamp_font_scale(self.cfg.font_scale);
         let pref = match self.cfg.theme {
             ThemeChoice::Light => egui::ThemePreference::Light,
             ThemeChoice::Dark => egui::ThemePreference::Dark,
@@ -888,14 +888,14 @@ impl FinanceGuiApp {
                 ui.label("Color:");
                 ui.separator();
                 if ui.button("A+").clicked() {
-                    self.cfg.font_scale = (self.cfg.font_scale + 0.1).min(2.5);
+                    self.cfg.font_scale = (self.cfg.font_scale + 0.1).min(FONT_SCALE_MAX);
                     self.needs_save = true;
                 }
                 if ui
                     .add(
                         egui::DragValue::new(&mut self.cfg.font_scale)
                             .speed(0.05)
-                            .range(0.8..=2.5)
+                            .range(FONT_SCALE_MIN..=FONT_SCALE_MAX)
                             .fixed_decimals(2)
                             .suffix("x"),
                     )
@@ -904,7 +904,7 @@ impl FinanceGuiApp {
                     self.needs_save = true;
                 }
                 if ui.button("A-").clicked() {
-                    self.cfg.font_scale = (self.cfg.font_scale - 0.1).max(0.8);
+                    self.cfg.font_scale = (self.cfg.font_scale - 0.1).max(FONT_SCALE_MIN);
                     self.needs_save = true;
                 }
                 ui.label("Font:");
@@ -2432,7 +2432,7 @@ impl FinanceGuiApp {
                                 ui.selectable_value(&mut self.new_transfer_from, id.clone(), name);
                             }
                         });
-                    ui.label("→");
+                    ui.label("to");
                     egui::ComboBox::from_id_salt("new_tx_to")
                         .selected_text(resolve_name(&self.new_transfer_to))
                         .show_ui(ui, |ui| {
@@ -2496,7 +2496,7 @@ impl FinanceGuiApp {
                                         }
                                     }
                                 });
-                            ui.label("→");
+                            ui.label("to");
                             egui::ComboBox::from_id_salt(("to", idx))
                                 .selected_text(resolve_name(&t.to_account))
                                 .show_ui(ui, |ui| {
@@ -2887,7 +2887,7 @@ impl FinanceGuiApp {
 
             // ─── Social Security ──────────────────────────────────────
             ui.collapsing("Social Security Income", |ui| {
-                ui.label("Payment date derived from birth day-of-month. Birth 1–10 → 2nd Wed, 11–20 → 3rd Wed, 21–31 → 4th Wed.");
+                ui.label("Payment date derived from birth day-of-month. Birth day 1–10: 2nd Wed, 11–20: 3rd Wed, 21–31: 4th Wed.");
                 ui.horizontal(|ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut self.new_ss_name);
@@ -2973,7 +2973,7 @@ impl FinanceGuiApp {
                                     ui.label("Birth day:");
                                     ui.add(egui::DragValue::new(&mut item.birth_day).range(1..=31));
                                     ui.label(format!(
-                                        "→ {} Wed",
+                                        "pays {} Wed",
                                         ss_ordinal_desc(ss_wednesday_ordinal(item.birth_day))
                                     ));
                                 }
@@ -3577,7 +3577,7 @@ impl FinanceGuiApp {
                 ui.label("• Semimonthly fires on two fixed days, set by client.");
                 ui.label("• Weekly = every 7 days; Biweekly = every 14 days from start.");
                 ui.label("• Semiannual = every 6 months; Quarterly = every 3 months from start_month.");
-                ui.label("• Social Security: birth 1–10 → 2nd Wed, 11–20 → 3rd Wed, 21–31 → 4th Wed. Use \"Fixed day\" for SSI (1st) or pre-1997 (3rd).");
+                ui.label("• Social Security: birth day 1–10: 2nd Wed, 11–20: 3rd Wed, 21–31: 4th Wed. Use \"Fixed day\" for SSI (1st) or pre-1997 (3rd).");
                 ui.label("• Low-balance warning: set \"Warn below\" on Daily Balance tab.");
                 ui.label("• Click a date in Daily Balances to highlight it and every row after.");
                 ui.label("• Click a day on the Perpetual Calendar to see that day's bills and deposits on the Transactions tab.");
@@ -4264,7 +4264,7 @@ mod v017_tests {
 
     static N: AtomicUsize = AtomicUsize::new(0);
     const W: f32 = 1400.0;
-    const H: f32 = 3000.0;
+    const H: f32 = 4000.0;
 
     fn today() -> CivilDate {
         CivilDate::new(2026, 12, 7).unwrap()
@@ -4480,7 +4480,7 @@ mod v017_tests {
         // The window opens 1100 wide and the default font is 1.35x. Before this fix the
         // Font / Color / Today controls were drawn over "Agenda" and hid "Features".
         let tabs = ["Daily Balances", "Perpetual Calendar", "Transactions", "Agenda", "Features"];
-        for (width, scale) in [(1100.0, 1.35), (1100.0, 2.5), (1400.0, 1.0), (1900.0, 1.35)] {
+        for (width, scale) in [(1100.0, 1.35), (1100.0, FONT_SCALE_MAX), (1400.0, FONT_SCALE_MIN), (1900.0, 1.35)] {
             let mut app = make_app(FinanceConfig::default());
             app.cfg.font_scale = scale;
             let ctx = quiet_ctx();
@@ -4507,6 +4507,136 @@ mod v017_tests {
             click_w(&ctx, &mut app, find(&texts, "Features").center(), draw, width);
             assert!(app.tab == Tab::Features, "Features click at {width}/{scale}");
         }
+    }
+
+    #[test]
+    fn a_minus_and_a_plus_stop_at_1_00x_and_2_30x() {
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_top_bar;
+        // (size before, button, clicks, size after)
+        for (start, button, clicks, end) in [
+            (2.25, "A+", 1, 2.3),
+            (2.25, "A+", 3, 2.3),
+            (1.35, "A+", 20, 2.3),
+            (1.05, "A-", 1, 1.0),
+            (1.35, "A-", 20, 1.0),
+        ] {
+            let mut app = make_app(FinanceConfig::default());
+            app.cfg.font_scale = start;
+            let ctx = quiet_ctx();
+            frame(&ctx, &mut app, vec![], draw);
+            for _ in 0..clicks {
+                let texts = frame(&ctx, &mut app, vec![], draw);
+                click(&ctx, &mut app, find(&texts, button).center(), draw);
+            }
+            println!("{start:.2}x, {button} clicked {clicks:>2} times: {:.2}x", app.cfg.font_scale);
+            assert!((app.cfg.font_scale - end).abs() < 0.001, "{start} {button} x{clicks}");
+            assert!(app.cfg.font_scale >= FONT_SCALE_MIN && app.cfg.font_scale <= FONT_SCALE_MAX);
+        }
+    }
+
+    #[test]
+    fn the_size_box_and_the_window_keep_an_old_size_inside_the_range() {
+        // A size from the old 0.80x to 2.50x range, set directly as an old window would have.
+        for (old, shown) in [(2.5, "2.30x"), (0.8, "1.00x")] {
+            let mut app = make_app(FinanceConfig::default());
+            app.cfg.font_scale = old;
+            let ctx = quiet_ctx();
+            app.apply_font_scale(&ctx);
+            let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_top_bar;
+            let texts = frame(&ctx, &mut app, vec![], draw);
+            find(&texts, shown);
+            println!("old size {old:.2}x: the box shows {shown}, the window uses {:.2}x", app.cfg.font_scale);
+            assert!(app.cfg.font_scale >= FONT_SCALE_MIN && app.cfg.font_scale <= FONT_SCALE_MAX);
+            let body = ctx.style().text_styles[&egui::TextStyle::Body].size;
+            assert!((body - 14.0 * app.cfg.font_scale).abs() < 0.01);
+        }
+    }
+
+    /// Every symbol in the window's text must be in the fonts the window uses. A missing one
+    /// is drawn as an empty box (that is what happened to the transfer arrows).
+    #[test]
+    fn every_symbol_in_the_window_text_can_be_drawn() {
+        let ctx = quiet_ctx();
+        let _ = ctx.run(Default::default(), |_| {});
+        let sources = [
+            ("gui.rs", include_str!("gui.rs")),
+            ("features.rs", include_str!("features.rs")),
+            ("ledger.rs", include_str!("ledger.rs")),
+            ("reminders.rs", include_str!("reminders.rs")),
+            ("rules.rs", include_str!("rules.rs")),
+        ];
+        let mut checked = std::collections::BTreeSet::new();
+        let mut missing = Vec::new();
+        for (file, text) in sources {
+            for (n, line) in text.lines().enumerate() {
+                let code = line.trim_start();
+                // Comments never reach the screen.
+                if code.starts_with("//") {
+                    continue;
+                }
+                for c in code.chars().filter(|c| !c.is_ascii()) {
+                    checked.insert(c);
+                    let ok = ctx.fonts(|f| {
+                        f.has_glyph(&egui::FontId::proportional(14.0), c)
+                            && f.has_glyph(&egui::FontId::monospace(14.0), c)
+                    });
+                    if !ok {
+                        missing.push(format!("{file}:{}: {c} (U+{:04X})", n + 1, c as u32));
+                    }
+                }
+            }
+        }
+        let list: String = checked.iter().map(|c| format!("{c} U+{:04X}  ", *c as u32)).collect();
+        println!("Symbols used in the window, all drawable: {list}");
+        assert!(missing.is_empty(), "no glyph for:\n{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn transfers_on_daily_balances_and_in_the_agenda_use_words() {
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts.push(AccountInfo {
+            id: "savings".into(),
+            name: "Savings".into(),
+            starting_balance: 0,
+        });
+        cfg.transfers.push(TransferRule {
+            name: "To savings".into(),
+            from_account: "main".into(),
+            to_account: "savings".into(),
+            amount: 5_000,
+            date: "2026-12-08".into(),
+        });
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_balances_tab;
+        let mut app = make_app(cfg.clone());
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let main_row = texts.iter().find(|(t, _)| t.contains("[Transfer out]")).unwrap();
+        println!("Daily Balances, Main:         {}", main_row.0);
+        assert!(main_row.0.contains("[Transfer out] to Savings (-50.00)"));
+        app.balance_filter_account_id = Some("savings".into());
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let sav_row = texts.iter().find(|(t, _)| t.contains("[Transfer in]")).unwrap();
+        println!("Daily Balances, Savings:      {}", sav_row.0);
+        assert!(sav_row.0.contains("[Transfer in] from Main (+50.00)"));
+        app.balance_filter_account_id = None;
+        frame(&ctx, &mut app, vec![], draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let all_row = texts.iter().find(|(t, _)| t.contains("[Transfer]")).unwrap();
+        println!("Daily Balances, All accounts: {}", all_row.0);
+        assert!(all_row.0.contains("[Transfer] Main to Savings (50.00)"));
+        for (t, _) in &texts {
+            assert!(!t.contains('\u{2192}') && !t.contains('\u{2190}'), "{t}");
+        }
+
+        // Agenda > Transfers: "From [Main] to [Savings]" between the two account boxes.
+        let mut app = make_app(cfg);
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_rules_and_guides_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Transfers").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let tos = texts.iter().filter(|(t, _)| t == "to").count();
+        println!("Agenda > Transfers: \"to\" drawn {tos} times (New box + one rule)");
+        assert_eq!(tos, 2);
     }
 
     #[test]

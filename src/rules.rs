@@ -36,6 +36,20 @@ fn default_font_scale() -> f32 {
     1.35
 }
 
+/// Smallest and largest text size (1.00x is egui's normal size).
+pub const FONT_SCALE_MIN: f32 = 1.0;
+pub const FONT_SCALE_MAX: f32 = 2.3;
+
+/// Brings a text size into FONT_SCALE_MIN..=FONT_SCALE_MAX. A file saved when the range was
+/// wider (0.80x to 2.50x) still loads; its size is just moved to the nearest allowed one.
+pub fn clamp_font_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(FONT_SCALE_MIN, FONT_SCALE_MAX)
+    } else {
+        default_font_scale()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountInfo {
     pub id: String,
@@ -1115,6 +1129,7 @@ pub fn parse_config_text(raw: &str, path: &str) -> Result<ParsedConfig, ConfigEr
     let mut cfg: FinanceConfig = serde_json::from_value(value)
         .map_err(|e| ConfigError::Other(format!("Failed to parse '{path}': {e}")))?;
     cfg.ensure_accounts();
+    cfg.font_scale = clamp_font_scale(cfg.font_scale);
     Ok(ParsedConfig { cfg, migrated })
 }
 
@@ -1591,6 +1606,28 @@ mod tests {
         assert!(none.migrated, "no version at all means the old format");
         let default_text = serde_json::to_string(&FinanceConfig::default()).unwrap();
         assert!(!parse_config_text(&default_text, "p").unwrap().migrated);
+    }
+
+    #[test]
+    fn a_text_size_outside_the_range_still_loads_and_is_clamped() {
+        // (font_scale in the file, font_scale after loading)
+        for (saved, loaded) in [
+            ("0.8", 1.0),
+            ("0.5", 1.0),
+            ("1.0", 1.0),
+            ("1.35", 1.35),
+            ("2.3", 2.3),
+            ("2.5", 2.3),
+            ("9", 2.3),
+        ] {
+            let text = format!(r#"{{"version": 2, "font_scale": {saved}}}"#);
+            let cfg = parse_config_text(&text, "p").unwrap().cfg;
+            println!("font_scale {saved:>4} in the file loads as {:.2}", cfg.font_scale);
+            assert_eq!(cfg.font_scale, loaded);
+        }
+        let missing = parse_config_text(r#"{"version": 2}"#, "p").unwrap().cfg;
+        assert_eq!(missing.font_scale, 1.35, "no font_scale: the default");
+        assert_eq!(clamp_font_scale(f32::NAN), 1.35);
     }
 
     #[test]

@@ -31,7 +31,25 @@ pub const NEW_FEATURES: &[Feature] = &[
     CALENDAR_CLICK,
     MAIN_FIRST,
     NEWEST_FIRST,
+    TEXT_SIZE,
+    PLAIN_TRANSFERS,
 ];
+
+const TEXT_SIZE: Feature = Feature {
+    name: "Text size",
+    place: "Top row > Font",
+    text: "A- and A+ make all text smaller or larger, or type a size from 1.00x to 2.30x. \
+           Cashdays remembers it. A size saved by an older version outside that range is moved \
+           to the nearest allowed size when Cashdays starts.",
+};
+
+const PLAIN_TRANSFERS: Feature = Feature {
+    name: "Transfers written in plain words",
+    place: "Daily Balances, Agenda > Transfers",
+    text: "Transfers read \"[Transfer out] to Savings\", \"[Transfer in] from Savings\" and, with \
+           All accounts, \"[Transfer] Main to Savings\". The arrows used before showed as empty \
+           boxes with some fonts. The Agenda uses \"to\" between the two account boxes too.",
+};
 
 const CALENDAR_CLICK: Feature = Feature {
     name: "Click a calendar day to see its bills and deposits",
@@ -96,6 +114,7 @@ pub const SECTIONS: &[Section] = &[
                 text: "Click a date to shade that row and every row after it, for example from \
                        payday on. Click the same date again to remove the shading.",
             },
+            PLAIN_TRANSFERS,
             Feature {
                 name: "Jump to today",
                 place: "Daily Balances",
@@ -362,12 +381,7 @@ pub const SECTIONS: &[Section] = &[
                 place: "Second row > Theme",
                 text: "Dark, or Light with the soft blue-green Snowblind Sunset colors.",
             },
-            Feature {
-                name: "Text size",
-                place: "Top row > Font",
-                text: "A- and A+ make all text smaller or larger, or type a size from 0.80x to \
-                       2.50x. Cashdays remembers it.",
-            },
+            TEXT_SIZE,
             Feature {
                 name: "Text color",
                 place: "Top row > Color",
