@@ -1,5 +1,7 @@
 #[cfg(feature = "desktop")]
 mod desktop_reminders;
+#[cfg(feature = "desktop")]
+mod features;
 mod guides;
 #[cfg(feature = "desktop")]
 mod gui;

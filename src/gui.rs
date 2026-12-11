@@ -135,6 +135,7 @@ enum Tab {
     Calendar,
     Transactions,
     RulesAndGuides,
+    Features,
 }
 
 pub struct FinanceGuiApp {
@@ -285,6 +286,8 @@ pub struct FinanceGuiApp {
     /// While set, nothing is written to the file and the file is not reloaded.
     file_problem: Option<ConfigError>,
     last_disk_check: std::time::Instant,
+    /// Width of the Font / Color / Today group in the top bar, measured on the last frame.
+    top_bar_right_w: f32,
 }
 
 impl FinanceGuiApp {
@@ -424,6 +427,7 @@ impl FinanceGuiApp {
             external_change: false,
             file_problem: None,
             last_disk_check: std::time::Instant::now(),
+            top_bar_right_w: 0.0,
         };
         // Keep the phone file fresh on every start (errors are ignored here).
         let _ = app.export_lowest_balance();
@@ -838,15 +842,35 @@ impl FinanceGuiApp {
         self.cal_month = (total.rem_euclid(12) + 1) as u32;
     }
 
+    /// Tab buttons on the left; Font, Color and Today on the right. When the window is too
+    /// narrow for both (or the font is large), the right-hand group moves to its own line
+    /// instead of covering the tab buttons.
     fn draw_top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        let mut fits = false;
+        // Wrapped, so at a very large font the tab buttons continue on a second line.
+        ui.horizontal_wrapped(|ui| {
             ui.heading("Cashdays");
             ui.separator();
             ui.selectable_value(&mut self.tab, Tab::Balances, "Daily Balances");
             ui.selectable_value(&mut self.tab, Tab::Calendar, "Perpetual Calendar");
             ui.selectable_value(&mut self.tab, Tab::Transactions, "Transactions");
             ui.selectable_value(&mut self.tab, Tab::RulesAndGuides, "Agenda");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.selectable_value(&mut self.tab, Tab::Features, "Features");
+            fits = ui.available_size_before_wrap().x >= self.top_bar_right_w;
+            if fits {
+                self.draw_top_bar_right(ui);
+            }
+        });
+        if !fits {
+            ui.horizontal(|ui| self.draw_top_bar_right(ui));
+        }
+    }
+
+    /// Font size, font color and today's date, right-aligned. Remembers how wide it was, so
+    /// the next frame knows whether it fits beside the tabs.
+    fn draw_top_bar_right(&mut self, ui: &mut egui::Ui) {
+        self.top_bar_right_w = ui
+            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(format!("Today: {}", self.today.fmt_ymd()));
                 ui.separator();
                 let font_color = if pal::dark() {
@@ -884,8 +908,9 @@ impl FinanceGuiApp {
                     self.needs_save = true;
                 }
                 ui.label("Font:");
-            });
-        });
+                ui.min_rect().width() + ui.spacing().item_spacing.x
+            })
+            .inner;
     }
 
     /// Anchor date start of the projection (falls back to today if unset/invalid).
@@ -2184,6 +2209,55 @@ impl FinanceGuiApp {
         if let Some(d) = clicked_day {
             self.show_day_on_transactions(d);
         }
+    }
+
+    /// Features tab: what is new in the latest release in a box at the top, then every
+    /// feature grouped by tab. The text lives in `features.rs`.
+    fn draw_features_tab(&mut self, ui: &mut egui::Ui) {
+        use crate::features::{Feature, NEW_FEATURES, NEW_IN_VERSION, SECTIONS};
+
+        fn show(ui: &mut egui::Ui, f: &Feature) {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(f.name).strong());
+                ui.label(egui::RichText::new(format!("({})", f.place)).color(pal::muted()));
+            });
+            ui.label(f.text);
+        }
+
+        egui::ScrollArea::vertical()
+            .id_salt("features_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // Long lines are hard to read on a wide window.
+                ui.set_max_width(ui.available_width().min(900.0));
+
+                egui::Frame::group(ui.style())
+                    .fill(ui.visuals().faint_bg_color)
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.heading(format!("New in Cashdays {NEW_IN_VERSION}"));
+                        for f in NEW_FEATURES {
+                            show(ui, f);
+                        }
+                    });
+
+                ui.add_space(14.0);
+                ui.heading("All features");
+                ui.label("Everything Cashdays can do, grouped by where you find it.");
+                for section in SECTIONS {
+                    ui.add_space(6.0);
+                    egui::CollapsingHeader::new(egui::RichText::new(section.title).strong())
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for f in section.features {
+                                show(ui, f);
+                            }
+                        });
+                }
+                ui.add_space(12.0);
+            });
     }
 
     /// Opens the Transactions tab on one day: every bill, deposit and transfer of every
@@ -3508,6 +3582,7 @@ impl FinanceGuiApp {
                 ui.label("• Click a date in Daily Balances to highlight it and every row after.");
                 ui.label("• Click a day on the Perpetual Calendar to see that day's bills and deposits on the Transactions tab.");
                 ui.label("• In each Agenda section the New box is at the top and the newest rules are listed first.");
+                ui.label("• The Features tab explains everything Cashdays can do, with the newest features at the top.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Effective Dates (From / To)").strong());
                 ui.label("Enter a start date for a bill in From and an end date in To. Use for COLA updates, rent increases, subscriptions.");
@@ -4068,6 +4143,7 @@ impl eframe::App for FinanceGuiApp {
             Tab::Calendar => self.draw_calendar_tab(ui),
             Tab::Transactions => self.draw_transactions_tab(ui),
             Tab::RulesAndGuides => self.draw_rules_and_guides_tab(ui),
+            Tab::Features => self.draw_features_tab(ui),
         });
 
         if self.needs_save && !ctx.input(|i| i.pointer.any_down()) {
@@ -4212,10 +4288,21 @@ mod v017_tests {
         events: Vec<egui::Event>,
         draw: fn(&mut FinanceGuiApp, &mut egui::Ui),
     ) -> Vec<(String, egui::Rect)> {
+        frame_w(ctx, app, events, draw, W)
+    }
+
+    /// Like `frame`, with a chosen window width.
+    fn frame_w(
+        ctx: &egui::Context,
+        app: &mut FinanceGuiApp,
+        events: Vec<egui::Event>,
+        draw: fn(&mut FinanceGuiApp, &mut egui::Ui),
+        width: f32,
+    ) -> Vec<(String, egui::Rect)> {
         // About 60 frames a second, so a press and release count as a click.
         let t = ctx.input(|i| i.time) + 1.0 / 60.0;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(W, H))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, H))),
             time: Some(t),
             events,
             ..Default::default()
@@ -4227,7 +4314,9 @@ mod v017_tests {
             match shape {
                 egui::Shape::Text(t) => out.push((
                     t.galley.text().to_string(),
-                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    // galley.rect, not just its size: right-aligned text is placed to the
+                    // left of `pos`.
+                    t.galley.rect.translate(t.pos.to_vec2()),
                 )),
                 egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
                 _ => {}
@@ -4255,15 +4344,26 @@ mod v017_tests {
         pos: egui::Pos2,
         draw: fn(&mut FinanceGuiApp, &mut egui::Ui),
     ) {
+        click_w(ctx, app, pos, draw, W);
+    }
+
+    /// Like `click`, with a chosen window width.
+    fn click_w(
+        ctx: &egui::Context,
+        app: &mut FinanceGuiApp,
+        pos: egui::Pos2,
+        draw: fn(&mut FinanceGuiApp, &mut egui::Ui),
+        width: f32,
+    ) {
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: Default::default(),
         };
-        frame(ctx, app, vec![egui::Event::PointerMoved(pos)], draw);
-        frame(ctx, app, vec![button(true)], draw);
-        frame(ctx, app, vec![button(false)], draw);
+        frame_w(ctx, app, vec![egui::Event::PointerMoved(pos)], draw, width);
+        frame_w(ctx, app, vec![button(true)], draw, width);
+        frame_w(ctx, app, vec![button(false)], draw, width);
     }
 
     fn quiet_ctx() -> egui::Context {
@@ -4363,6 +4463,86 @@ mod v017_tests {
         let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_transactions_tab);
         find(&texts, "No transactions to show in this range.");
         println!("Clicked Dec 3 (nothing scheduled): Transactions says \"No transactions to show in this range.\"");
+    }
+
+    #[test]
+    fn clicking_features_in_the_top_bar_opens_the_features_tab() {
+        let mut app = make_app(FinanceConfig::default());
+        let ctx = quiet_ctx();
+        let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_top_bar);
+        click(&ctx, &mut app, find(&texts, "Features").center(), FinanceGuiApp::draw_top_bar);
+        println!("Clicked \"Features\" in the top bar. Tab is Features: {}", app.tab == Tab::Features);
+        assert!(app.tab == Tab::Features);
+    }
+
+    #[test]
+    fn top_bar_controls_never_cover_the_tab_buttons() {
+        // The window opens 1100 wide and the default font is 1.35x. Before this fix the
+        // Font / Color / Today controls were drawn over "Agenda" and hid "Features".
+        let tabs = ["Daily Balances", "Perpetual Calendar", "Transactions", "Agenda", "Features"];
+        for (width, scale) in [(1100.0, 1.35), (1100.0, 2.5), (1400.0, 1.0), (1900.0, 1.35)] {
+            let mut app = make_app(FinanceConfig::default());
+            app.cfg.font_scale = scale;
+            let ctx = quiet_ctx();
+            app.apply_font_scale(&ctx);
+            let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_top_bar;
+            // First frame measures the right-hand group, second frame places it.
+            frame_w(&ctx, &mut app, vec![], draw, width);
+            let texts = frame_w(&ctx, &mut app, vec![], draw, width);
+            let font = find(&texts, "Font:");
+            let today = find(&texts, "Today: 2026-12-07");
+            let same_line = (font.center().y - find(&texts, "Agenda").center().y).abs() < 5.0;
+            println!(
+                "width {width}, font {scale}x: Font/Color/Today {}",
+                if same_line { "beside the tabs" } else { "on their own line" }
+            );
+            for tab in tabs {
+                let r = find(&texts, tab);
+                assert!(!r.intersects(font) && !r.intersects(today), "{tab} is covered at {width}/{scale}");
+                assert!(r.max.x <= width, "{tab} is off the window at {width}/{scale}");
+            }
+            println!("  tabs end at x={:.0}, Font at x={:.0}..{:.0}, Today ends at x={:.0}", find(&texts, "Features").max.x, font.min.x, font.max.x, today.max.x);
+            assert!(today.max.x <= width + 1.0);
+            // And the Features button really works there.
+            click_w(&ctx, &mut app, find(&texts, "Features").center(), draw, width);
+            assert!(app.tab == Tab::Features, "Features click at {width}/{scale}");
+        }
+    }
+
+    #[test]
+    fn features_tab_lists_new_features_first_then_every_feature() {
+        use crate::features::{NEW_FEATURES, NEW_IN_VERSION, SECTIONS};
+        let mut app = make_app(FinanceConfig::default());
+        app.tab = Tab::Features;
+        let ctx = quiet_ctx();
+        let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_features_tab);
+        let all_y = |text: &str| -> Vec<f32> {
+            texts.iter().filter(|(t, _)| t == text).map(|(_, r)| r.min.y).collect()
+        };
+        let new_y = find(&texts, &format!("New in Cashdays {NEW_IN_VERSION}")).min.y;
+        let all_features_y = find(&texts, "All features").min.y;
+        println!("\"New in Cashdays {NEW_IN_VERSION}\" y={new_y:.0}, \"All features\" y={all_features_y:.0}");
+        assert!(new_y < all_features_y, "the new features come first");
+        for f in NEW_FEATURES {
+            let ys = all_y(f.name);
+            println!("  new: {:<52} drawn at y={ys:.0?}", f.name);
+            assert!(!ys.is_empty(), "\"{}\" was not drawn", f.name);
+            assert!(ys[0] > new_y && ys[0] < all_features_y, "\"{}\" is in the New box", f.name);
+            if f.name != "Features tab" {
+                assert!(ys.iter().any(|y| *y > all_features_y), "\"{}\" is also in its section", f.name);
+            }
+        }
+        let mut shown = 0;
+        for s in SECTIONS {
+            let sy = find(&texts, s.title).min.y;
+            assert!(sy > all_features_y, "section \"{}\" is under All features", s.title);
+            for f in s.features {
+                assert!(all_y(f.name).iter().any(|y| *y > sy), "\"{}\" drawn under \"{}\"", f.name, s.title);
+                find(&texts, f.text);
+                shown += 1;
+            }
+        }
+        println!("All {} sections and {shown} features were drawn with their explanations.", SECTIONS.len());
     }
 
     #[test]

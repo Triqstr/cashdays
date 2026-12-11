@@ -1,0 +1,436 @@
+//! Text for the Features tab: what is new in the latest release, then everything Cashdays can
+//! do, grouped by where you find it. Only text lives here; `gui.rs` draws it.
+//!
+//! When a release adds something: move last release's `NEW_FEATURES` into the right
+//! sections below (the test at the bottom checks they are there), set `NEW_IN_VERSION`, and
+//! list the new things in `NEW_FEATURES`.
+
+/// The release whose new features are listed at the top of the tab.
+pub const NEW_IN_VERSION: &str = "0.1.7";
+
+pub struct Feature {
+    pub name: &'static str,
+    /// Where to find it in the window.
+    pub place: &'static str,
+    pub text: &'static str,
+}
+
+pub struct Section {
+    pub title: &'static str,
+    pub features: &'static [Feature],
+}
+
+/// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
+pub const NEW_FEATURES: &[Feature] = &[
+    Feature {
+        name: "Features tab",
+        place: "Features tab",
+        text: "This page. What is new in the latest release is at the top, followed by \
+               everything Cashdays can do, grouped by tab.",
+    },
+    CALENDAR_CLICK,
+    MAIN_FIRST,
+    NEWEST_FIRST,
+];
+
+const CALENDAR_CLICK: Feature = Feature {
+    name: "Click a calendar day to see its bills and deposits",
+    place: "Perpetual Calendar",
+    text: "Click any day and the Transactions tab opens on just that day, listing every bill \
+           and deposit of every account, including ones already marked cleared. The account \
+           filter, the search box and Hide cleared are reset so nothing is hidden. Back to \
+           Calendar returns to the calendar; Default range goes back to the usual list.",
+};
+
+const MAIN_FIRST: Feature = Feature {
+    name: "Daily Balances opens on your Main account",
+    place: "Daily Balances",
+    text: "If you have an account named Main, Daily Balances shows it when Cashdays starts. \
+           Without one it shows All accounts. Use the Show box to switch at any time.",
+};
+
+const NEWEST_FIRST: Feature = Feature {
+    name: "New box on top, newest rules first",
+    place: "Agenda",
+    text: "In every Agenda section the boxes for adding a new rule are at the top, and the \
+           rules you added most recently are listed first, so a rule you just added appears \
+           right under the New box.",
+};
+
+pub const SECTIONS: &[Section] = &[
+    Section {
+        title: "Daily Balances",
+        features: &[
+            Feature {
+                name: "Day-by-day balance forecast",
+                place: "Daily Balances",
+                text: "Starts on the Anchor Date with each account's starting balance, then adds \
+                       every scheduled deposit and subtracts every bill, day by day, until Days \
+                       Ahead days past today. Each row shows the date, the day's net change, the \
+                       balance at the end of the day and what was scheduled.",
+            },
+            MAIN_FIRST,
+            Feature {
+                name: "One account or all accounts",
+                place: "Daily Balances > Show",
+                text: "Pick one account, or All accounts to see a Total column plus one column \
+                       per account. With All accounts the Date and Total columns stay in place \
+                       while you scroll sideways.",
+            },
+            Feature {
+                name: "Low-balance warning",
+                place: "Daily Balances > Warn below",
+                text: "Any balance under this amount is shown in red, and a line above the list \
+                       names the first date it happens.",
+            },
+            Feature {
+                name: "Choose which days to show",
+                place: "Daily Balances",
+                text: "Days Ahead sets how far into the future to look. Normally only days with \
+                       something scheduled are listed; tick Show every day to list every date. \
+                       Hide past dates leaves out the days before today.",
+            },
+            Feature {
+                name: "Highlight from a date onward",
+                place: "Daily Balances",
+                text: "Click a date to shade that row and every row after it, for example from \
+                       payday on. Click the same date again to remove the shading.",
+            },
+            Feature {
+                name: "Jump to today",
+                place: "Daily Balances",
+                text: "The Today button, or the TODAY marker in the list, scrolls to today's row.",
+            },
+            Feature {
+                name: "Anchor Date",
+                place: "Daily Balances, Agenda > Anchor Date",
+                text: "The date your starting balances are true as of. The first time, you set \
+                       it right on Daily Balances. After that, Change Anchor Date opens it in \
+                       the Agenda. Change it only when you re-base your starting balances.",
+            },
+        ],
+    },
+    Section {
+        title: "Perpetual Calendar",
+        features: &[
+            Feature {
+                name: "Month calendar",
+                place: "Perpetual Calendar",
+                text: "Move with < Prev and Next >, or type a year and month. Today jumps back to \
+                       the current month. Days with something scheduled are green and marked *; \
+                       today is shown in brackets.",
+            },
+            Feature {
+                name: "Hover to preview a day",
+                place: "Perpetual Calendar",
+                text: "Rest the mouse on a day to see each bill and deposit, its amount and its \
+                       account.",
+            },
+            CALENDAR_CLICK,
+        ],
+    },
+    Section {
+        title: "Transactions",
+        features: &[
+            Feature {
+                name: "List of upcoming and recent transactions",
+                place: "Transactions",
+                text: "Every scheduled bill and deposit between From and To. Quick buttons: \
+                       Default (7 days back through Days Ahead), This month, Next 30 days and \
+                       All (Anchor Date through Days Ahead). The Account box shows one account \
+                       or all of them.",
+            },
+            Feature {
+                name: "Mark transactions cleared",
+                place: "Transactions > Cleared",
+                text: "Tick the box when a bill or deposit has really gone through your bank. \
+                       Its description is crossed out and the amount turns grey. Clearing a bill \
+                       also ends its reminder. Two identical bills on the same day are cleared \
+                       separately.",
+            },
+            Feature {
+                name: "Hide cleared",
+                place: "Transactions",
+                text: "Hides rows you already cleared. Rows you clear while it is on stay on \
+                       screen until you switch it off and on again, so they don't jump away.",
+            },
+            Feature {
+                name: "Search with totals",
+                place: "Transactions > Search",
+                text: "Type part of a description (capital letters don't matter) to show only \
+                       matching rows. A line above the list adds up their withdrawals, deposits \
+                       and net, within the From/To range.",
+            },
+            Feature {
+                name: "Add up selected rows",
+                place: "Transactions",
+                text: "Drag across rows, or click one, to see the income, expenses and net of \
+                       the selection. Ctrl+click adds or removes a single row. Clear empties \
+                       the selection.",
+            },
+        ],
+    },
+    Section {
+        title: "Agenda (your accounts and rules)",
+        features: &[
+            Feature {
+                name: "Several accounts",
+                place: "Agenda > Accounts",
+                text: "Add as many accounts as you like, each with its own name and starting \
+                       balance. When you remove one, you choose whether its rules move to \
+                       another account or are deleted with it. A copy of your data file is kept \
+                       first.",
+            },
+            Feature {
+                name: "Pick the account for each rule",
+                place: "Agenda",
+                text: "Adding new rules to (top of the Agenda) chooses the account for rules you \
+                       add. Every rule also has its own account box, so you can move it later.",
+            },
+            NEWEST_FIRST,
+            Feature {
+                name: "Income rules",
+                place: "Agenda",
+                text: "Monthly Income (one day a month), Semimonthly Income (two days a month), \
+                       Weekly Income (every 7 days from a start date), Biweekly Income (every 14 \
+                       days from a start date) and Social Security.",
+            },
+            Feature {
+                name: "Social Security payment dates",
+                place: "Agenda > Social Security Income",
+                text: "Enter your birth day and Cashdays picks the right Wednesday: birth day \
+                       1-10 is the 2nd Wednesday, 11-20 the 3rd, 21-31 the 4th. Tick Fixed day \
+                       for a set day instead, such as the 1st for SSI or the 3rd for people who \
+                       started before 1997.",
+            },
+            Feature {
+                name: "Bill rules",
+                place: "Agenda",
+                text: "Fixed Payments (monthly bills), Yearly Payments, Semiannual Payments \
+                       (every 6 months from a start month), Quarterly Payments (every 3 months \
+                       from a start month) and Biweekly Payments (every 14 days from a start \
+                       date).",
+            },
+            Feature {
+                name: "One-Off deposits and withdrawals",
+                place: "Agenda > One-Off Deposits & Withdrawals",
+                text: "A single deposit or withdrawal on one date, such as a refund or a repair. \
+                       Also handy for correcting an account's balance, or for the difference \
+                       when a variable bill comes in higher than your estimate.",
+            },
+            Feature {
+                name: "Transfers between accounts",
+                place: "Agenda > Transfers",
+                text: "Move money from one account to another on a date. Each account's balance \
+                       changes, but your total across all accounts stays the same.",
+            },
+            Feature {
+                name: "Short months handled",
+                place: "Agenda",
+                text: "A rule set for day 31 (or 29, 30) lands on the last day of shorter \
+                       months, so a bill is never lost in February.",
+            },
+            Feature {
+                name: "Start and end dates (From / To)",
+                place: "Agenda",
+                text: "Give a rule a From date, a To date, or both, and it only counts between \
+                       them. Useful for raises and cost-of-living increases, rent changes and \
+                       subscriptions that end.",
+            },
+            Feature {
+                name: "Skip a bill once",
+                place: "Agenda > Fixed Payments > Skips",
+                text: "Type the date of one payment to skip and click + Skip. Only that month is \
+                       skipped; click x to undo.",
+            },
+            Feature {
+                name: "Date checks",
+                place: "Agenda, and an orange bar on every tab",
+                text: "A date that isn't a real YYYY-MM-DD date gets a red note beside its box. \
+                       An orange bar names each rule with a bad date until it is fixed; Fix in \
+                       Agenda takes you there. The rule with the bad date is left out, and \
+                       everything else keeps working.",
+            },
+            Feature {
+                name: "Yearly tidy-up of old One-Offs",
+                place: "Bottom of the Agenda",
+                text: "Clear One-Off Entries Before Anchor Date removes only entries older than \
+                       the Anchor Date, which no longer affect any balance. Clear All One-Off \
+                       Deposits & Withdrawals removes every one. Both ask before deleting. See \
+                       Quick References for the safe order of steps.",
+            },
+            Feature {
+                name: "Quick References",
+                place: "Agenda > Quick References",
+                text: "Short tips on every rule type, variable bills, the yearly tidy-up, \
+                       themes, reminders, supported desktops and syncing to your phone.",
+            },
+        ],
+    },
+    Section {
+        title: "Reminders",
+        features: &[
+            Feature {
+                name: "Bill reminder bar",
+                place: "Top of every tab",
+                text: "From the day before a bill is due, a red bar names it, its amount and \
+                       when it is due. It stays until you click Dismiss or mark the bill cleared \
+                       on the Transactions tab. Turn it off with Bill Reminders: Banner.",
+            },
+            Feature {
+                name: "Desktop notifications",
+                place: "Second row > Bill Reminders: Notifications",
+                text: "While a bill reminder is showing, Cashdays sends a desktop notification \
+                       right away and then every hour, until you dismiss it. Deposits and \
+                       transfers never remind.",
+            },
+            Feature {
+                name: "Keeps running in the system tray",
+                place: "System tray",
+                text: "If your desktop has a tray, closing the window keeps Cashdays running \
+                       there so reminders keep coming. Click the tray icon to show it again; \
+                       Quit (in the window or the tray menu) closes it for real. On Wayland the \
+                       window is minimized instead of hidden. Without a tray, closing quits.",
+            },
+            Feature {
+                name: "New-year reminder",
+                place: "Top of every tab, after New Year's Day",
+                text: "When a new year starts, a bar reminds you to review your Fixed Payments \
+                       and the rules with From/To dates (cost-of-living raises, rent, \
+                       subscriptions). Review in Agenda takes you there; Dismiss hides it for \
+                       the year.",
+            },
+        ],
+    },
+    Section {
+        title: "Your data",
+        features: &[
+            Feature {
+                name: "Saved automatically",
+                place: "Everywhere",
+                text: "Changes are saved as you make them; the Save buttons save right away. \
+                       The bottom line of the window says when the file was saved. Your data \
+                       is in ~/.local/share/cashdays/finance_config.json, or with the Flatpak \
+                       in ~/.var/app/io.github.Triqstr.Cashdays/data/cashdays/.",
+            },
+            Feature {
+                name: "Safe saving",
+                place: "Behind the scenes",
+                text: "The file is written to a temporary copy first and then swapped in, so a \
+                       crash or power cut leaves either the old file or the new one, never a \
+                       half-written one.",
+            },
+            Feature {
+                name: "Two windows open at once",
+                place: "Red bar at the top",
+                text: "If another Cashdays window changes your data, saving pauses and a red bar \
+                       asks you to choose: Reload (take the other window's version) or Keep \
+                       mine (save yours; the other version is kept as a copy).",
+            },
+            Feature {
+                name: "Protection from newer versions",
+                place: "Red bar or start-up window",
+                text: "If your data file was saved by a newer Cashdays, this version will not \
+                       change it. It tells you so, with the file's location, instead of risking \
+                       your data.",
+            },
+            Feature {
+                name: "Exact money",
+                place: "Behind the scenes",
+                text: "Amounts are kept as whole cents, so totals never drift by a penny. Files \
+                       from old versions are upgraded automatically, and a backup of the \
+                       original is kept.",
+            },
+        ],
+    },
+    Section {
+        title: "Phone",
+        features: &[Feature {
+            name: "Lowest balance on your phone",
+            place: "export folder next to your data file",
+            text: "Each time Cashdays starts or saves, it writes lowest_balance.txt: the \
+                   lowest balance of your Main account for the rest of this month and for next \
+                   month, today's balance, and a warning if either is below Warn below. Share \
+                   that export folder to your phone with Syncthing (steps in Quick References).",
+        }],
+    },
+    Section {
+        title: "Look and feel",
+        features: &[
+            Feature {
+                name: "Light and dark theme",
+                place: "Second row > Theme",
+                text: "Dark, or Light with the soft blue-green Snowblind Sunset colors.",
+            },
+            Feature {
+                name: "Text size",
+                place: "Top row > Font",
+                text: "A- and A+ make all text smaller or larger, or type a size from 0.80x to \
+                       2.50x. Cashdays remembers it.",
+            },
+            Feature {
+                name: "Text color",
+                place: "Top row > Color",
+                text: "Pick the text color. Dark and light theme each remember their own.",
+            },
+            Feature {
+                name: "Donate",
+                place: "Second row, right side",
+                text: "The Donate>>> link and the Cashdays icon open the Ko-fi page.",
+            },
+        ],
+    },
+    Section {
+        title: "Command line",
+        features: &[Feature {
+            name: "Use Cashdays from a terminal",
+            place: "Terminal",
+            text: "Start the program with a word after its name: balance prints the daily \
+                   balances (--days N for how far, --all-days to list every day), cal \
+                   [YEAR MONTH] prints a month calendar, guide prints short rule guides. \
+                   --today YYYY-MM-DD pretends today is another date. --help lists everything.",
+        }],
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all() -> impl Iterator<Item = &'static Feature> {
+        SECTIONS.iter().flat_map(|s| s.features.iter())
+    }
+
+    #[test]
+    fn every_feature_has_a_name_a_place_and_an_explanation() {
+        for f in NEW_FEATURES.iter().chain(all()) {
+            assert!(!f.name.trim().is_empty());
+            assert!(!f.place.trim().is_empty(), "{}", f.name);
+            assert!(f.text.split_whitespace().count() >= 8, "explain \"{}\" more", f.name);
+        }
+        println!(
+            "{} new features, {} features in {} sections",
+            NEW_FEATURES.len(),
+            all().count(),
+            SECTIONS.len()
+        );
+    }
+
+    #[test]
+    fn new_features_are_also_in_the_full_list() {
+        for f in NEW_FEATURES {
+            let listed = all().any(|g| g.name == f.name);
+            // The Features tab describes itself only in the new list until next release.
+            assert!(listed || f.name == "Features tab", "\"{}\" is missing from SECTIONS", f.name);
+        }
+    }
+
+    #[test]
+    fn no_feature_is_listed_twice() {
+        let mut names: Vec<&str> = all().map(|f| f.name).collect();
+        let n = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), n);
+    }
+}
