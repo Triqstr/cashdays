@@ -31,15 +31,43 @@ pub const NEW_FEATURES: &[Feature] = &[
     CALENDAR_CLICK,
     MAIN_FIRST,
     NEWEST_FIRST,
+    SETTINGS_TAB,
+    SAVED_RIGHT_AWAY,
+    STARTING_LOCK,
     TEXT_SIZE,
     PLAIN_TRANSFERS,
 ];
 
+const SETTINGS_TAB: Feature = Feature {
+    name: "Settings tab",
+    place: "Settings",
+    text: "Theme, text size, text colors for the dark and the light theme, Warn below, Show \
+           every day, the Anchor Date and the bill reminder Banner and Notifications switches \
+           are together on one tab. Daily Balances keeps Show, Days Ahead, Hide past dates and \
+           Today; the top row keeps A- and A+.",
+};
+
+const SAVED_RIGHT_AWAY: Feature = Feature {
+    name: "Every change is saved right away",
+    place: "Everywhere",
+    text: "Typing in a rule that is already in the Agenda (its name, amount, day or dates) now \
+           saves at once, like everything else. Closing the window to the tray and Quit also \
+           save anything not saved yet. Days Ahead and Show every day are now remembered too.",
+};
+
+const STARTING_LOCK: Feature = Feature {
+    name: "Starting balances are locked",
+    place: "Agenda > Accounts",
+    text: "Each account's starting balance shows as plain text. Click Edit and confirm in the \
+           popup to change it; Done, or leaving the Agenda, locks it again. Every balance is \
+           counted from it, so it can't be changed by accident.",
+};
+
 const TEXT_SIZE: Feature = Feature {
     name: "Text size",
-    place: "Top row > Font",
-    text: "A- and A+ make all text smaller or larger, or type a size from 1.00x to 2.30x. \
-           Cashdays remembers it. A size saved by an older version outside that range is moved \
+    place: "Top row > Font, Settings > Look",
+    text: "A- and A+ in the top row make all text smaller or larger. In Settings you can also \
+           type a size from 1.00x to 2.30x. Cashdays remembers it. A size saved by an older version outside that range is moved \
            to the nearest allowed size when Cashdays starts.",
 };
 
@@ -97,16 +125,17 @@ pub const SECTIONS: &[Section] = &[
             },
             Feature {
                 name: "Low-balance warning",
-                place: "Daily Balances > Warn below",
+                place: "Settings > Daily Balances > Warn below",
                 text: "Any balance under this amount is shown in red, and a line above the list \
                        names the first date it happens.",
             },
             Feature {
                 name: "Choose which days to show",
                 place: "Daily Balances",
-                text: "Days Ahead sets how far into the future to look. Normally only days with \
-                       something scheduled are listed; tick Show every day to list every date. \
-                       Hide past dates leaves out the days before today.",
+                text: "Days Ahead (on Daily Balances) sets how far into the future to look. \
+                       Normally only days with something scheduled are listed; tick Show every \
+                       day in Settings to list every date. Hide past dates (on Daily Balances) \
+                       leaves out the days before today. All three are remembered.",
             },
             Feature {
                 name: "Highlight from a date onward",
@@ -122,10 +151,10 @@ pub const SECTIONS: &[Section] = &[
             },
             Feature {
                 name: "Anchor Date",
-                place: "Daily Balances, Agenda > Anchor Date",
+                place: "Daily Balances, Settings > Daily Balances",
                 text: "The date your starting balances are true as of. The first time, you set \
-                       it right on Daily Balances. After that, Change Anchor Date opens it in \
-                       the Agenda. Change it only when you re-base your starting balances.",
+                       it right on Daily Balances. After that it is in Settings. Change it only \
+                       when you re-base your starting balances.",
             },
         ],
     },
@@ -196,7 +225,8 @@ pub const SECTIONS: &[Section] = &[
                 name: "Several accounts",
                 place: "Agenda > Accounts",
                 text: "Add as many accounts as you like, each with its own name and starting \
-                       balance. When you remove one, you choose whether its rules move to \
+                       balance (see Starting balances are locked). When you remove one, you \
+                       choose whether its rules move to \
                        another account or are deleted with it. A copy of your data file is kept \
                        first.",
             },
@@ -206,6 +236,7 @@ pub const SECTIONS: &[Section] = &[
                 text: "Adding new rules to (top of the Agenda) chooses the account for rules you \
                        add. Every rule also has its own account box, so you can move it later.",
             },
+            STARTING_LOCK,
             NEWEST_FIRST,
             Feature {
                 name: "Income rules",
@@ -294,11 +325,11 @@ pub const SECTIONS: &[Section] = &[
                 place: "Top of every tab",
                 text: "From the day before a bill is due, a red bar names it, its amount and \
                        when it is due. It stays until you click Dismiss or mark the bill cleared \
-                       on the Transactions tab. Turn it off with Bill Reminders: Banner.",
+                       on the Transactions tab. Turn it off in Settings > Bill reminders > Banner.",
             },
             Feature {
                 name: "Desktop notifications",
-                place: "Second row > Bill Reminders: Notifications",
+                place: "Settings > Bill reminders > Notifications",
                 text: "While a bill reminder is showing, Cashdays sends a desktop notification \
                        right away and then every hour, until you dismiss it. Deposits and \
                        transfers never remind.",
@@ -324,13 +355,14 @@ pub const SECTIONS: &[Section] = &[
     Section {
         title: "Your data",
         features: &[
+            SAVED_RIGHT_AWAY,
             Feature {
-                name: "Saved automatically",
-                place: "Everywhere",
-                text: "Changes are saved as you make them; the Save buttons save right away. \
-                       The bottom line of the window says when the file was saved. Your data \
-                       is in ~/.local/share/cashdays/finance_config.json, or with the Flatpak \
-                       in ~/.var/app/io.github.Triqstr.Cashdays/data/cashdays/.",
+                name: "Where your data is",
+                place: "Bottom line of the window",
+                text: "The bottom line of the window says when the file was saved. Your data is \
+                       in ~/.local/share/cashdays/finance_config.json, or with the Flatpak in \
+                       ~/.var/app/io.github.Triqstr.Cashdays/data/cashdays/. The Save All Changes \
+                       buttons save at once too.",
             },
             Feature {
                 name: "Safe saving",
@@ -374,18 +406,23 @@ pub const SECTIONS: &[Section] = &[
         }],
     },
     Section {
+        title: "Settings",
+        features: &[SETTINGS_TAB],
+    },
+    Section {
         title: "Look and feel",
         features: &[
             Feature {
                 name: "Light and dark theme",
-                place: "Second row > Theme",
+                place: "Settings > Look > Theme",
                 text: "Dark, or Light with the soft blue-green Snowblind Sunset colors.",
             },
             TEXT_SIZE,
             Feature {
                 name: "Text color",
-                place: "Top row > Color",
-                text: "Pick the text color. Dark and light theme each remember their own.",
+                place: "Settings > Look",
+                text: "Pick the text color for the dark theme and for the light theme; each is \
+                       remembered.",
             },
             Feature {
                 name: "Donate",
