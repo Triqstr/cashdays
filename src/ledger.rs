@@ -60,7 +60,7 @@ pub fn project_account_balances(
                 running -= t.amount;
                 day_net -= t.amount;
                 notes.push(format!(
-                    "[Transfer out] → {} ({})",
+                    "[Transfer out] to {} ({})",
                     account_name(cfg, &t.to_account),
                     fmt_cents(-t.amount)
                 ));
@@ -69,7 +69,7 @@ pub fn project_account_balances(
                 running += t.amount;
                 day_net += t.amount;
                 notes.push(format!(
-                    "[Transfer in] ← {} ({})",
+                    "[Transfer in] from {} ({})",
                     account_name(cfg, &t.from_account),
                     fmt_signed(t.amount)
                 ));
@@ -128,7 +128,7 @@ pub fn project_total_balances(
                 running[ti] += t.amount;
             }
             notes.push(format!(
-                "[Transfer] {} → {} ({})",
+                "[Transfer] {} to {} ({})",
                 account_name(cfg, &t.from_account),
                 account_name(cfg, &t.to_account),
                 fmt_cents(t.amount)
@@ -294,8 +294,32 @@ mod tests {
         assert_eq!(rows[1].account_balances, vec![70_000, 50_000]);
         assert_eq!(rows[1].total_balance, 120_000);
         assert_eq!(rows[1].total_net_change, 0, "a transfer is not income or spending");
-        assert!(rows[1].notes.iter().any(|n| n.contains("[Transfer]")));
+        assert_eq!(rows[1].notes, ["[Transfer] main to sav (300.00)"]);
         assert_eq!(rows[2].account_balances, vec![70_000, 50_000]);
+    }
+
+    /// The arrows used before (U+2192, U+2190) are not in the window's fonts and showed as
+    /// boxes, so transfers are written with plain words.
+    #[test]
+    fn transfer_notes_use_words_not_arrows() {
+        let mut cfg = empty_cfg(&[("main", 100_000), ("sav", 20_000)]);
+        cfg.accounts[0].name = "Main".into();
+        cfg.accounts[1].name = "Savings".into();
+        cfg.transfers.push(transfer("main", "sav", 30_000, "2026-12-05"));
+        let main = cfg.accounts[0].clone();
+        let sav = cfg.accounts[1].clone();
+        let all = project_total_balances(&cfg, d(2026, 12, 5), d(2026, 12, 5), 0).unwrap();
+        let m = project_account_balances(&cfg, &main, d(2026, 12, 5), d(2026, 12, 5), 0).unwrap();
+        let s = project_account_balances(&cfg, &sav, d(2026, 12, 5), d(2026, 12, 5), 0).unwrap();
+        println!("All accounts: {}", all[0].notes[0]);
+        println!("Main:         {}", m[0].notes[0]);
+        println!("Savings:      {}", s[0].notes[0]);
+        assert_eq!(all[0].notes[0], "[Transfer] Main to Savings (300.00)");
+        assert_eq!(m[0].notes[0], "[Transfer out] to Savings (-300.00)");
+        assert_eq!(s[0].notes[0], "[Transfer in] from Main (+300.00)");
+        for n in all[0].notes.iter().chain(&m[0].notes).chain(&s[0].notes) {
+            assert!(n.is_ascii(), "{n}");
+        }
     }
 
     #[test]
