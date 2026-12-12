@@ -36,7 +36,29 @@ pub const NEW_FEATURES: &[Feature] = &[
     STARTING_LOCK,
     TEXT_SIZE,
     PLAIN_TRANSFERS,
+    DAY_COLUMN,
+    PHONE_FILE,
 ];
+
+const DAY_COLUMN: Feature = Feature {
+    name: "Day column with Sundays marked",
+    place: "Daily Balances",
+    text: "A Day column before the date shows Sun, Mon, Tue, Wed, Thu, Fri or Sat. Sundays have \
+           a purple badge so each week is easy to pick out, in both the dark and the light theme.",
+};
+
+const PHONE_FILE: Feature = Feature {
+    name: "Lowest balance on your phone",
+    place: "export folder next to your data file",
+    text: "Cashdays writes lowest_balance.txt when it starts, after every save, when you open \
+           or close the window, once an hour while it runs (also hidden in the tray), and right \
+           after midnight. Before, it only changed on start and on save, so a Cashdays left \
+           running in the tray kept an old file. The file lists the lowest balance of your Main \
+           account for the rest of this month and for next month, today's balance, and a \
+           warning if either is below Warn below. Its Updated line shows the date and time it \
+           was written. Share the export folder to your phone with Syncthing (steps in Quick \
+           References).",
+};
 
 const SETTINGS_TAB: Feature = Feature {
     name: "Settings tab",
@@ -116,6 +138,7 @@ pub const SECTIONS: &[Section] = &[
                        balance at the end of the day and what was scheduled.",
             },
             MAIN_FIRST,
+            DAY_COLUMN,
             Feature {
                 name: "One account or all accounts",
                 place: "Daily Balances > Show",
@@ -397,14 +420,7 @@ pub const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Phone",
-        features: &[Feature {
-            name: "Lowest balance on your phone",
-            place: "export folder next to your data file",
-            text: "Each time Cashdays starts or saves, it writes lowest_balance.txt: the \
-                   lowest balance of your Main account for the rest of this month and for next \
-                   month, today's balance, and a warning if either is below Warn below. Share \
-                   that export folder to your phone with Syncthing (steps in Quick References).",
-        }],
+        features: &[PHONE_FILE],
     },
     Section {
         title: "Settings",

@@ -3,6 +3,7 @@
 //! desktop notifications, so another front end (or a test) can use it on its own.
 
 pub mod calendar;
+pub mod export;
 pub mod ledger;
 pub mod money;
 pub mod reminders;

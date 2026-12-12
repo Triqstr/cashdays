@@ -113,6 +113,52 @@ mod pal {
     pub fn banner_bill() -> Color32 {
         pick(Color32::from_rgb(120, 40, 40), Color32::from_rgb(255, 205, 205))
     }
+    /// Sunday in the Day column of Daily Balances: a purple badge that stands apart from the
+    /// blue row highlight, the red low-balance text and the banner colors. Text and badge
+    /// have a contrast of about 8:1 (dark) and 9:1 (light). Returns (badge, text).
+    pub fn sunday_colors(dark: bool) -> (Color32, Color32) {
+        if dark {
+            (Color32::from_rgb(95, 40, 125), Color32::from_rgb(255, 230, 140))
+        } else {
+            (Color32::from_rgb(225, 205, 245), Color32::from_rgb(70, 20, 110))
+        }
+    }
+}
+
+/// Width of the Day column on Daily Balances: fits "Wed" (the widest day) at the current
+/// text size.
+fn day_col_width(ui: &egui::Ui) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let strong = ui.visuals().strong_text_color();
+    let w = ui.fonts(|f| f.layout_no_wrap("Wed".to_string(), font, strong).size().x);
+    (w + 12.0).max(40.0)
+}
+
+/// One cell of the Day column: "Sun", "Mon", ... Sundays get a colored badge.
+fn day_cell(ui: &mut egui::Ui, date: CivilDate, width: f32, height: f32) {
+    let abbr = crate::calendar::weekday_abbr(date);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let h = height.max(ui.text_style_height(&egui::TextStyle::Body));
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
+    if date.weekday_sun0() == 0 {
+        let (bg, fg) = pal::sunday_colors(ui.visuals().dark_mode);
+        ui.painter().rect_filled(rect.shrink2(egui::vec2(1.0, 1.0)), 4.0, bg);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            abbr,
+            font,
+            fg,
+        );
+    } else {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            abbr,
+            font,
+            ui.visuals().text_color(),
+        );
+    }
 }
 
 /// A transaction-table cell that can be clicked/dragged to select its row.
@@ -443,95 +489,17 @@ impl FinanceGuiApp {
         app
     }
 
-    /// Writes `export/lowest_balance.txt` next to the config file: the lowest end-of-day
-    /// balance of the account named "Main" for the rest of this month (from today on) and for
-    /// next month. Point Syncthing at the `export` folder only, so the config isn't synced.
-    /// The file is rewritten only when its text changes, to avoid needless syncing.
+    /// Writes `export/lowest_balance.txt` next to the config file (see `export.rs`).
     fn export_lowest_balance(&self) -> Result<(), String> {
-        let today = self.today;
-        let (ny, nm) = if today.month == 12 {
-            (today.year + 1, 1)
-        } else {
-            (today.year, today.month + 1)
-        };
-        let first_next = CivilDate::new(ny, nm, 1)?;
-        let end_this = CivilDate::new(today.year, today.month, days_in_month(today.year, today.month))?;
-        let end_next = CivilDate::new(ny, nm, days_in_month(ny, nm))?;
+        crate::export::write_report(&self.config_path, &self.cfg, self.today).map(|_| ())
+    }
 
-        let mut out = String::new();
-        out.push_str("CASHDAYS - MAIN ACCOUNT\n");
-        out.push_str(&format!("Updated: {}\n\n", today.fmt_ymd()));
-
-        let main = self
-            .cfg
-            .accounts
-            .iter()
-            .find(|a| a.name.trim().eq_ignore_ascii_case("main"));
-        match main {
-            None => out.push_str("No account named \"Main\" was found.\n"),
-            Some(acc) => {
-                let start = self.anchor_start();
-                let span = end_next.to_days() - start.to_days();
-                let rows = project_account_balances(&self.cfg, acc, today, start, span)?;
-                let lowest = |from: CivilDate, to: CivilDate| -> Option<(Cents, CivilDate)> {
-                    rows.iter()
-                        .filter(|r| r.date >= from && r.date <= to)
-                        .min_by_key(|r| r.ending_balance)
-                        .map(|r| (r.ending_balance, r.date))
-                };
-                let threshold = self.cfg.low_balance_threshold;
-                let mut warn = false;
-
-                out.push_str(&format!(
-                    "LOWEST BALANCE THIS MONTH ({} {}, today onward)\n",
-                    month_name(today.month),
-                    today.year
-                ));
-                match lowest(today, end_this) {
-                    Some((bal, d)) => {
-                        out.push_str(&format!("  {} on {}\n\n", fmt_dollars(bal), d.fmt_ymd()));
-                        warn |= bal < threshold;
-                    }
-                    None => out.push_str("  (no projection - check the anchor date)\n\n"),
-                }
-
-                out.push_str(&format!(
-                    "LOWEST BALANCE NEXT MONTH ({} {})\n",
-                    month_name(nm),
-                    ny
-                ));
-                match lowest(first_next, end_next) {
-                    Some((bal, d)) => {
-                        out.push_str(&format!("  {} on {}\n\n", fmt_dollars(bal), d.fmt_ymd()));
-                        warn |= bal < threshold;
-                    }
-                    None => out.push_str("  (no projection - check the anchor date)\n\n"),
-                }
-
-                if let Some(r) = rows.iter().find(|r| r.date == today) {
-                    out.push_str(&format!("BALANCE TODAY: {}\n", fmt_dollars(r.ending_balance)));
-                }
-                if warn {
-                    out.push_str(&format!(
-                        "\nWARNING: below your warning level of {}\n",
-                        fmt_dollars(threshold)
-                    ));
-                }
-            }
+    /// Refreshes the phone file and shows a problem in the status line (used when the
+    /// window is shown, hidden, closed, or the date changes).
+    fn refresh_phone_file(&mut self) {
+        if let Err(e) = self.export_lowest_balance() {
+            self.status_msg = format!("Phone file could not be written: {e}");
         }
-
-        let dir = std::path::Path::new(&self.config_path)
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("export");
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("Could not create '{}': {e}", dir.display()))?;
-        let file = dir.join("lowest_balance.txt");
-        if std::fs::read_to_string(&file).ok().as_deref() != Some(out.as_str()) {
-            crate::storage::write_atomic(&file.to_string_lossy(), &out)
-                .map_err(|e| format!("Could not write '{}': {e}", file.display()))?;
-        }
-        Ok(())
     }
 
     fn apply_font_scale(&mut self, ctx: &egui::Context) {
@@ -1228,12 +1196,13 @@ impl FinanceGuiApp {
         let want_scroll_today = self.scroll_to_today;
         let mut did_scroll_today = false;
         let mut today_clicked = false;
+        let w_day = day_col_width(ui);
 
         // Two side-by-side scroll areas kept at the same vertical offset:
-        //  - left: Date / Marker / Net / Total (stays put while scrolling sideways)
+        //  - left: Day / Date / Marker / Net / Total (stays put while scrolling sideways)
         //  - right: one column per account + scheduled items (scrolls both ways)
         let spacing_x = ui.spacing().item_spacing.x;
-        let left_w = W_DATE + W_MARKER + W_NET + W_BAL + 3.0 * spacing_x + 6.0;
+        let left_w = w_day + W_DATE + W_MARKER + W_NET + W_BAL + 4.0 * spacing_x + 6.0;
         let avail_h = ui.available_height().max(120.0);
         let right_w = (ui.available_width() - left_w - 12.0).max(160.0);
         let want_y = self.multi_scroll_y;
@@ -1252,6 +1221,10 @@ impl FinanceGuiApp {
                 |ui| {
                     // Frozen header (outside the scroll area).
                     ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [w_day, ROW_H],
+                            egui::Label::new(egui::RichText::new("Day").strong()),
+                        );
                         ui.add_sized(
                             [W_DATE, ROW_H],
                             egui::Label::new(egui::RichText::new("Date").strong()),
@@ -1283,6 +1256,7 @@ impl FinanceGuiApp {
                                 let below = row.total_balance < threshold;
                                 egui::Frame::new().fill(fill_for(row.date)).show(ui, |ui| {
                                     ui.horizontal(|ui| {
+                                        day_cell(ui, row.date, w_day, ROW_H);
                                         let dr = ui.add_sized(
                                             [W_DATE, ROW_H],
                                             egui::Label::new(row.date.fmt_ymd())
@@ -1454,9 +1428,14 @@ impl FinanceGuiApp {
         let highlight_color = pal::highlight();
         let want_scroll_today = self.scroll_to_today;
         let mut today_clicked = false;
+        let w_day = day_col_width(ui);
 
         // Frozen header (outside the scroll area).
         ui.horizontal(|ui| {
+            ui.add_sized(
+                [w_day, ROW_H],
+                egui::Label::new(egui::RichText::new("Day").strong()),
+            );
             ui.add_sized(
                 [W_DATE, ROW_H],
                 egui::Label::new(egui::RichText::new("Date").strong()),
@@ -1496,6 +1475,7 @@ impl FinanceGuiApp {
 
                 egui::Frame::new().fill(fill).show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        day_cell(ui, row.date, w_day, ROW_H);
                         let dr = ui.add_sized(
                             [W_DATE, ROW_H],
                             egui::Label::new(row.date.fmt_ymd()).sense(egui::Sense::click()),
@@ -3730,7 +3710,7 @@ impl FinanceGuiApp {
                 ui.label("Under Fixed Payments, add the specific date to the Skips list and click + Skip.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Lowest-balance file for your phone").strong());
-                ui.label("Each time Cashdays starts or saves, it writes lowest_balance.txt to the \"export\" folder next to your config file. It lists the lowest end-of-day balance of the account named Main for the rest of this month and for next month. Point Syncthing at that export folder only. In the Flatpak it is ~/.var/app/io.github.Triqstr.Cashdays/data/cashdays/export/. The file updates only when Cashdays runs on your computer, so check its \"Updated\" date.");
+                ui.label("Cashdays writes lowest_balance.txt to the \"export\" folder next to your config file when it starts, after every save, when you open or close the window, once an hour while it runs (also in the tray), and right after midnight. It lists the lowest end-of-day balance of the account named Main for the rest of this month and for next month. Point Syncthing at that export folder only. In the Flatpak it is ~/.var/app/io.github.Triqstr.Cashdays/data/cashdays/export/. The file updates only while Cashdays runs on your computer; its \"Updated\" line shows the date and time it was last written.");
                 ui.add_space(4.0);
                 ui.collapsing("Syncing to your phone with Syncthing", |ui| {
                     let step = |ui: &mut egui::Ui, title: &str| {
@@ -3753,7 +3733,7 @@ impl FinanceGuiApp {
                     ui.label("Tap the notification offering the folder in Syncthing-Fork. Choose where to save it, for example Documents/Cashdays, and allow the storage permission if asked. Set the phone's folder type to Receive Only.");
 
                     step(ui, "6. Open the file on the phone");
-                    ui.label("Open lowest_balance.txt in the Files app or any text app. Check its \"Updated\" date to see how fresh it is.");
+                    ui.label("Open lowest_balance.txt in the Files app or any text app. Its \"Updated\" line shows when Cashdays last wrote it (date and time).");
 
                     step(ui, "If it does not sync");
                     ui.label("Both devices need Syncthing running. On the same Wi-Fi it syncs within seconds, otherwise it uses relays and is slower. In Syncthing-Fork check the Run conditions, since it may only run while charging or on Wi-Fi, and check that Android battery saver is not pausing it. Make sure the computer shows as connected on the phone's Devices tab.");
@@ -4233,6 +4213,8 @@ impl eframe::App for FinanceGuiApp {
             let now = crate::calendar::local_today_date();
             if now != self.today {
                 self.today = now;
+                // New day: the phone file's months and "Updated" date move with it.
+                self.refresh_phone_file();
             }
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(30));
@@ -4240,17 +4222,24 @@ impl eframe::App for FinanceGuiApp {
         // Tray: show / quit requests, and closing the window hides it while a tray icon exists.
         if self.tray.show_requested.swap(false, Ordering::SeqCst) {
             self.window_hidden = false;
+            // Opening the window from the tray counts as opening Cashdays.
+            self.refresh_phone_file();
         }
         if self.tray.quit_requested.load(Ordering::SeqCst) {
             if self.needs_save {
                 self.save_config();
             }
+            self.refresh_phone_file();
             self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        // Closing the window (to the tray or for real) saves anything not saved yet.
-        if ctx.input(|i| i.viewport().close_requested()) && self.needs_save {
-            self.save_config();
+        // Closing the window (to the tray or for real) saves anything not saved yet, and
+        // refreshes the phone file.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.needs_save {
+                self.save_config();
+            }
+            self.refresh_phone_file();
         }
         if ctx.input(|i| i.viewport().close_requested())
             && !self.allow_close
@@ -5151,5 +5140,135 @@ mod v017_tests {
                 assert!(older_y < oldest_y, "{header}: oldest rule last");
             }
         }
+    }
+
+    /// Draws Daily Balances once and returns the text pieces and the filled rectangles.
+    fn balances_frame(
+        ctx: &egui::Context,
+        app: &mut FinanceGuiApp,
+    ) -> (Vec<(String, egui::Rect)>, Vec<(egui::Rect, egui::Color32)>) {
+        let t = ctx.input(|i| i.time) + 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(W, H))),
+            time: Some(t),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.draw_balances_tab(ui));
+        });
+        fn collect(
+            shape: &egui::Shape,
+            texts: &mut Vec<(String, egui::Rect)>,
+            rects: &mut Vec<(egui::Rect, egui::Color32)>,
+        ) {
+            match shape {
+                egui::Shape::Text(t) => texts.push((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                egui::Shape::Rect(r) => rects.push((r.rect, r.fill)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, texts, rects)),
+                _ => {}
+            }
+        }
+        let (mut texts, mut rects) = (Vec::new(), Vec::new());
+        for c in &out.shapes {
+            collect(&c.shape, &mut texts, &mut rects);
+        }
+        (texts, rects)
+    }
+
+    /// The day name drawn on the same row as `date`, just left of it.
+    fn day_beside(texts: &[(String, egui::Rect)], date: &str) -> (String, egui::Rect) {
+        let d = find(texts, date);
+        texts
+            .iter()
+            .filter(|(t, r)| t.len() == 3 && (r.center().y - d.center().y).abs() < 3.0 && r.max.x <= d.min.x)
+            .max_by(|a, b| a.1.max.x.total_cmp(&b.1.max.x))
+            .cloned()
+            .unwrap_or_else(|| panic!("no day name beside {date}"))
+    }
+
+    #[test]
+    fn day_column_names_every_date_and_marks_sundays() {
+        let expect = [
+            ("2026-12-07", "Mon"), ("2026-12-08", "Tue"), ("2026-12-09", "Wed"),
+            ("2026-12-10", "Thu"), ("2026-12-11", "Fri"), ("2026-12-12", "Sat"),
+            ("2026-12-13", "Sun"), ("2026-12-14", "Mon"), ("2026-12-20", "Sun"),
+        ];
+        // Both views (Main only, and All accounts) in both themes.
+        for (view, theme) in [
+            (Some("main"), ThemeChoice::Dark),
+            (None, ThemeChoice::Dark),
+            (Some("main"), ThemeChoice::Light),
+            (None, ThemeChoice::Light),
+        ] {
+            let mut app = make_app(FinanceConfig::default());
+            app.cfg.show_every_day = true;
+            app.cfg.theme = theme;
+            app.balance_filter_account_id = view.map(String::from);
+            let ctx = quiet_ctx();
+            app.apply_font_scale(&ctx);
+            balances_frame(&ctx, &mut app);
+            let (texts, rects) = balances_frame(&ctx, &mut app);
+            let dark = theme == ThemeChoice::Dark;
+            let sunday_bg = pal::sunday_colors(dark).0;
+            let label = format!(
+                "{} / {}",
+                if view.is_some() { "Main" } else { "All accounts" },
+                if dark { "dark" } else { "light" }
+            );
+
+            // Header: Day comes first, then Date.
+            let day_h = find(&texts, "Day");
+            let date_h = find(&texts, "Date");
+            assert!(day_h.max.x <= date_h.min.x, "{label}: Day header is left of Date");
+
+            for (date, name) in expect {
+                let (got, r) = day_beside(&texts, date);
+                assert_eq!(got, name, "{label}: {date}");
+                assert!((r.center().x - day_h.center().x).abs() < 30.0, "{label}: {date} under Day");
+                let badge = rects
+                    .iter()
+                    .any(|(rr, fill)| *fill == sunday_bg && rr.contains(r.center()));
+                assert_eq!(badge, name == "Sun", "{label}: badge on {date} ({name})");
+            }
+            println!("{label}: Day column OK, Sunday badges on 2026-12-13 and 2026-12-20 only");
+        }
+    }
+
+    #[test]
+    fn sunday_badge_colors_are_easy_to_read() {
+        // WCAG contrast ratio between the badge and its text, for both themes.
+        fn lum(c: egui::Color32) -> f64 {
+            let f = |v: u8| {
+                let v = v as f64 / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+        }
+        for dark in [true, false] {
+            let (bg, fg) = pal::sunday_colors(dark);
+            let (a, b) = (lum(bg), lum(fg));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            println!("{} theme: Sunday badge contrast {ratio:.1}:1", if dark { "dark" } else { "light" });
+            assert!(ratio >= 7.0, "contrast {ratio}");
+        }
+    }
+
+    #[test]
+    fn phone_file_follows_the_date_while_cashdays_keeps_running() {
+        // Started on Dec 7 and left running in the tray. Two days later the file must say
+        // Dec 9, not Dec 7 (the bug that left a 2-day-old file on the phone).
+        let mut app = make_app(FinanceConfig::default());
+        let file = crate::export::export_dir(&app.config_path).join(crate::export::FILE_NAME);
+        let first = std::fs::read_to_string(&file).unwrap();
+        assert!(first.contains("Updated: 2026-12-07"), "{first}");
+        app.today = CivilDate::new(2026, 12, 9).unwrap();
+        app.refresh_phone_file();
+        let later = std::fs::read_to_string(&file).unwrap();
+        println!("{later}");
+        assert!(later.contains("Updated: 2026-12-09"), "{later}");
+        assert!(later.contains("BALANCE TODAY"), "{later}");
     }
 }

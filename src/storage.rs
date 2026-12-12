@@ -12,7 +12,11 @@ use crate::rules::{check_not_newer, parse_config_text, ConfigError, FinanceConfi
 /// (a rename replaces the file in one step). A crash or power cut leaves either the complete
 /// old file or the complete new one.
 pub fn write_atomic(path: &str, contents: &str) -> std::io::Result<()> {
-    let tmp = format!("{path}.tmp-{}", std::process::id());
+    // Process id plus a counter, so two threads of one Cashdays (the window and the
+    // background thread both write the phone file) never share a temporary file.
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = format!("{path}.tmp-{}-{n}", std::process::id());
     let result = (|| {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(contents.as_bytes())?;
