@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use finance_cal::calendar::{local_today_date, CivilDate};
+use finance_cal::export::{write_report, RefreshClock};
 use finance_cal::reminders::{due_bills, summary_line, HourlyGate, NOTIFY_INTERVAL};
 use finance_cal::rules::FinanceConfig;
 
@@ -42,14 +43,22 @@ fn send_notification(_body: &str, _count: usize) {}
 
 /// Background thread: every 30 seconds re-reads the config file (the app saves changes right
 /// away, so a dismissal in the window is noticed here), and sends a desktop notification
-/// every hour while any bill is still undismissed. `fixed_today` is only set when the app
-/// was started with `--today`.
+/// every hour while any bill is still undismissed. It also rewrites the phone file
+/// (`export/lowest_balance.txt`) once an hour and as soon as the date changes: Cashdays
+/// usually stays in the tray for days, and the window does not run while it is hidden.
+/// `fixed_today` is only set when the app was started with `--today`.
 pub fn spawn_notifier(config_path: String, fixed_today: Option<CivilDate>) {
     std::thread::spawn(move || {
         let mut gate = HourlyGate::new(NOTIFY_INTERVAL);
+        let mut phone_file = RefreshClock::new();
         loop {
             if let Some(cfg) = read_config(&config_path) {
                 let today = fixed_today.unwrap_or_else(local_today_date);
+                if phone_file.due(today, Instant::now())
+                    && write_report(&config_path, &cfg, today).is_ok()
+                {
+                    phone_file.written(today, Instant::now());
+                }
                 let bills = due_bills(&cfg, today);
                 // With notifications off the gate sees "no bills", so it resets and
                 // notifies right away if they are switched back on.

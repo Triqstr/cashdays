@@ -9,7 +9,7 @@ mod gui;
 // The engine lives in the library crate; these names keep `crate::calendar::...` style paths
 // working in the modules of this program.
 #[allow(unused_imports)]
-use finance_cal::{calendar, ledger, money, reminders, rules, storage};
+use finance_cal::{calendar, export, ledger, money, reminders, rules, storage};
 
 use std::env;
 use std::fs;

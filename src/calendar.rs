@@ -122,6 +122,27 @@ fn local_today_from_libc() -> Option<CivilDate> {
     }
 }
 
+/// The local time as (hour 0-23, minute), or None if the system can't tell.
+pub fn local_time_hm() -> Option<(u32, u32)> {
+    #[cfg(unix)]
+    // SAFETY: same plain libc calls as `local_today_from_libc`.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return None;
+        }
+        Some((tm.tm_hour as u32, tm.tm_min as u32))
+    }
+    #[cfg(not(unix))]
+    None
+}
+
+/// Three-letter day name: "Sun", "Mon", ... "Sat".
+pub fn weekday_abbr(date: CivilDate) -> &'static str {
+    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][date.weekday_sun0() as usize]
+}
+
 pub fn local_today_date() -> CivilDate {
     #[cfg(unix)]
     if let Some(d) = local_today_from_libc() {
