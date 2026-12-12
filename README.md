@@ -70,6 +70,10 @@ There is also a command-line mode; run it with `--help` to see the options.
 
 I am not a programmer by background. The code was written with the help of an AI assistant (Claude, by Anthropic). I direct the design, test every change on my own computer and use the app daily, but I did not write the Rust code by hand. Bug reports and code reviews from people who can read Rust are very welcome.
 
+## Thanks
+
+Thanks to Asher Simcha ([@AshersPrograms](https://github.com/AshersPrograms)) for reporting bugs and suggesting improvements that made Cashdays better.
+
 ## Support
 
 If Cashdays is useful to you, you can support its development on [Ko-fi](https://ko-fi.com/futureflow).
