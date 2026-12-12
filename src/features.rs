@@ -38,7 +38,17 @@ pub const NEW_FEATURES: &[Feature] = &[
     PLAIN_TRANSFERS,
     DAY_COLUMN,
     PHONE_FILE,
+    START_AT_LOGIN,
 ];
+
+const START_AT_LOGIN: Feature = Feature {
+    name: "Start when the computer starts",
+    place: "Settings > Starting Cashdays",
+    text: "Tick Start Cashdays when the computer starts and Cashdays starts by itself when \
+           you log in, waiting in the system tray so bill reminders and the phone file keep \
+           working. Untick it and Cashdays starts only when you open it. Without a tray the \
+           window opens instead. This works on every desktop and in the Flatpak.",
+};
 
 const DAY_COLUMN: Feature = Feature {
     name: "Day column with Sundays marked",
@@ -424,7 +434,7 @@ pub const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Settings",
-        features: &[SETTINGS_TAB],
+        features: &[SETTINGS_TAB, START_AT_LOGIN],
     },
     Section {
         title: "Look and feel",

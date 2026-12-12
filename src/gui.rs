@@ -341,6 +341,16 @@ pub struct FinanceGuiApp {
     last_disk_check: std::time::Instant,
     /// Width of the Font / Color / Today group in the top bar, measured on the last frame.
     top_bar_right_w: f32,
+    /// Settings > Starting Cashdays: the autostart file (None when there is no home folder or
+    /// this system has no autostart folder). Tests point it at a scratch folder.
+    autostart_file: Option<std::path::PathBuf>,
+    /// The autostart file is there and switched on, so Cashdays starts at login.
+    autostart_on: bool,
+    /// What happened the last time the checkbox was clicked (shown under it).
+    autostart_note: String,
+    /// Started at login with --autostart: hide the window as soon as the tray icon is up.
+    /// If no tray shows up by this time, the window stays open (closing would quit).
+    start_in_tray_until: Option<std::time::Instant>,
 }
 
 impl FinanceGuiApp {
@@ -483,7 +493,17 @@ impl FinanceGuiApp {
             file_problem: None,
             last_disk_check: std::time::Instant::now(),
             top_bar_right_w: 0.0,
+            autostart_file: None,
+            autostart_on: false,
+            autostart_note: String::new(),
+            start_in_tray_until: None,
         };
+        let mut app = app;
+        app.autostart_file = crate::autostart::autostart_file();
+        app.autostart_on = app
+            .autostart_file
+            .as_deref()
+            .is_some_and(crate::autostart::is_enabled);
         // Keep the phone file fresh on every start (errors are ignored here).
         let _ = app.export_lowest_balance();
         app
@@ -2300,8 +2320,84 @@ impl FinanceGuiApp {
                     ui.checkbox(&mut self.cfg.bill_notifications_enabled, "Notifications")
                         .on_hover_text("Send hourly desktop notifications while a bill is due");
                 });
+
+                group(ui, "Starting Cashdays", |ui| self.draw_autostart_setting(ui));
                 ui.add_space(12.0);
             });
+    }
+
+    /// Settings > Starting Cashdays: start when the computer starts, or don't.
+    fn draw_autostart_setting(&mut self, ui: &mut egui::Ui) {
+        let Some(file) = self.autostart_file.clone() else {
+            let mut off = false;
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut off, "Start Cashdays when the computer starts"),
+            );
+            ui.label(
+                egui::RichText::new("Not available here: no autostart folder was found.")
+                    .color(pal::muted()),
+            );
+            return;
+        };
+        let mut on = self.autostart_on;
+        if ui
+            .checkbox(&mut on, "Start Cashdays when the computer starts")
+            .on_hover_text(
+                "When you log in, Cashdays starts by itself, hidden in the system tray, \
+                 so bill reminders and the phone file keep working.",
+            )
+            .changed()
+        {
+            self.set_autostart(&file, on);
+        }
+        ui.label(
+            egui::RichText::new(
+                "On: Cashdays starts by itself when you log in and waits in the system tray \
+                 (click the tray icon to open it). Without a tray, the window opens instead. \
+                 Off: Cashdays starts only when you open it.",
+            )
+            .color(pal::muted()),
+        );
+        if !self.autostart_note.is_empty() {
+            let color = if self.autostart_note.starts_with("Could not") {
+                pal::red()
+            } else {
+                pal::muted()
+            };
+            ui.colored_label(color, &self.autostart_note);
+        }
+    }
+
+    /// Writes or removes the autostart file and reports what happened.
+    fn set_autostart(&mut self, file: &std::path::Path, on: bool) {
+        let result = crate::autostart::exec_for_this_program()
+            .and_then(|exec| crate::autostart::set_enabled(file, on, &exec));
+        match result {
+            Ok(()) => {
+                self.autostart_on = crate::autostart::is_enabled(file);
+                self.autostart_note = if on {
+                    format!("Cashdays will start when you log in ({}).", file.display())
+                } else {
+                    "Cashdays will not start by itself.".to_string()
+                };
+            }
+            Err(e) => {
+                self.autostart_on = crate::autostart::is_enabled(file);
+                self.autostart_note = format!("Could not change it: {e}");
+            }
+        }
+        self.status_msg = self.autostart_note.clone();
+    }
+
+    /// Hides the window to the tray (minimizes on Wayland, where apps can't hide themselves).
+    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.window_hidden = true;
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
     }
 
     /// Features tab: what is new in the latest release in a box at the top, then every
@@ -3753,6 +3849,7 @@ impl FinanceGuiApp {
                 ui.label("• If you change the name or amount of a bill you already dismissed, Cashdays treats it as a different bill and its reminder comes back.");
                 ui.add_space(4.0);
                 ui.label("Cashdays must be running to remind you. Closing the window hides it in the system tray when your desktop has a tray; right-click the tray icon for Show or Quit. Without a tray, closing the window quits as before.");
+                ui.label("To have Cashdays running every day without thinking about it, tick Start Cashdays when the computer starts in Settings. It then starts in the tray each time you log in.");
                 ui.collapsing("Which desktops are supported?", |ui| {
                     ui.label("Notifications work on any desktop that has a notification service, which is nearly all of them: XFCE, KDE Plasma, GNOME, Cinnamon, MATE, LXQt, LXDE, Budgie, Pantheon, Deepin, and window managers that run a notification daemon such as dunst, mako or xfce4-notifyd.");
                     ui.label("The tray icon needs a tray that supports the StatusNotifierItem standard. KDE Plasma, Cinnamon, MATE, LXQt, Budgie and Deepin have it built in. XFCE needs the \"Status Tray Plugin\" (or Notification Area) on a panel. GNOME needs the \"AppIndicator and KStatusNotifierItem Support\" extension. Window managers need a bar with a tray, such as waybar, polybar or tint2.");
@@ -4254,12 +4351,19 @@ impl eframe::App for FinanceGuiApp {
             && self.tray.online.load(Ordering::SeqCst)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.window_hidden = true;
-            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                // Wayland apps cannot hide their own window; minimizing is the closest thing.
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            self.hide_to_tray(ctx);
+        }
+        // Started at login (--autostart): go to the tray once its icon is up. The tray may
+        // start a few seconds after Cashdays, so keep checking for a while.
+        if let Some(until) = self.start_in_tray_until {
+            if self.tray.online.load(Ordering::SeqCst) {
+                self.start_in_tray_until = None;
+                self.hide_to_tray(ctx);
+            } else if std::time::Instant::now() >= until {
+                // No tray: keep the window, since closing it would quit.
+                self.start_in_tray_until = None;
             } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
         self.poll_external_change();
@@ -4319,6 +4423,7 @@ pub fn run_gui(
     cfg: FinanceConfig,
     today: CivilDate,
     today_fixed: bool,
+    start_in_tray: bool,
 ) -> Result<(), String> {
     crate::desktop_reminders::spawn_notifier(config_path.clone(), if today_fixed { Some(today) } else { None });
     let options = eframe::NativeOptions {
@@ -4333,6 +4438,10 @@ pub fn run_gui(
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut app = FinanceGuiApp::new(config_path, cfg, today);
             app.today_fixed = today_fixed;
+            if start_in_tray {
+                app.start_in_tray_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(20));
+            }
             crate::desktop_reminders::spawn_tray(cc.egui_ctx.clone(), app.tray.clone());
             Ok(Box::new(app))
         }),
@@ -5325,5 +5434,71 @@ mod v017_tests {
         let line = crate::reminders::summary_line(&five, app.today);
         assert!(line.contains("Bill 2") && !line.contains("Bill 3") && line.ends_with("+2 more"), "{line}");
         println!("Banner with 5 bills: {line}");
+    }
+
+    #[test]
+    fn start_when_the_computer_starts_checkbox_writes_and_removes_the_autostart_file() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(FinanceConfig::default());
+        // A scratch folder instead of the real ~/.config/autostart.
+        let dir = std::env::temp_dir().join(format!("cashdays_gui_autostart_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("autostart").join("io.github.Triqstr.Cashdays.desktop");
+        app.autostart_file = Some(file.clone());
+        app.autostart_on = false;
+        app.tab = Tab::Settings;
+        let data_before = app.cfg.clone();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(has(&texts, "Starting Cashdays"));
+        let label = "Start Cashdays when the computer starts";
+
+        click(&ctx, &mut app, find(&texts, label).center(), draw);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let exec = text.lines().find(|l| l.starts_with("Exec=")).unwrap().to_string();
+        println!("Ticked it: on = {}, the autostart file has {exec}", app.autostart_on);
+        assert!(app.autostart_on && exec.ends_with(" --autostart"));
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(texts.iter().any(|(t, _)| t.starts_with("Cashdays will start when you log in")));
+
+        click(&ctx, &mut app, find(&texts, label).center(), draw);
+        println!("Unticked it: on = {}, file still there: {}", app.autostart_on, file.exists());
+        assert!(!app.autostart_on && !file.exists());
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(has(&texts, "Cashdays will not start by itself."));
+
+        assert!(app.cfg == data_before, "the setting is the file, not the data file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_when_the_computer_starts_shows_a_problem_instead_of_failing_quietly() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(FinanceConfig::default());
+        // A plain file where the autostart folder should be: the write must fail.
+        let dir = std::env::temp_dir().join(format!("cashdays_gui_autostart_bad_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("autostart"), "not a folder").unwrap();
+        app.autostart_file = Some(dir.join("autostart").join("io.github.Triqstr.Cashdays.desktop"));
+        app.autostart_on = false;
+        app.tab = Tab::Settings;
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Start Cashdays when the computer starts").center(), draw);
+        println!("Folder can't be made: on = {}, note: {}", app.autostart_on, app.autostart_note);
+        assert!(!app.autostart_on, "the box goes back to off");
+        assert!(app.autostart_note.starts_with("Could not change it:"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn without_an_autostart_folder_the_setting_is_greyed_out() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(FinanceConfig::default());
+        app.autostart_file = None;
+        let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_settings_tab);
+        assert!(has(&texts, "Not available here: no autostart folder was found."));
+        println!("No autostart folder: the box is greyed out with a note");
     }
 }

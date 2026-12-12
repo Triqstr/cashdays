@@ -1,4 +1,6 @@
 #[cfg(feature = "desktop")]
+mod autostart;
+#[cfg(feature = "desktop")]
 mod desktop_reminders;
 #[cfg(feature = "desktop")]
 mod features;
@@ -69,6 +71,8 @@ fn print_help() {
     println!("  balance [--days N] [--all-days] [--today YYYY-MM-DD]");
     println!("  cal [YYYY MM] [--today YYYY-MM-DD]");
     println!("  guide [all|monthly|fixed|yearly|biweekly]");
+    println!("\nWindow options:");
+    println!("  --autostart                  Start hidden in the system tray (used at login)");
 }
 
 fn main() {
@@ -87,11 +91,14 @@ fn run() -> Result<(), String> {
     let mut show_all_days = false;
     let mut force_cli = false;
     let mut today_fixed = false;
+    // Started by the desktop at login: go straight to the tray.
+    let mut start_in_tray = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--cli" => force_cli = true,
+            "--autostart" => start_in_tray = true,
             "--today" => {
                 today_fixed = true;
                 i += 1;
@@ -143,11 +150,11 @@ fn run() -> Result<(), String> {
     if positional.is_empty() && !force_cli {
         #[cfg(feature = "desktop")]
         {
-            return gui::run_gui(config_path, cfg, today, today_fixed);
+            return gui::run_gui(config_path, cfg, today, today_fixed, start_in_tray);
         }
         #[cfg(not(feature = "desktop"))]
         {
-            let _ = (today_fixed, &config_path);
+            let _ = (today_fixed, &config_path, start_in_tray);
             return Err(
                 "This build has no desktop window. Give a command: balance, cal or guide (see --help)."
                     .to_string(),
