@@ -207,16 +207,34 @@ pub fn spawn_tray(ctx: eframe::egui::Context, shared: std::sync::Arc<TrayShared>
         use ksni::blocking::TrayMethods;
         let tray = CashdaysTray {
             shared: shared.clone(),
-            ctx,
+            ctx: ctx.clone(),
             icon: tray_icon(),
         };
         // Inside a Flatpak the app may not own the usual D-Bus name.
         let sandboxed = std::path::Path::new("/.flatpak-info").exists();
-        if let Ok(handle) = tray.disable_dbus_name(sandboxed).spawn() {
-            shared.online.store(true, Ordering::SeqCst);
-            let _keep_alive = &handle;
-            loop {
-                std::thread::sleep(Duration::from_secs(3600));
+        // At login Cashdays often starts before the panel's tray is ready, and then the tray
+        // can't be reached yet. Keep trying (often at first, then now and then), so the icon
+        // appears as soon as the tray does. Until then closing the window quits, as before.
+        let mut tray = Some(tray);
+        let started = Instant::now();
+        loop {
+            let Some(t) = tray.take() else { return };
+            match t.disable_dbus_name(sandboxed).spawn() {
+                Ok(handle) => {
+                    shared.online.store(true, Ordering::SeqCst);
+                    let _keep_alive = &handle;
+                    loop {
+                        std::thread::sleep(Duration::from_secs(3600));
+                    }
+                }
+                Err(_) => {
+                    std::thread::sleep(tray_retry_delay(started.elapsed()));
+                    tray = Some(CashdaysTray {
+                        shared: shared.clone(),
+                        ctx: ctx.clone(),
+                        icon: tray_icon(),
+                    });
+                }
             }
         }
     });
@@ -226,3 +244,26 @@ pub fn spawn_tray(ctx: eframe::egui::Context, shared: std::sync::Arc<TrayShared>
     }
 }
 
+/// How long to wait before trying the tray again: every 2 seconds for the first 2 minutes
+/// after start (the panel is usually still loading at login), then every 30 seconds.
+pub fn tray_retry_delay(since_start: Duration) -> Duration {
+    if since_start < Duration::from_secs(120) {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(30)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tray_is_tried_again_until_it_is_ready() {
+        for (secs, want) in [(0, 2), (10, 2), (119, 2), (120, 30), (3600, 30)] {
+            let got = tray_retry_delay(Duration::from_secs(secs)).as_secs();
+            println!("{secs:>5} s after start: next try in {got} s");
+            assert_eq!(got, want);
+        }
+    }
+}

@@ -175,6 +175,47 @@ fn tx_cell(ui: &mut egui::Ui, text: egui::RichText, selected: bool) -> egui::Res
     )
 }
 
+/// Going to the tray when started at login (--autostart).
+///
+/// eframe keeps a new window hidden until its first frame is drawn and then shows it, so
+/// hiding it during the first frame does nothing: eframe shows it again right after. That is
+/// why the window waits `SETTLE` before it hides. The tray may also start a few seconds after
+/// Cashdays at login, so it keeps checking until `GIVE_UP`; with no tray by then, the window
+/// stays open, because closing it would quit.
+#[derive(Clone, Copy, Debug)]
+struct StartInTray {
+    started: std::time::Instant,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StartInTrayStep {
+    Wait,
+    Hide,
+    GiveUp,
+}
+
+impl StartInTray {
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
+    const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(30);
+
+    fn new(started: std::time::Instant) -> Self {
+        Self { started }
+    }
+
+    fn step(&self, now: std::time::Instant, tray_online: bool) -> StartInTrayStep {
+        let waited = now.saturating_duration_since(self.started);
+        if waited < Self::SETTLE {
+            StartInTrayStep::Wait
+        } else if tray_online {
+            StartInTrayStep::Hide
+        } else if waited >= Self::GIVE_UP {
+            StartInTrayStep::GiveUp
+        } else {
+            StartInTrayStep::Wait
+        }
+    }
+}
+
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
     Balances,
@@ -348,9 +389,8 @@ pub struct FinanceGuiApp {
     autostart_on: bool,
     /// What happened the last time the checkbox was clicked (shown under it).
     autostart_note: String,
-    /// Started at login with --autostart: hide the window as soon as the tray icon is up.
-    /// If no tray shows up by this time, the window stays open (closing would quit).
-    start_in_tray_until: Option<std::time::Instant>,
+    /// Started at login with --autostart: hide the window once the tray icon is up.
+    start_in_tray: Option<StartInTray>,
 }
 
 impl FinanceGuiApp {
@@ -496,7 +536,7 @@ impl FinanceGuiApp {
             autostart_file: None,
             autostart_on: false,
             autostart_note: String::new(),
-            start_in_tray_until: None,
+            start_in_tray: None,
         };
         let mut app = app;
         app.autostart_file = crate::autostart::autostart_file();
@@ -4355,15 +4395,18 @@ impl eframe::App for FinanceGuiApp {
         }
         // Started at login (--autostart): go to the tray once its icon is up. The tray may
         // start a few seconds after Cashdays, so keep checking for a while.
-        if let Some(until) = self.start_in_tray_until {
-            if self.tray.online.load(Ordering::SeqCst) {
-                self.start_in_tray_until = None;
-                self.hide_to_tray(ctx);
-            } else if std::time::Instant::now() >= until {
+        if let Some(plan) = self.start_in_tray {
+            let online = self.tray.online.load(Ordering::SeqCst);
+            match plan.step(std::time::Instant::now(), online) {
+                StartInTrayStep::Hide => {
+                    self.start_in_tray = None;
+                    self.hide_to_tray(ctx);
+                }
                 // No tray: keep the window, since closing it would quit.
-                self.start_in_tray_until = None;
-            } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                StartInTrayStep::GiveUp => self.start_in_tray = None,
+                StartInTrayStep::Wait => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250))
+                }
             }
         }
         self.poll_external_change();
@@ -4439,8 +4482,7 @@ pub fn run_gui(
             let mut app = FinanceGuiApp::new(config_path, cfg, today);
             app.today_fixed = today_fixed;
             if start_in_tray {
-                app.start_in_tray_until =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(20));
+                app.start_in_tray = Some(StartInTray::new(std::time::Instant::now()));
             }
             crate::desktop_reminders::spawn_tray(cc.egui_ctx.clone(), app.tray.clone());
             Ok(Box::new(app))
@@ -5500,5 +5542,28 @@ mod v017_tests {
         let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_settings_tab);
         assert!(has(&texts, "Not available here: no autostart folder was found."));
         println!("No autostart folder: the box is greyed out with a note");
+    }
+
+    #[test]
+    fn started_at_login_it_waits_for_the_window_to_be_shown_before_going_to_the_tray() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let plan = StartInTray::new(t0);
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // (milliseconds after start, tray icon up?, what happens)
+        let cases = [
+            (0, true, StartInTrayStep::Wait),      // first frame: eframe would show it again
+            (500, true, StartInTrayStep::Wait),
+            (1500, true, StartInTrayStep::Hide),   // settled, tray is up: go to the tray
+            (1500, false, StartInTrayStep::Wait),  // tray not up yet (still logging in)
+            (12_000, false, StartInTrayStep::Wait),
+            (12_000, true, StartInTrayStep::Hide), // tray came up late: still goes to the tray
+            (30_000, false, StartInTrayStep::GiveUp), // no tray at all: keep the window
+        ];
+        for (ms, online, want) in cases {
+            let got = plan.step(at(ms), online);
+            println!("{:>6} ms after start, tray up: {online:<5} -> {got:?}", ms);
+            assert_eq!(got, want, "{ms} ms, tray {online}");
+        }
     }
 }
