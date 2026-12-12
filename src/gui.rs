@@ -3744,6 +3744,14 @@ impl FinanceGuiApp {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Bill reminders and the system tray").strong());
                 ui.label("From the day before a bill is due, a red line appears at the top of Cashdays and stays there until you click Dismiss (or mark the bill cleared on the Transactions tab). While it is showing, Cashdays also sends a desktop notification right away and then every hour. Dismissing the line stops the notifications. Reminders cover all withdrawals: fixed, yearly, quarterly, semiannual and biweekly payments and One-Off withdrawals. Deposits and transfers never remind. Only bills from the day this feature first ran onward are included.");
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("When several bills are waiting").strong());
+                ui.label("• The red line names the 3 oldest bills, then says \"+N more\". A newer bill can be counted in \"+N more\" without its name showing; click Transactions on the line to see them all.");
+                ui.label("• A bill that joins the line while others are already showing does not get its own notification. It is included in the next hourly one.");
+                ui.label("• Dismiss clears every bill on the line at once. To remove just one, mark it cleared on the Transactions tab.");
+                ui.label("• A bill you never dismiss or clear leaves the line by itself 30 days after its due date.");
+                ui.label("• If you change the name or amount of a bill you already dismissed, Cashdays treats it as a different bill and its reminder comes back.");
+                ui.add_space(4.0);
                 ui.label("Cashdays must be running to remind you. Closing the window hides it in the system tray when your desktop has a tray; right-click the tray icon for Show or Quit. Without a tray, closing the window quits as before.");
                 ui.collapsing("Which desktops are supported?", |ui| {
                     ui.label("Notifications work on any desktop that has a notification service, which is nearly all of them: XFCE, KDE Plasma, GNOME, Cinnamon, MATE, LXQt, LXDE, Budgie, Pantheon, Deepin, and window managers that run a notification daemon such as dunst, mako or xfce4-notifyd.");
@@ -5270,5 +5278,52 @@ mod v017_tests {
         println!("{later}");
         assert!(later.contains("Updated: 2026-12-09"), "{later}");
         assert!(later.contains("BALANCE TODAY"), "{later}");
+    }
+
+    #[test]
+    fn quick_references_explain_what_happens_with_several_waiting_bills() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(FinanceConfig::default());
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_rules_and_guides_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Quick References").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let section = find(&texts, "Bill reminders and the system tray").min.y;
+        let heading = find(&texts, "When several bills are waiting").min.y;
+        let tray = texts
+            .iter()
+            .find(|(t, _)| t.starts_with("Cashdays must be running to remind you"))
+            .expect("tray paragraph drawn")
+            .1
+            .min
+            .y;
+        assert!(section < heading && heading < tray, "the new part sits inside the reminders section");
+        for start in [
+            "• The red line names the 3 oldest bills",
+            "• A bill that joins the line while others are already showing",
+            "• Dismiss clears every bill on the line at once",
+            "• A bill you never dismiss or clear leaves the line by itself 30 days",
+            "• If you change the name or amount of a bill you already dismissed",
+        ] {
+            let (t, r) = texts
+                .iter()
+                .find(|(t, _)| t.starts_with(start))
+                .unwrap_or_else(|| panic!("\"{start}\" was not drawn"));
+            assert!(r.min.y > heading && r.min.y < tray, "\"{start}\" is under the heading");
+            println!("{t}");
+        }
+        // The numbers in the text match the reminder code.
+        assert_eq!(crate::reminders::summary_line(&[], app.today), "");
+        let five: Vec<crate::reminders::DueBill> = (0..5)
+            .map(|i| crate::reminders::DueBill {
+                date: app.today,
+                name: format!("Bill {i}"),
+                amount: 100,
+                key: format!("k{i}"),
+            })
+            .collect();
+        let line = crate::reminders::summary_line(&five, app.today);
+        assert!(line.contains("Bill 2") && !line.contains("Bill 3") && line.ends_with("+2 more"), "{line}");
+        println!("Banner with 5 bills: {line}");
     }
 }
