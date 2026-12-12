@@ -391,7 +391,51 @@ pub struct FinanceGuiApp {
     autostart_note: String,
     /// Started at login with --autostart: hide the window once the tray icon is up.
     start_in_tray: Option<StartInTray>,
+    /// The window's size and position the last time it was neither maximized nor minimized.
+    normal_place: Option<WindowPlace>,
+    /// Set when the window was hidden to the tray: how to put it back when it is shown.
+    hidden_place: Option<HiddenPlace>,
+    /// After coming back from the tray maximized: the steps still to do (see `window_shown`).
+    restore: Option<Restore>,
 }
+
+/// Putting a maximized window back after the tray, one step at a time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Restore {
+    /// The size and place un-maximize should go back to.
+    normal: WindowPlace,
+    /// The next step: `SetNormalSize`, then `Maximize`.
+    next: RestoreStep,
+    /// When to do it.
+    at: std::time::Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestoreStep {
+    SetNormalSize,
+    Maximize,
+}
+
+/// Size (and position, when the desktop tells it) of the window when it isn't maximized.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowPlace {
+    size: egui::Vec2,
+    pos: Option<egui::Pos2>,
+}
+
+/// How the window looked when it went to the tray.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HiddenPlace {
+    maximized: bool,
+    normal: Option<WindowPlace>,
+}
+
+/// Size the main window opens at. Also used to un-maximize to when no other size is known.
+const WINDOW_SIZE: [f32; 2] = [1100.0, 750.0];
+
+/// Wait between the steps of putting a maximized window back, so the window manager has
+/// finished one step before the next.
+const RESTORE_STEP: std::time::Duration = std::time::Duration::from_millis(150);
 
 impl FinanceGuiApp {
     pub fn new(config_path: String, mut cfg: FinanceConfig, today: CivilDate) -> Self {
@@ -537,6 +581,9 @@ impl FinanceGuiApp {
             autostart_on: false,
             autostart_note: String::new(),
             start_in_tray: None,
+            normal_place: None,
+            hidden_place: None,
+            restore: None,
         };
         let mut app = app;
         app.autostart_file = crate::autostart::autostart_file();
@@ -2432,11 +2479,97 @@ impl FinanceGuiApp {
 
     /// Hides the window to the tray (minimizes on Wayland, where apps can't hide themselves).
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.hide_window(ctx, std::env::var_os("WAYLAND_DISPLAY").is_some());
+    }
+
+    fn hide_window(&mut self, ctx: &egui::Context, wayland: bool) {
         self.window_hidden = true;
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if wayland {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         } else {
+            // A hidden window loses its maximized state: the window manager forgets it, and
+            // the full-screen size becomes the size un-maximize goes back to. Remember both,
+            // so `window_shown` can put them back.
+            let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+            self.hidden_place = Some(HiddenPlace {
+                maximized,
+                normal: self.normal_place,
+            });
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
+
+    /// The window came back from the tray. If it was maximized, the window manager (XFCE,
+    /// for one) still knows it is maximized but has taken the full-screen size as the size
+    /// to un-maximize to. Three steps fix that, a moment apart:
+    /// 1. un-maximize (here): goes to that full-screen size, so nothing seems to change;
+    /// 2. set the normal size: allowed now, because the window isn't maximized;
+    /// 3. maximize again: the window manager now keeps the normal size to go back to.
+    /// Steps 2 and 3 are done by `finish_window_restore`.
+    fn window_shown(&mut self, ctx: &egui::Context, now: std::time::Instant) {
+        self.window_hidden = false;
+        let Some(place) = self.hidden_place.take() else { return };
+        if !place.maximized {
+            return;
+        }
+        let normal = place.normal.unwrap_or(WindowPlace {
+            size: egui::Vec2::from(WINDOW_SIZE),
+            pos: None,
+        });
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+        self.restore = Some(Restore {
+            normal,
+            next: RestoreStep::SetNormalSize,
+            at: now + RESTORE_STEP,
+        });
+        ctx.request_repaint_after(RESTORE_STEP);
+    }
+
+    /// Steps 2 and 3 of `window_shown`, each once its wait is over.
+    fn finish_window_restore(&mut self, ctx: &egui::Context, now: std::time::Instant) {
+        let Some(restore) = self.restore else { return };
+        if now < restore.at {
+            ctx.request_repaint_after(restore.at - now);
+            return;
+        }
+        match restore.next {
+            RestoreStep::SetNormalSize => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(restore.normal.size));
+                if let Some(pos) = restore.normal.pos {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                }
+                self.restore = Some(Restore {
+                    next: RestoreStep::Maximize,
+                    at: now + RESTORE_STEP,
+                    ..restore
+                });
+                ctx.request_repaint_after(RESTORE_STEP);
+            }
+            RestoreStep::Maximize => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                self.restore = None;
+            }
+        }
+    }
+
+    /// Remembers the window's size and position while it is shown normally (not maximized,
+    /// minimized or hidden), for un-maximizing after the tray.
+    fn track_window_place(&mut self, ctx: &egui::Context) {
+        if self.window_hidden || self.restore.is_some() {
+            return;
+        }
+        let (inner, outer, maximized, minimized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.inner_rect, v.outer_rect, v.maximized, v.minimized)
+        });
+        if maximized == Some(true) || minimized == Some(true) {
+            return;
+        }
+        if let Some(inner) = inner {
+            self.normal_place = Some(WindowPlace {
+                size: inner.size(),
+                pos: outer.map(|o| o.min),
+            });
         }
     }
 
@@ -4365,8 +4498,9 @@ impl eframe::App for FinanceGuiApp {
         ctx.request_repaint_after(std::time::Duration::from_secs(30));
 
         // Tray: show / quit requests, and closing the window hides it while a tray icon exists.
+        let now = std::time::Instant::now();
         if self.tray.show_requested.swap(false, Ordering::SeqCst) {
-            self.window_hidden = false;
+            self.window_shown(ctx, now);
             // Opening the window from the tray counts as opening Cashdays.
             self.refresh_phone_file();
         }
@@ -4378,6 +4512,8 @@ impl eframe::App for FinanceGuiApp {
             self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        self.finish_window_restore(ctx, now);
+        self.track_window_place(ctx);
         // Closing the window (to the tray or for real) saves anything not saved yet, and
         // refreshes the phone file.
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -4488,13 +4624,18 @@ pub fn run_gui(
     today: CivilDate,
     today_fixed: bool,
     start_in_tray: bool,
+    instance: Option<InstanceGuard>,
 ) -> Result<(), String> {
     crate::desktop_reminders::spawn_notifier(config_path.clone(), if today_fixed { Some(today) } else { None });
+    // Answers Cashdays started again later (see single_instance.rs). `instance` itself
+    // stays here until the window closes; dropping it then removes the socket file.
+    #[cfg(unix)]
+    let server = instance.as_ref().and_then(|g| g.server().ok());
     let options = eframe::NativeOptions {
-        viewport: window_setup([1100.0, 750.0]),
+        viewport: window_setup(WINDOW_SIZE),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "Cashdays",
         options,
         Box::new(move |cc| {
@@ -4506,11 +4647,31 @@ pub fn run_gui(
                 app.start_in_tray = Some(StartInTray::new(std::time::Instant::now()));
             }
             crate::desktop_reminders::spawn_tray(cc.egui_ctx.clone(), app.tray.clone());
+            #[cfg(unix)]
+            if let Some(server) = server {
+                let ctx = cc.egui_ctx.clone();
+                let shared = app.tray.clone();
+                server.serve(move |request| {
+                    // Started from the menu: bring the window up. Started at login while
+                    // already running: leave the window as it is.
+                    if request == finance_cal::single_instance::Request::Show {
+                        crate::desktop_reminders::show_window(&ctx, &shared);
+                    }
+                });
+            }
             Ok(Box::new(app))
         }),
     )
-    .map_err(|e| format!("GUI error: {e}"))
+    .map_err(|e| format!("GUI error: {e}"));
+    drop(instance);
+    result
 }
+
+/// What `main` passes in when this Cashdays is the only one running (see single_instance.rs).
+#[cfg(unix)]
+pub type InstanceGuard = finance_cal::single_instance::Guard;
+#[cfg(not(unix))]
+pub type InstanceGuard = ();
 
 /// A small window for start-up problems when there is no terminal to print to (started from
 /// the desktop menu or Flatpak). It shows the message and, for a file from a newer version,
@@ -5629,5 +5790,184 @@ mod window_icon_tests {
         // The size each window opened at before is unchanged.
         assert_eq!(window_setup([1100.0, 750.0]).inner_size, Some(egui::vec2(1100.0, 750.0)));
         assert_eq!(window_setup([580.0, 320.0]).inner_size, Some(egui::vec2(580.0, 320.0)));
+    }
+}
+
+/// Tests for coming back from the tray maximized. After the tray, the window could not be
+/// un-maximized: hiding it made the window manager forget it was maximized, and the
+/// full-screen size became its "normal" size.
+#[cfg(test)]
+mod tray_window_tests {
+    use super::*;
+    use egui::ViewportCommand as Cmd;
+    use std::time::{Duration, Instant};
+
+    fn make_app() -> FinanceGuiApp {
+        let dir = std::env::temp_dir().join(format!("cashdays_traywin_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("finance_config.json").to_string_lossy().into_owned();
+        FinanceGuiApp::new(path, FinanceConfig::default(), CivilDate::new(2026, 12, 12).unwrap())
+    }
+
+    /// What the desktop reports about the window this frame.
+    fn window(size: [f32; 2], pos: [f32; 2], maximized: bool) -> egui::ViewportInfo {
+        let min = egui::pos2(pos[0], pos[1]);
+        egui::ViewportInfo {
+            inner_rect: Some(egui::Rect::from_min_size(min + egui::vec2(0.0, 30.0), size.into())),
+            outer_rect: Some(egui::Rect::from_min_size(min, egui::vec2(size[0], size[1] + 30.0))),
+            maximized: Some(maximized),
+            minimized: Some(false),
+            ..Default::default()
+        }
+    }
+
+    /// Runs one frame with the window as `info` and returns the commands sent to it.
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut FinanceGuiApp,
+        info: egui::ViewportInfo,
+        mut body: impl FnMut(&mut FinanceGuiApp, &egui::Context),
+    ) -> Vec<Cmd> {
+        let mut input = egui::RawInput::default();
+        input.viewports.insert(egui::ViewportId::ROOT, info);
+        let out = ctx.run(input, |ctx| body(app, ctx));
+        out.viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.commands.clone())
+            .unwrap_or_default()
+    }
+
+    fn describe(cmds: &[Cmd]) -> String {
+        if cmds.is_empty() {
+            return "(nothing)".into();
+        }
+        cmds.iter()
+            .map(|c| match c {
+                Cmd::Visible(v) => format!("{} window", if *v { "show" } else { "hide" }),
+                Cmd::Minimized(m) => format!("minimize {m}"),
+                Cmd::Maximized(m) => format!("maximize {m}"),
+                Cmd::InnerSize(s) => format!("size {:.0}x{:.0}", s.x, s.y),
+                Cmd::OuterPosition(p) => format!("move to {:.0},{:.0}", p.x, p.y),
+                other => format!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    #[test]
+    fn a_maximized_window_comes_back_maximized_and_can_be_unmaximized() {
+        let ctx = egui::Context::default();
+        let mut app = make_app();
+        let normal = window([900.0, 600.0], [50.0, 40.0], false);
+        let full = window([1920.0, 1050.0], [0.0, 0.0], true);
+
+        // Used at 900x600, then maximized.
+        frame(&ctx, &mut app, normal.clone(), |a, c| a.track_window_place(c));
+        frame(&ctx, &mut app, full.clone(), |a, c| a.track_window_place(c));
+        println!("Normal size remembered while maximized: {:?}", app.normal_place);
+        assert_eq!(app.normal_place.unwrap().size, egui::vec2(900.0, 600.0));
+
+        // Closed to the tray while maximized (X11).
+        let cmds = frame(&ctx, &mut app, full.clone(), |a, c| a.hide_window(c, false));
+        println!("Close to tray (maximized):  {}", describe(&cmds));
+        assert_eq!(cmds, vec![Cmd::Visible(false)]);
+
+        // Shown again. As on XFCE, the window manager still says "maximized", but would
+        // un-maximize to the full-screen size. Step 1: un-maximize.
+        let t0 = Instant::now();
+        let back = window([1920.0, 1050.0], [0.0, 0.0], true);
+        let log = |ms: u64, cmds: &[Cmd]| println!("{ms:>4} ms after showing:  {}", describe(cmds));
+        let cmds = frame(&ctx, &mut app, back.clone(), |a, c| {
+            a.window_shown(c, t0);
+            a.finish_window_restore(c, t0);
+            a.track_window_place(c);
+        });
+        log(0, &cmds);
+        assert_eq!(cmds, vec![Cmd::Maximized(false)]);
+
+        // Not yet time for step 2. The window is full size and not maximized now, which
+        // must not be taken as its normal size.
+        let full_unmaximized = window([1920.0, 1050.0], [0.0, 0.0], false);
+        let cmds = frame(&ctx, &mut app, full_unmaximized.clone(), |a, c| {
+            a.finish_window_restore(c, t0 + Duration::from_millis(100));
+            a.track_window_place(c);
+        });
+        log(100, &cmds);
+        assert!(cmds.is_empty());
+        assert_eq!(app.normal_place.unwrap().size, egui::vec2(900.0, 600.0), "full size not taken as normal");
+
+        // Step 2: the normal size and place.
+        let cmds = frame(&ctx, &mut app, full_unmaximized, |a, c| {
+            a.finish_window_restore(c, t0 + RESTORE_STEP)
+        });
+        log(150, &cmds);
+        assert_eq!(
+            cmds,
+            vec![Cmd::InnerSize(egui::vec2(900.0, 600.0)), Cmd::OuterPosition(egui::pos2(50.0, 40.0))]
+        );
+
+        // Step 3: maximize again. Un-maximize now goes back to 900x600.
+        let t1 = t0 + RESTORE_STEP;
+        let cmds = frame(&ctx, &mut app, normal.clone(), |a, c| {
+            a.finish_window_restore(c, t1 + Duration::from_millis(100))
+        });
+        log(250, &cmds);
+        assert!(cmds.is_empty());
+        let cmds = frame(&ctx, &mut app, normal.clone(), |a, c| {
+            a.finish_window_restore(c, t1 + RESTORE_STEP);
+            a.track_window_place(c);
+        });
+        log(300, &cmds);
+        assert_eq!(cmds, vec![Cmd::Maximized(true)]);
+        assert!(app.restore.is_none() && !app.window_hidden);
+        let cmds = frame(&ctx, &mut app, full, |a, c| a.finish_window_restore(c, t1 + Duration::from_secs(5)));
+        assert!(cmds.is_empty(), "nothing more after that");
+    }
+
+    #[test]
+    fn a_window_that_was_not_maximized_comes_back_unchanged() {
+        let ctx = egui::Context::default();
+        let mut app = make_app();
+        let normal = window([900.0, 600.0], [50.0, 40.0], false);
+        frame(&ctx, &mut app, normal.clone(), |a, c| a.track_window_place(c));
+        let cmds = frame(&ctx, &mut app, normal.clone(), |a, c| a.hide_window(c, false));
+        println!("Close to tray (not maximized): {}", describe(&cmds));
+        let t0 = Instant::now();
+        let cmds = frame(&ctx, &mut app, normal.clone(), |a, c| {
+            a.window_shown(c, t0);
+            a.finish_window_restore(c, t0 + Duration::from_secs(1));
+        });
+        println!("Shown again:                   {}", describe(&cmds));
+        assert!(cmds.is_empty(), "nothing to fix");
+    }
+
+    #[test]
+    fn maximized_before_any_normal_size_was_seen_unmaximizes_to_the_opening_size() {
+        // For example started maximized by the window manager.
+        let ctx = egui::Context::default();
+        let mut app = make_app();
+        let full = window([1920.0, 1050.0], [0.0, 0.0], true);
+        frame(&ctx, &mut app, full.clone(), |a, c| a.track_window_place(c));
+        frame(&ctx, &mut app, full.clone(), |a, c| a.hide_window(c, false));
+        let t0 = Instant::now();
+        frame(&ctx, &mut app, full.clone(), |a, c| a.window_shown(c, t0));
+        let cmds = frame(&ctx, &mut app, full, |a, c| a.finish_window_restore(c, t0 + RESTORE_STEP));
+        println!("Never seen un-maximized, step 2: {}", describe(&cmds));
+        assert_eq!(cmds, vec![Cmd::InnerSize(egui::Vec2::from(WINDOW_SIZE))]);
+    }
+
+    #[test]
+    fn on_wayland_the_window_is_minimized_as_before() {
+        let ctx = egui::Context::default();
+        let mut app = make_app();
+        let full = window([1920.0, 1050.0], [0.0, 0.0], true);
+        let cmds = frame(&ctx, &mut app, full, |a, c| a.hide_window(c, true));
+        println!("Close to tray on Wayland: {}", describe(&cmds));
+        assert_eq!(cmds, vec![Cmd::Minimized(true)]);
+        let cmds = frame(&ctx, &mut app, window([1920.0, 1050.0], [0.0, 0.0], true), |a, c| {
+            a.window_shown(c, Instant::now())
+        });
+        println!("Shown again on Wayland:   {}", describe(&cmds));
+        assert!(cmds.is_empty());
     }
 }

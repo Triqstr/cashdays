@@ -125,7 +125,34 @@ fn run() -> Result<(), String> {
     // start-up problems are also shown in a small window, not only printed.
     let window_mode = positional.is_empty() && !force_cli && cfg!(feature = "desktop");
 
-    let loaded = resolve_config_path()
+    let resolved = resolve_config_path();
+
+    // Only one window per data folder: if Cashdays is already running (often hidden in the
+    // tray), ask it to show its window and stop here. Checked before the data file is read,
+    // so this copy never touches it.
+    #[cfg(all(feature = "desktop", unix))]
+    let instance = match (&resolved, window_mode) {
+        (Ok(path), true) => {
+            use finance_cal::single_instance::{claim, Claim, Request};
+            let dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
+            let request = if start_in_tray { Request::StayHidden } else { Request::Show };
+            match claim(dir, request) {
+                Claim::AlreadyRunning => {
+                    if start_in_tray {
+                        println!("Cashdays is already running.");
+                    } else {
+                        println!("Cashdays is already running; its window was brought up.");
+                    }
+                    return Ok(());
+                }
+                Claim::First(guard) => Some(guard),
+                Claim::Unchecked => None,
+            }
+        }
+        _ => None,
+    };
+
+    let loaded = resolved
         .map_err(rules::ConfigError::Other)
         .and_then(|path| {
             storage::load_or_init_config(&path).map(|(cfg, notes)| (path, cfg, notes))
@@ -135,6 +162,10 @@ fn run() -> Result<(), String> {
         Err(err) => {
             #[cfg(feature = "desktop")]
             if window_mode {
+                // The error window can't show anything for a later start: let that one
+                // start (and show the problem) instead of waiting on this one.
+                #[cfg(unix)]
+                drop(instance);
                 eprintln!("Error: {err}");
                 gui::show_startup_error(&err);
                 std::process::exit(1);
@@ -150,7 +181,9 @@ fn run() -> Result<(), String> {
     if positional.is_empty() && !force_cli {
         #[cfg(feature = "desktop")]
         {
-            return gui::run_gui(config_path, cfg, today, today_fixed, start_in_tray);
+            #[cfg(not(unix))]
+            let instance = None;
+            return gui::run_gui(config_path, cfg, today, today_fixed, start_in_tray, instance);
         }
         #[cfg(not(feature = "desktop"))]
         {

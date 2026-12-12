@@ -8,4 +8,6 @@ pub mod ledger;
 pub mod money;
 pub mod reminders;
 pub mod rules;
+#[cfg(unix)]
+pub mod single_instance;
 pub mod storage;

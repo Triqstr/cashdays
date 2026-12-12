@@ -131,17 +131,20 @@ struct CashdaysTray {
     icon: Vec<ksni::Icon>,
 }
 
+/// Brings the window back from the tray (or to the front). Used by the tray icon and when
+/// Cashdays is started a second time.
+pub fn show_window(ctx: &eframe::egui::Context, shared: &TrayShared) {
+    shared.show_requested.store(true, Ordering::SeqCst);
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+    ctx.request_repaint();
+}
+
 #[cfg(target_os = "linux")]
 impl CashdaysTray {
     fn request_show(&self) {
-        self.shared.show_requested.store(true, Ordering::SeqCst);
-        self.ctx
-            .send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-        self.ctx
-            .send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
-        self.ctx
-            .send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
-        self.ctx.request_repaint();
+        show_window(&self.ctx, &self.shared);
     }
 
     fn request_quit(&self) {
