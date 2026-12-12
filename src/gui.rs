@@ -4461,6 +4461,27 @@ impl eframe::App for FinanceGuiApp {
     }
 }
 
+/// The Cashdays icon (cashdays.png) for the window: the title bar's corner button, the
+/// taskbar and Alt+Tab. Without it the window manager draws a blank placeholder there.
+fn window_icon() -> Option<std::sync::Arc<egui::IconData>> {
+    eframe::icon_data::from_png_bytes(include_bytes!("../cashdays.png"))
+        .ok()
+        .map(std::sync::Arc::new)
+}
+
+/// Size, icon and app id shared by the main window and the start-up error window.
+/// The app id matches the .desktop file the Flatpak installs: Wayland desktops find the
+/// window's icon through it, because Wayland ignores an icon set by the app itself.
+fn window_setup(size: [f32; 2]) -> egui::ViewportBuilder {
+    let setup = egui::ViewportBuilder::default()
+        .with_inner_size(size)
+        .with_app_id(crate::autostart::APP_ID);
+    match window_icon() {
+        Some(icon) => setup.with_icon(icon),
+        None => setup,
+    }
+}
+
 pub fn run_gui(
     config_path: String,
     cfg: FinanceConfig,
@@ -4470,7 +4491,7 @@ pub fn run_gui(
 ) -> Result<(), String> {
     crate::desktop_reminders::spawn_notifier(config_path.clone(), if today_fixed { Some(today) } else { None });
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
+        viewport: window_setup([1100.0, 750.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -4511,9 +4532,7 @@ pub fn show_startup_error(error: &ConfigError) {
         ));
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([580.0, 320.0])
-            .with_title("Cashdays can't open your data"),
+        viewport: window_setup([580.0, 320.0]).with_title("Cashdays can't open your data"),
         ..Default::default()
     };
     let _ = eframe::run_simple_native("Cashdays", options, move |ctx, _frame| {
@@ -5565,5 +5584,50 @@ mod v017_tests {
             println!("{:>6} ms after start, tray up: {online:<5} -> {got:?}", ms);
             assert_eq!(got, want, "{ms} ms, tray {online}");
         }
+    }
+}
+
+/// Tests for the window icon: the title bar's corner button, taskbar and Alt+Tab showed a
+/// blank placeholder because the window never got the Cashdays icon.
+#[cfg(test)]
+mod window_icon_tests {
+    use super::*;
+
+    #[test]
+    fn the_window_icon_is_the_cashdays_png() {
+        let icon = window_icon().expect("cashdays.png must load as a window icon");
+        println!("Window icon: {}x{} pixels, {} bytes of RGBA", icon.width, icon.height, icon.rgba.len());
+        assert!(icon.width >= 32 && icon.height >= 32, "big enough to look sharp");
+        assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+        // Not an empty, see-through picture.
+        let visible = icon.rgba.chunks(4).filter(|p| p[3] > 0).count();
+        println!("Visible pixels: {visible} of {}", icon.width * icon.height);
+        assert!(visible > 0);
+        // The same picture the tray icon and the Donate row use.
+        let png = eframe::icon_data::from_png_bytes(include_bytes!("../cashdays.png")).unwrap();
+        assert!(icon.rgba == png.rgba);
+    }
+
+    #[test]
+    fn both_windows_get_the_icon_and_the_flatpak_app_id() {
+        for (which, setup) in [
+            ("main window", window_setup([1100.0, 750.0])),
+            (
+                "start-up error window",
+                window_setup([580.0, 320.0]).with_title("Cashdays can't open your data"),
+            ),
+        ] {
+            println!(
+                "{which}: icon set {}, app id {:?}, size {:?}",
+                setup.icon.is_some(),
+                setup.app_id.as_deref(),
+                setup.inner_size
+            );
+            assert!(setup.icon.is_some(), "{which} has no icon");
+            assert_eq!(setup.app_id.as_deref(), Some("io.github.Triqstr.Cashdays"), "{which}");
+        }
+        // The size each window opened at before is unchanged.
+        assert_eq!(window_setup([1100.0, 750.0]).inner_size, Some(egui::vec2(1100.0, 750.0)));
+        assert_eq!(window_setup([580.0, 320.0]).inner_size, Some(egui::vec2(580.0, 320.0)));
     }
 }
