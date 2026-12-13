@@ -39,7 +39,28 @@ pub const NEW_FEATURES: &[Feature] = &[
     DAY_COLUMN,
     PHONE_FILE,
     START_AT_LOGIN,
+    HIDE_NET,
+    CALENDAR_JOURNAL,
 ];
+
+const HIDE_NET: Feature = Feature {
+    name: "Hide the Net column",
+    place: "Daily Balances",
+    text: "Tick Hide Net to leave out the Net column (each day's change). The balance and the \
+           scheduled items move left into the space. Untick it to bring Net back. Cashdays \
+           remembers your choice.",
+};
+
+const CALENDAR_JOURNAL: Feature = Feature {
+    name: "Calendar journal view",
+    place: "Perpetual Calendar > Journal view",
+    text: "Tick Journal view and the month fills the page as a journal: each date with its bills \
+           and deposits listed under it, showing the description, the amount and the account. \
+           Long text wraps, and the page scrolls when the month doesn't fit. Show empty dates \
+           also lists the days with nothing scheduled; today is always listed. < Prev, Next > \
+           and Today change the month, and clicking a date opens it on the Transactions tab. \
+           Cashdays remembers both checkboxes.",
+};
 
 const START_AT_LOGIN: Feature = Feature {
     name: "Start when the computer starts",
@@ -75,8 +96,8 @@ const SETTINGS_TAB: Feature = Feature {
     place: "Settings",
     text: "Theme, text size, text colors for the dark and the light theme, Warn below, Show \
            every day, the Anchor Date and the bill reminder Banner and Notifications switches \
-           are together on one tab. Daily Balances keeps Show, Days Ahead, Hide past dates and \
-           Today; the top row keeps A- and A+.",
+           are together on one tab. Daily Balances keeps Show, Days Ahead, Hide past dates, Hide \
+           Net and Today; the top row keeps A- and A+.",
 };
 
 const SAVED_RIGHT_AWAY: Feature = Feature {
@@ -149,6 +170,7 @@ pub const SECTIONS: &[Section] = &[
             },
             MAIN_FIRST,
             DAY_COLUMN,
+            HIDE_NET,
             Feature {
                 name: "One account or all accounts",
                 place: "Daily Balances > Show",
@@ -209,6 +231,7 @@ pub const SECTIONS: &[Section] = &[
                        account.",
             },
             CALENDAR_CLICK,
+            CALENDAR_JOURNAL,
         ],
     },
     Section {

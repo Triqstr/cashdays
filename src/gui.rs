@@ -1190,6 +1190,13 @@ impl FinanceGuiApp {
             {
                 self.needs_save = true;
             }
+            if ui
+                .checkbox(&mut self.cfg.hide_net_column, "Hide Net")
+                .on_hover_text("Leave out the Net column (each day's change)")
+                .changed()
+            {
+                self.needs_save = true;
+            }
             ui.separator();
             if self.cfg.anchor_date.is_none() {
                 // First-time setup: set the anchor right here. After that it is in Settings.
@@ -1304,12 +1311,18 @@ impl FinanceGuiApp {
         let mut did_scroll_today = false;
         let mut today_clicked = false;
         let w_day = day_col_width(ui);
+        let show_net = !self.cfg.hide_net_column;
 
         // Two side-by-side scroll areas kept at the same vertical offset:
         //  - left: Day / Date / Marker / Net / Total (stays put while scrolling sideways)
         //  - right: one column per account + scheduled items (scrolls both ways)
+        // "Hide Net" leaves the Net column out and narrows the left side to match.
         let spacing_x = ui.spacing().item_spacing.x;
-        let left_w = w_day + W_DATE + W_MARKER + W_NET + W_BAL + 4.0 * spacing_x + 6.0;
+        let left_w = if show_net {
+            w_day + W_DATE + W_MARKER + W_NET + W_BAL + 4.0 * spacing_x + 6.0
+        } else {
+            w_day + W_DATE + W_MARKER + W_BAL + 3.0 * spacing_x + 6.0
+        };
         let avail_h = ui.available_height().max(120.0);
         let right_w = (ui.available_width() - left_w - 12.0).max(160.0);
         let want_y = self.multi_scroll_y;
@@ -1340,10 +1353,12 @@ impl FinanceGuiApp {
                             [W_MARKER, ROW_H],
                             egui::Label::new(egui::RichText::new("Marker").strong()),
                         );
-                        ui.add_sized(
-                            [W_NET, ROW_H],
-                            egui::Label::new(egui::RichText::new("Net").strong()),
-                        );
+                        if show_net {
+                            ui.add_sized(
+                                [W_NET, ROW_H],
+                                egui::Label::new(egui::RichText::new("Net").strong()),
+                            );
+                        }
                         ui.add_sized(
                             [W_BAL, ROW_H],
                             egui::Label::new(egui::RichText::new("Total").strong()),
@@ -1394,10 +1409,14 @@ impl FinanceGuiApp {
                                         } else {
                                             ui.add_sized([W_MARKER, ROW_H], egui::Label::new(""));
                                         }
-                                        ui.add_sized(
-                                            [W_NET, ROW_H],
-                                            egui::Label::new(fmt_signed(row.total_net_change)),
-                                        );
+                                        if show_net {
+                                            ui.add_sized(
+                                                [W_NET, ROW_H],
+                                                egui::Label::new(fmt_signed(
+                                                    row.total_net_change,
+                                                )),
+                                            );
+                                        }
                                         let total_text = if below {
                                             egui::RichText::new(fmt_dollars(row.total_balance))
                                                 .color(pal::red())
@@ -1536,6 +1555,7 @@ impl FinanceGuiApp {
         let want_scroll_today = self.scroll_to_today;
         let mut today_clicked = false;
         let w_day = day_col_width(ui);
+        let show_net = !self.cfg.hide_net_column;
 
         // Frozen header (outside the scroll area).
         ui.horizontal(|ui| {
@@ -1551,10 +1571,12 @@ impl FinanceGuiApp {
                 [W_MARKER, ROW_H],
                 egui::Label::new(egui::RichText::new("Marker").strong()),
             );
-            ui.add_sized(
-                [W_NET, ROW_H],
-                egui::Label::new(egui::RichText::new("Net").strong()),
-            );
+            if show_net {
+                ui.add_sized(
+                    [W_NET, ROW_H],
+                    egui::Label::new(egui::RichText::new("Net").strong()),
+                );
+            }
             ui.add_sized(
                 [W_BAL, ROW_H],
                 egui::Label::new(egui::RichText::new("Balance").strong()),
@@ -1611,10 +1633,12 @@ impl FinanceGuiApp {
                         } else {
                             ui.add_sized([W_MARKER, ROW_H], egui::Label::new(""));
                         }
-                        ui.add_sized(
-                            [W_NET, ROW_H],
-                            egui::Label::new(fmt_signed(row.net_change)),
-                        );
+                        if show_net {
+                            ui.add_sized(
+                                [W_NET, ROW_H],
+                                egui::Label::new(fmt_signed(row.net_change)),
+                            );
+                        }
                         let bal_text = if below {
                             egui::RichText::new(fmt_dollars(row.ending_balance))
                                 .color(pal::red())
@@ -2113,7 +2137,7 @@ impl FinanceGuiApp {
     }
 
     fn draw_calendar_tab(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("< Prev").clicked() {
                 self.shift_month(-1);
             }
@@ -2128,10 +2152,25 @@ impl FinanceGuiApp {
                 self.cal_year = self.today.year;
                 self.cal_month = self.today.month;
             }
+            ui.separator();
+            ui.checkbox(&mut self.cfg.calendar_journal, "Journal view").on_hover_text(
+                "Fill the page with this month's dates and list each day's bills and deposits",
+            );
+            if self.cfg.calendar_journal {
+                ui.checkbox(&mut self.cfg.journal_show_empty_dates, "Show empty dates")
+                    .on_hover_text("Also list the dates with nothing scheduled");
+            }
         });
         ui.separator();
         ui.heading(format!("{} {}", month_name(self.cal_month), self.cal_year));
         ui.add_space(6.0);
+
+        if self.cfg.calendar_journal {
+            if let Some(d) = self.draw_calendar_journal(ui) {
+                self.show_day_on_transactions(d);
+            }
+            return;
+        }
 
         let total_days = days_in_month(self.cal_year, self.cal_month);
         let first = CivilDate::new(self.cal_year, self.cal_month, 1).unwrap_or(self.today);
@@ -2217,6 +2256,152 @@ impl FinanceGuiApp {
         if let Some(d) = clicked_day {
             self.show_day_on_transactions(d);
         }
+    }
+
+    /// The Perpetual Calendar as a journal: one month, each date followed by its bills and
+    /// deposits (description, amount, account), wrapped to the window and scrolled when it
+    /// doesn't fit. Returns the date that was clicked, if any.
+    fn draw_calendar_journal(&mut self, ui: &mut egui::Ui) -> Option<CivilDate> {
+        const ROW_H: f32 = 20.0;
+        let total_days = days_in_month(self.cal_year, self.cal_month);
+        let show_empty = self.cfg.journal_show_empty_dates;
+        let today = self.today;
+
+        // (date, [(description, amount, account)]) for the dates to list.
+        let mut days: Vec<(CivilDate, Vec<(String, Cents, String)>)> = Vec::new();
+        for d in 1..=total_days {
+            let Ok(dt) = CivilDate::new(self.cal_year, self.cal_month, d) else {
+                continue;
+            };
+            let items: Vec<(String, Cents, String)> = all_items_on_date_lenient(&self.cfg, dt)
+                .0
+                .iter()
+                .map(|t| {
+                    (
+                        clean_label(&t.item.label).to_string(),
+                        t.item.delta,
+                        account_name(&self.cfg, &t.account_id).to_string(),
+                    )
+                })
+                .collect();
+            // Today is always listed, like on Daily Balances.
+            if items.is_empty() && !show_empty && dt != today {
+                continue;
+            }
+            days.push((dt, items));
+        }
+
+        let amount_text = |delta: Cents| -> String {
+            if delta >= 0 {
+                format!("+{}", fmt_dollars(delta))
+            } else {
+                format!("-{}", fmt_dollars(delta.abs()))
+            }
+        };
+        // The amount column is as wide as the widest amount at the current text size.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let w_amount = ui.fonts(|f| {
+            days.iter()
+                .flat_map(|(_, items)| items.iter())
+                .map(|(_, delta, _)| {
+                    f.layout_no_wrap(amount_text(*delta), font.clone(), egui::Color32::WHITE)
+                        .size()
+                        .x
+                })
+                .fold(0.0_f32, f32::max)
+        }) + 8.0;
+        let w_day = day_col_width(ui);
+
+        ui.label("Click a date to see it on the Transactions tab.");
+        ui.add_space(4.0);
+
+        let mut clicked: Option<CivilDate> = None;
+        egui::ScrollArea::vertical()
+            .id_salt(("calendar_journal", self.cal_year, self.cal_month))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if days.is_empty() {
+                    ui.label(
+                        egui::RichText::new("Nothing scheduled this month.").color(pal::muted()),
+                    );
+                    return;
+                }
+                for (dt, items) in &days {
+                    let is_today = *dt == today;
+                    ui.horizontal(|ui| {
+                        day_cell(ui, *dt, w_day, ROW_H);
+                        let mut date_text = egui::RichText::new(dt.fmt_ymd()).strong();
+                        if is_today {
+                            date_text = date_text.color(pal::warn());
+                        }
+                        let r = ui
+                            .add(
+                                egui::Label::new(date_text)
+                                    .selectable(false)
+                                    .sense(egui::Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Click to see this day on the Transactions tab.");
+                        if r.clicked() {
+                            clicked = Some(*dt);
+                        }
+                        if is_today {
+                            ui.label(egui::RichText::new("TODAY").color(pal::warn()).strong());
+                        }
+                    });
+                    ui.indent(("journal_day", dt.fmt_ymd()), |ui| {
+                        if items.is_empty() {
+                            ui.label(
+                                egui::RichText::new("Nothing scheduled").color(pal::muted()),
+                            );
+                        }
+                        let gap = ui.spacing().item_spacing.x;
+                        for (i, (desc, delta, account)) in items.iter().enumerate() {
+                            let avail = ui.available_width();
+                            let w_account = (avail * 0.28).clamp(80.0, 260.0);
+                            // Keep the three columns close together on a wide window, so
+                            // each amount reads with its description.
+                            let w_desc = (avail - w_amount - w_account - 2.0 * gap)
+                                .clamp(80.0, 30.0 * font.size);
+                            ui.push_id(i, |ui| {
+                                ui.horizontal_top(|ui| {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(w_desc, ROW_H),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_width(w_desc);
+                                            ui.add(egui::Label::new(desc.as_str()).wrap());
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(w_amount, ROW_H),
+                                        egui::Layout::top_down(egui::Align::Max),
+                                        |ui| {
+                                            ui.set_width(w_amount);
+                                            let text = egui::RichText::new(amount_text(*delta));
+                                            ui.label(if *delta >= 0 {
+                                                text.color(pal::green())
+                                            } else {
+                                                text
+                                            });
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(w_account, ROW_H),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_width(w_account);
+                                            ui.add(egui::Label::new(account.as_str()).wrap());
+                                        },
+                                    );
+                                });
+                            });
+                        }
+                    });
+                    ui.separator();
+                }
+            });
+        clicked
     }
 
     /// Draws the open tab. Every change it makes to the data is saved: the data is compared
@@ -3961,6 +4146,8 @@ impl FinanceGuiApp {
                 ui.label("• Low-balance warning: set \"Warn below\" in Settings.");
                 ui.label("• Click a date in Daily Balances to highlight it and every row after.");
                 ui.label("• Click a day on the Perpetual Calendar to see that day's bills and deposits on the Transactions tab.");
+                ui.label("• Perpetual Calendar > Journal view lists each date with its bills; Show empty dates adds the empty days.");
+                ui.label("• Hide Net on Daily Balances leaves out the Net column.");
                 ui.label("• In each Agenda section the New box is at the top and the newest rules are listed first.");
                 ui.label("• The Features tab explains everything Cashdays can do, with the newest features at the top.");
                 ui.add_space(8.0);
@@ -4792,10 +4979,22 @@ mod v017_tests {
         draw: fn(&mut FinanceGuiApp, &mut egui::Ui),
         width: f32,
     ) -> Vec<(String, egui::Rect)> {
+        frame_wh(ctx, app, events, draw, width, H)
+    }
+
+    /// Like `frame`, with a chosen window width and height.
+    fn frame_wh(
+        ctx: &egui::Context,
+        app: &mut FinanceGuiApp,
+        events: Vec<egui::Event>,
+        draw: fn(&mut FinanceGuiApp, &mut egui::Ui),
+        width: f32,
+        height: f32,
+    ) -> Vec<(String, egui::Rect)> {
         // About 60 frames a second, so a press and release count as a click.
         let t = ctx.input(|i| i.time) + 1.0 / 60.0;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, H))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
             time: Some(t),
             events,
             ..Default::default()
@@ -4956,6 +5155,210 @@ mod v017_tests {
         let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_transactions_tab);
         find(&texts, "No transactions to show in this range.");
         println!("Clicked Dec 3 (nothing scheduled): Transactions says \"No transactions to show in this range.\"");
+    }
+
+    #[test]
+    fn hide_net_leaves_out_the_net_column_and_is_saved() {
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        for (view, filter, bal_header) in
+            [("Main", Some("main".to_string()), "Balance"), ("All accounts", None, "Total")]
+        {
+            let mut app = make_app(FinanceConfig::default());
+            app.balance_filter_account_id = filter;
+            app.needs_save = false;
+            let texts = frame(&ctx, &mut app, vec![], draw);
+            assert!(has(&texts, "Net") && has(&texts, "-145.00"), "{view}: Net shown at first");
+            let bal_x_before = find(&texts, bal_header).min.x;
+            let total_x_before = find(&texts, "$1055.00").min.x;
+
+            click(&ctx, &mut app, find(&texts, "Hide Net").center(), draw);
+            let texts = frame(&ctx, &mut app, vec![], draw);
+            assert!(app.cfg.hide_net_column && app.needs_save);
+            assert!(!has(&texts, "Net"), "{view}: Net header gone");
+            assert!(!has(&texts, "-145.00") && !has(&texts, "+950.00"), "{view}: Net values gone");
+            // Everything else is still there, moved left into the freed space.
+            for kept in ["Day", "Date", "Marker", bal_header, "TODAY", "2026-12-10", "$1055.00"] {
+                assert!(has(&texts, kept), "{view}: {kept} still shown");
+            }
+            let bal_x_after = find(&texts, bal_header).min.x;
+            let total_x_after = find(&texts, "$1055.00").min.x;
+            println!(
+                "{view:<12}: Net hidden; \"{bal_header}\" header x {bal_x_before:.0} -> {bal_x_after:.0}, \
+                 $1055.00 x {total_x_before:.0} -> {total_x_after:.0}"
+            );
+            assert!(bal_x_after < bal_x_before && total_x_after < total_x_before);
+            // The balance still lines up under its header.
+            assert!((total_x_after - bal_x_after).abs() < 60.0);
+            assert!(has(&texts, "Scheduled Items"));
+            if view == "Main" {
+                // The scheduled items move left too.
+                let items = texts.iter().find(|(t, _)| t.contains("Utilities / Internet")).unwrap();
+                assert!(items.1.min.x > total_x_after, "items stay to the right of the balance");
+            }
+
+            app.save_config();
+            let text = std::fs::read_to_string(&app.config_path).unwrap();
+            assert!(text.contains("\"hide_net_column\": true"), "{text}");
+
+            // Untick: Net comes back.
+            click(&ctx, &mut app, find(&texts, "Hide Net").center(), draw);
+            let texts = frame(&ctx, &mut app, vec![], draw);
+            assert!(!app.cfg.hide_net_column && has(&texts, "Net") && has(&texts, "-145.00"));
+            println!("{view:<12}: unticked, Net is back. Saved as \"hide_net_column\": true while ticked.");
+        }
+    }
+
+    #[test]
+    fn journal_view_lists_each_dates_bills_with_amount_and_account() {
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let mut app = make_app(FinanceConfig::default());
+        app.tab = Tab::Calendar;
+        app.needs_save = false;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(has(&texts, "10*"), "the grid at first");
+        assert!(!has(&texts, "Show empty dates"), "only offered in journal view");
+
+        click(&ctx, &mut app, find(&texts, "Journal view").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(app.cfg.calendar_journal && app.needs_save);
+        assert!(!has(&texts, "10*"), "the grid is replaced");
+        assert!(has(&texts, "December 2026"));
+
+        // Dates with something scheduled, plus today (Dec 7), in order. No other dates.
+        let dates: Vec<&str> = texts
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .filter(|t| t.starts_with("2026-12-"))
+            .collect();
+        println!("Journal, empty dates hidden: {dates:?}");
+        assert_eq!(dates, ["2026-12-01", "2026-12-07", "2026-12-10", "2026-12-11", "2026-12-20", "2026-12-25"]);
+        assert!(has(&texts, "TODAY"));
+
+        // Each bill: description, then amount, then account, on one line under its date.
+        let date = find(&texts, "2026-12-10");
+        let desc = find(&texts, "Utilities / Internet");
+        let amount = find(&texts, "-$145.00");
+        let paycheck_date = find(&texts, "2026-12-11");
+        let accounts: Vec<egui::Rect> =
+            texts.iter().filter(|(t, _)| t == "Main").map(|(_, r)| *r).collect();
+        let account = *accounts
+            .iter()
+            .find(|r| (r.center().y - desc.center().y).abs() < 4.0)
+            .expect("Main on the same line as the bill");
+        println!(
+            "  2026-12-10 y={:.0}: \"Utilities / Internet\" x={:.0}, \"-$145.00\" x={:.0}, \"Main\" x={:.0}",
+            desc.min.y, desc.min.x, amount.min.x, account.min.x
+        );
+        assert!(desc.min.y > date.min.y && desc.min.y < paycheck_date.min.y, "listed under its date");
+        assert!((amount.center().y - desc.center().y).abs() < 4.0);
+        assert!(desc.max.x < amount.min.x && amount.max.x < account.min.x, "description, amount, account");
+        assert!(has(&texts, "+$950.00"), "deposits are listed too");
+        // The journal uses the whole width of the window.
+        assert!(account.min.x > 300.0, "spread across the page, account at x={:.0}", account.min.x);
+
+        // Show empty dates: every date of the month, empty ones say so.
+        click(&ctx, &mut app, find(&texts, "Show empty dates").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let n = texts.iter().filter(|(t, _)| t.starts_with("2026-12-")).count();
+        println!("Show empty dates ticked: {n} dates listed");
+        assert_eq!(n, 31);
+        assert!(has(&texts, "Nothing scheduled"));
+        assert!(!texts.iter().any(|(t, _)| t.starts_with("2027-") || t.starts_with("2026-11-")), "one month only");
+
+        // Next > shows January only.
+        click(&ctx, &mut app, find(&texts, "Next >").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(has(&texts, "January 2027") && has(&texts, "2027-01-01"));
+        assert!(!texts.iter().any(|(t, _)| t.starts_with("2026-12-")));
+        println!("Next >: January 2027 only.");
+
+        app.save_config();
+        let text = std::fs::read_to_string(&app.config_path).unwrap();
+        assert!(text.contains("\"calendar_journal\": true") && text.contains("\"journal_show_empty_dates\": true"));
+        println!("Saved: \"calendar_journal\": true, \"journal_show_empty_dates\": true");
+    }
+
+    #[test]
+    fn journal_view_wraps_long_text_and_scrolls_inside_the_window() {
+        let mut cfg = FinanceConfig::default();
+        let long = "Car insurance six month premium for both cars, paid to the agent on Main Street \
+                    after the renewal letter arrives";
+        cfg.one_off_items.push(OneOffItem {
+            account_id: "main".into(),
+            name: long.into(),
+            amount: -61_234,
+            date: "2026-12-15".into(),
+        });
+        // Many bills on one day, more than fit in a short window.
+        for i in 0..40 {
+            cfg.one_off_items.push(OneOffItem {
+                account_id: "main".into(),
+                name: format!("Small bill {i}"),
+                amount: -100,
+                date: "2026-12-28".into(),
+            });
+        }
+        let mut app = make_app(cfg);
+        app.tab = Tab::Calendar;
+        app.cfg.calendar_journal = true;
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        // A narrow, short window: 600 x 500.
+        let texts = frame_wh(&ctx, &mut app, vec![], draw, 600.0, 500.0);
+        let (_, desc) = texts.iter().find(|(t, _)| t == long).expect("long bill drawn");
+        let one_line = find(&texts, "Utilities / Internet").height();
+        let amount = find(&texts, "-$612.34");
+        println!(
+            "Window 600 wide: long description is {:.0} wide and {:.0} tall (one line is {one_line:.0}); amount at x={:.0}",
+            desc.width(), desc.height(), amount.min.x
+        );
+        assert!(desc.height() > one_line * 1.5, "the long description wraps");
+        assert!(desc.max.x <= amount.min.x + 1.0, "and stays left of its amount");
+        assert!(amount.max.x <= 600.0, "amount inside the window");
+        assert!(texts.iter().all(|(_, r)| r.max.x <= 600.0 + 1.0), "nothing runs off the right side");
+        // The month doesn't fit in 500 points: the end is out of sight until you scroll.
+        assert!(!has(&texts, "Small bill 39"), "last bill is below the bottom edge");
+        assert!(has(&texts, "Next >"), "the month controls stay at the top");
+        let mut texts = texts;
+        for _ in 0..40 {
+            let wheel = vec![
+                egui::Event::PointerMoved(egui::pos2(300.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -400.0),
+                    modifiers: Default::default(),
+                },
+            ];
+            texts = frame_wh(&ctx, &mut app, wheel, draw, 600.0, 500.0);
+            if has(&texts, "Small bill 39") {
+                break;
+            }
+        }
+        let last = find(&texts, "Small bill 39");
+        println!("After scrolling down: \"Small bill 39\" at y={:.0} (window is 500 tall)", last.min.y);
+        assert!(last.max.y <= 500.0);
+        assert!(has(&texts, "Next >") && has(&texts, "Journal view"), "controls still at the top after scrolling");
+    }
+
+    #[test]
+    fn clicking_a_date_in_the_journal_opens_it_on_transactions() {
+        let mut app = make_app(FinanceConfig::default());
+        app.tab = Tab::Calendar;
+        app.cfg.calendar_journal = true;
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "2026-12-20").center(), draw);
+        println!("Clicked 2026-12-20 in the journal: From {} To {}", app.tx_from_buf, app.tx_to_buf);
+        assert!(app.tab == Tab::Transactions);
+        assert_eq!((app.tx_from_buf.as_str(), app.tx_to_buf.as_str()), ("2026-12-20", "2026-12-20"));
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Back to Calendar").center(), draw);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(app.tab == Tab::Calendar && has(&texts, "Phone Plan"), "back to the journal");
+        println!("Back to Calendar: the journal again.");
     }
 
     #[test]
@@ -5142,7 +5545,7 @@ mod v017_tests {
         let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_balances_tab;
         let mut app = make_app(FinanceConfig::default());
         let texts = frame(&ctx, &mut app, vec![], draw);
-        for kept in ["Show:", "Days Ahead:", "Hide past dates", "Today", "Anchor date:"] {
+        for kept in ["Show:", "Days Ahead:", "Hide past dates", "Hide Net", "Today", "Anchor date:"] {
             assert!(has(&texts, kept), "{kept} is on Daily Balances");
         }
         for moved in ["Warn below:", "Show every day", "Save", "Change Anchor Date"] {
@@ -5365,7 +5768,8 @@ mod v017_tests {
         let mut app = make_app(FinanceConfig::default());
         app.tab = Tab::Features;
         let ctx = quiet_ctx();
-        let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_features_tab);
+        // A very tall window, so the whole list is drawn without scrolling.
+        let texts = frame_wh(&ctx, &mut app, vec![], FinanceGuiApp::draw_features_tab, W, 8000.0);
         let all_y = |text: &str| -> Vec<f32> {
             texts.iter().filter(|(t, _)| t == text).map(|(_, r)| r.min.y).collect()
         };

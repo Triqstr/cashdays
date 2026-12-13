@@ -146,6 +146,16 @@ pub struct FinanceConfig {
     /// Daily Balances: list every day, not only the days with something scheduled.
     #[serde(default)]
     pub show_every_day: bool,
+    /// Daily Balances: leave out the Net column.
+    #[serde(default)]
+    pub hide_net_column: bool,
+    /// Perpetual Calendar: show the month as a journal (each date with its bills listed)
+    /// instead of the small grid.
+    #[serde(default)]
+    pub calendar_journal: bool,
+    /// Perpetual Calendar journal: also list dates with nothing scheduled.
+    #[serde(default)]
+    pub journal_show_empty_dates: bool,
 }
 
 impl FinanceConfig {
@@ -274,6 +284,9 @@ impl Default for FinanceConfig {
             font_scale: default_font_scale(),
             days_ahead: default_days_ahead(),
             show_every_day: false,
+            hide_net_column: false,
+            calendar_journal: false,
+            journal_show_empty_dates: false,
         }
     }
 }
@@ -1644,6 +1657,28 @@ mod tests {
         let missing = parse_config_text(r#"{"version": 2}"#, "p").unwrap().cfg;
         assert_eq!(missing.font_scale, 1.35, "no font_scale: the default");
         assert_eq!(clamp_font_scale(f32::NAN), 1.35);
+    }
+
+    #[test]
+    fn hide_net_and_calendar_journal_are_saved_with_safe_defaults() {
+        // A file from before these settings existed: Net shown, calendar grid, empty dates hidden.
+        let old = parse_config_text(r#"{"version": 2}"#, "p").unwrap().cfg;
+        println!(
+            "old file: hide_net_column {}, calendar_journal {}, journal_show_empty_dates {}",
+            old.hide_net_column, old.calendar_journal, old.journal_show_empty_dates
+        );
+        assert!(!old.hide_net_column && !old.calendar_journal && !old.journal_show_empty_dates);
+        let mut cfg = FinanceConfig::default();
+        cfg.hide_net_column = true;
+        cfg.calendar_journal = true;
+        cfg.journal_show_empty_dates = true;
+        let text = serde_json::to_string_pretty(&cfg).unwrap();
+        let back = parse_config_text(&text, "p").unwrap().cfg;
+        println!(
+            "saved true / true / true, loaded {} / {} / {}",
+            back.hide_net_column, back.calendar_journal, back.journal_show_empty_dates
+        );
+        assert!(back.hide_net_column && back.calendar_journal && back.journal_show_empty_dates);
     }
 
     #[test]
