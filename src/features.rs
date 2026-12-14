@@ -41,7 +41,30 @@ pub const NEW_FEATURES: &[Feature] = &[
     START_AT_LOGIN,
     HIDE_NET,
     CALENDAR_JOURNAL,
+    BACKUPS,
+    DEPOSITS_WAIT,
 ];
+
+const DEPOSITS_WAIT: Feature = Feature {
+    name: "Deposits wait until cleared",
+    place: "Daily Balances and Transactions",
+    text: "Once a deposit's date comes, it counts in your balances only after you mark it \
+           cleared on the Transactions tab. Until then Daily Balances lists it as waiting to \
+           clear. Once cleared it counts on its own date. Future deposits still show in the \
+           forecast, and withdrawals and transfers always count. Deposits from before you first \
+           ran this version keep counting, so old ones you never cleared don't disappear.",
+};
+
+const BACKUPS: Feature = Feature {
+    name: "Backups",
+    place: "Settings > Backups",
+    text: "Back up now saves a copy of all your data in the backups folder next to your data \
+           file, with the date and time in its name. Restore puts a backup back: it checks the \
+           file first, asks before replacing anything, and backs up your current data so you can \
+           go back. To move backups to or from a USB stick or another computer, copy files out \
+           of or into that folder (Copy path shows where it is) and click Refresh. Quick \
+           References has the same steps for the command line.",
+};
 
 const HIDE_NET: Feature = Feature {
     name: "Hide the Net column",
@@ -173,6 +196,7 @@ pub const SECTIONS: &[Section] = &[
             MAIN_FIRST,
             DAY_COLUMN,
             HIDE_NET,
+            DEPOSITS_WAIT,
             Feature {
                 name: "One account or all accounts",
                 place: "Daily Balances > Show",
@@ -284,10 +308,10 @@ pub const SECTIONS: &[Section] = &[
                 name: "Several accounts",
                 place: "Agenda > Accounts",
                 text: "Add as many accounts as you like, each with its own name and starting \
-                       balance (see Starting balances and the Anchor Date are locked). When you remove one, you \
-                       choose whether its rules move to \
-                       another account or are deleted with it. A copy of your data file is kept \
-                       first.",
+                       balance (see Starting balances and the Anchor Date are locked). When you remove one, a \
+                       window lists the rules and transfers that use it and asks you to choose \
+                       whether its rules move to another account or are deleted with it. Nothing \
+                       is chosen for you. A backup of your data is kept first.",
             },
             Feature {
                 name: "Pick the account for each rule",
@@ -415,6 +439,7 @@ pub const SECTIONS: &[Section] = &[
         title: "Your data",
         features: &[
             SAVED_RIGHT_AWAY,
+            BACKUPS,
             Feature {
                 name: "Where your data is",
                 place: "Bottom line of the window",

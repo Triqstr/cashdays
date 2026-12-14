@@ -157,6 +157,14 @@ pub struct FinanceConfig {
     /// Perpetual Calendar journal: also list dates with nothing scheduled.
     #[serde(default)]
     pub journal_show_empty_dates: bool,
+    /// Deposits wait until cleared: a deposit dated from this day ("YYYY-MM-DD") up to today
+    /// counts in the balances only once it is marked cleared on the Transactions tab (then it
+    /// counts on its own date). Future deposits count as usual; withdrawals and transfers are
+    /// never held back. Not a setting: the window fills it in with the day it first runs with
+    /// this rule (see `seed_deposits_wait`), so deposits from before then, never marked
+    /// cleared, keep counting. None (only before that first run) means nothing waits.
+    #[serde(default)]
+    pub deposits_wait_since: Option<String>,
 }
 
 impl FinanceConfig {
@@ -288,6 +296,7 @@ impl Default for FinanceConfig {
             hide_net_column: false,
             calendar_journal: false,
             journal_show_empty_dates: false,
+            deposits_wait_since: None,
         }
     }
 }
@@ -439,7 +448,7 @@ pub struct OneOffItem {
     pub date: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledItem {
     pub label: String,
     pub delta: Cents,
@@ -848,6 +857,58 @@ pub fn keyed_items_on_date(
     Ok(add_clear_keys(date, all_items_on_date(cfg, date)?))
 }
 
+/// First run with "deposits wait until cleared": deposits from `today` on wait to be cleared,
+/// older ones keep counting. Returns true when it filled the date in (so the file is saved).
+pub fn seed_deposits_wait(cfg: &mut FinanceConfig, today: CivilDate) -> bool {
+    if cfg.deposits_wait_since.is_some() {
+        return false;
+    }
+    cfg.deposits_wait_since = Some(today.fmt_ymd());
+    true
+}
+
+/// The items of one account on `date`, split into those that count in the balances and the
+/// deposits that are waiting to be cleared (see `FinanceConfig::deposits_wait_since`). With the
+/// setting off, or for a date after `today`, nothing waits. Strict, like `items_for_account`.
+pub fn counted_items_for_account(
+    cfg: &FinanceConfig,
+    acc_id: &str,
+    date: CivilDate,
+    today: CivilDate,
+) -> Result<(Vec<ScheduledItem>, Vec<ScheduledItem>), String> {
+    let items = items_for_account(cfg, acc_id, date)?;
+    let since = cfg
+        .deposits_wait_since
+        .as_deref()
+        .and_then(|s| CivilDate::parse_ymd(s).ok());
+    let Some(since) = since else {
+        return Ok((items, Vec::new()));
+    };
+    if date > today || date < since || !items.iter().any(|i| i.delta > 0) {
+        return Ok((items, Vec::new()));
+    }
+    // The clear keys of this account's items, in the same order as `items`.
+    let keyed: Vec<(TaggedItem, String)> = keyed_items_on_date_lenient(cfg, date)
+        .0
+        .into_iter()
+        .filter(|(t, _)| t.account_id == acc_id)
+        .collect();
+    let mut counted = Vec::new();
+    let mut waiting = Vec::new();
+    for (i, item) in items.into_iter().enumerate() {
+        let cleared = keyed
+            .get(i)
+            .filter(|(t, _)| t.item == item)
+            .is_some_and(|(_, key)| cfg.cleared_transactions.contains(key));
+        if item.delta > 0 && !cleared {
+            waiting.push(item);
+        } else {
+            counted.push(item);
+        }
+    }
+    Ok((counted, waiting))
+}
+
 /// Every date problem in the whole config, listed once per rule (not once per day). This is
 /// what the window's warning bar shows. It covers all rule types, one-off items, transfers
 /// (whose dates are matched exactly, so a bad one would otherwise never fire and nobody
@@ -913,6 +974,50 @@ pub fn account_usage(cfg: &FinanceConfig, acc_id: &str) -> (usize, usize) {
         .iter()
         .filter(|t| t.from_account == acc_id || t.to_account == acc_id)
         .count();
+    (rules, transfers)
+}
+
+/// The names of the rules and one-off items that use an account ("Phone Plan (Fixed
+/// Payment)") and of the transfers that involve it ("Rainy day fund: Main to Savings"), in the
+/// order the Agenda lists them. Used to show what removing the account would affect.
+pub fn account_item_names(cfg: &FinanceConfig, acc_id: &str) -> (Vec<String>, Vec<String>) {
+    let mut rules = Vec::new();
+    macro_rules! names {
+        ($v:expr, $kind:expr) => {
+            for r in $v.iter().filter(|r| r.account_id == acc_id) {
+                let name = r.name.trim();
+                let name = if name.is_empty() { "(no name)" } else { name };
+                rules.push(format!("{name} ({})", $kind));
+            }
+        };
+    }
+    names!(cfg.one_off_items, "One-Off");
+    names!(cfg.monthly_incomes, "Monthly Income");
+    names!(cfg.semimonthly_incomes, "Semimonthly Income");
+    names!(cfg.weekly_incomes, "Weekly Income");
+    names!(cfg.social_security_incomes, "Social Security");
+    names!(cfg.fixed_payments, "Fixed Payment");
+    names!(cfg.yearly_payments, "Yearly Payment");
+    names!(cfg.semiannual_payments, "Semiannual Payment");
+    names!(cfg.quarterly_payments, "Quarterly Payment");
+    names!(cfg.biweekly_incomes, "Biweekly Income");
+    names!(cfg.biweekly_payments, "Biweekly Payment");
+    let transfers = cfg
+        .transfers
+        .iter()
+        .filter(|t| t.from_account == acc_id || t.to_account == acc_id)
+        .map(|t| {
+            let route = format!(
+                "{} to {}",
+                account_name(cfg, &t.from_account),
+                account_name(cfg, &t.to_account)
+            );
+            match t.name.trim() {
+                "" => format!("Transfer: {route}"),
+                n => format!("{n}: {route}"),
+            }
+        })
+        .collect();
     (rules, transfers)
 }
 
@@ -1661,6 +1766,34 @@ mod tests {
     }
 
     #[test]
+    fn account_item_names_lists_what_removing_an_account_affects() {
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts.push(AccountInfo { id: "test".into(), name: "Test".into(), starting_balance: 0 });
+        cfg.one_off_items.push(OneOffItem {
+            account_id: "test".into(),
+            name: "Test bill".into(),
+            amount: -1200,
+            date: "2026-12-20".into(),
+        });
+        cfg.fixed_payments[0].account_id = "test".into();
+        cfg.transfers.push(TransferRule {
+            name: String::new(),
+            from_account: "main".into(),
+            to_account: "test".into(),
+            amount: 500,
+            date: "2026-12-21".into(),
+        });
+        let (rules, transfers) = account_item_names(&cfg, "test");
+        println!("Account Test is used by: {rules:?}; transfers: {transfers:?}");
+        assert_eq!(rules.len(), account_usage(&cfg, "test").0);
+        assert_eq!(rules[0], "Test bill (One-Off)");
+        assert!(rules[1].ends_with("(Fixed Payment)"));
+        assert_eq!(transfers, ["Transfer: Main to Test"]);
+        let (main_rules, _) = account_item_names(&cfg, "main");
+        assert!(!main_rules.iter().any(|r| r.contains("Test bill")));
+    }
+
+    #[test]
     fn hide_net_and_calendar_journal_are_saved_with_safe_defaults() {
         // A file from before these settings existed: Net shown, empty dates hidden.
         let old = parse_config_text(r#"{"version": 2}"#, "p").unwrap().cfg;
@@ -1688,6 +1821,30 @@ mod tests {
             .cfg;
         println!("file with \"calendar_journal\": true loads with calendar_journal {}", earlier.calendar_journal);
         assert!(!earlier.calendar_journal);
+    }
+
+    #[test]
+    fn deposits_wait_since_is_filled_in_once_and_saved() {
+        let mut cfg = FinanceConfig::default();
+        let today = CivilDate::new(2026, 12, 14).unwrap();
+        assert!(seed_deposits_wait(&mut cfg, today));
+        assert_eq!(cfg.deposits_wait_since.as_deref(), Some("2026-12-14"));
+        // A later start leaves the first day alone.
+        assert!(!seed_deposits_wait(&mut cfg, CivilDate::new(2027, 1, 5).unwrap()));
+        assert_eq!(cfg.deposits_wait_since.as_deref(), Some("2026-12-14"));
+        println!("First run fills in 2026-12-14; a run on 2027-01-05 keeps it");
+    }
+
+    #[test]
+    fn deposits_wait_since_is_saved_and_off_in_old_files() {
+        let old = parse_config_text(r#"{"version": 2}"#, "p").unwrap().cfg;
+        assert_eq!(old.deposits_wait_since, None);
+        let mut cfg = FinanceConfig::default();
+        cfg.deposits_wait_since = Some("2026-12-14".into());
+        let text = serde_json::to_string_pretty(&cfg).unwrap();
+        let back = parse_config_text(&text, "p").unwrap().cfg;
+        println!("old file: {:?}; saved and loaded: {:?}", old.deposits_wait_since, back.deposits_wait_since);
+        assert_eq!(back.deposits_wait_since.as_deref(), Some("2026-12-14"));
     }
 
 

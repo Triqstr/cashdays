@@ -373,6 +373,13 @@ pub struct FinanceGuiApp {
     pending_remove_account: Option<String>,
     /// In that dialog: the account to move the rules to, or None to delete them with it.
     remove_move_to: Option<String>,
+    /// In that dialog: the user has picked Move or Delete (nothing is picked for them).
+    remove_choice_made: bool,
+    /// Settings > Backups: the files in the backups folder, newest first. None = read the
+    /// folder again on the next frame.
+    backups: Option<Vec<crate::backup::BackupFile>>,
+    /// A backup whose Restore button was clicked, waiting for the user to confirm.
+    pending_restore: Option<crate::backup::BackupFile>,
     /// Another window changed the config file. Saving is paused until the user picks
     /// Reload or Keep mine in the banner.
     external_change: bool,
@@ -442,6 +449,8 @@ impl FinanceGuiApp {
         cfg.ensure_accounts();
         // First run with bill reminders: only bills from today on get reminders.
         let seeded_bills = crate::reminders::seed_since(&mut cfg, today);
+        // First run with "deposits wait until cleared": only deposits from today on wait.
+        let seeded_deposits = crate::rules::seed_deposits_wait(&mut cfg, today);
         // First run with this feature: treat the current year as already handled, so the
         // reminder first appears when the next year begins.
         let seeded_reminder = cfg.reminder_dismissed_year.is_none();
@@ -467,7 +476,7 @@ impl FinanceGuiApp {
             cal_year: today.year,
             cal_month: today.month,
             status_msg: "Ready".to_string(),
-            needs_save: seeded_reminder || seeded_bills,
+            needs_save: seeded_reminder || seeded_bills || seeded_deposits,
             highlight_from: None,
             balance_filter_account_id: main_id,
             transaction_filter_account_id: None,
@@ -573,6 +582,9 @@ impl FinanceGuiApp {
             disk_stamp,
             pending_remove_account: None,
             remove_move_to: None,
+            remove_choice_made: false,
+            backups: None,
+            pending_restore: None,
             external_change: false,
             file_problem: None,
             last_disk_check: std::time::Instant::now(),
@@ -730,6 +742,10 @@ impl FinanceGuiApp {
                 self.disk_stamp = crate::storage::stamp(&self.config_path);
                 self.external_change = false;
                 self.needs_save = false;
+                // A file from before this rule (an old backup, say): start it today.
+                if crate::rules::seed_deposits_wait(&mut self.cfg, self.today) {
+                    self.needs_save = true;
+                }
                 self.anchor_buf = self.cfg.anchor_date.clone().unwrap_or_default();
                 let exists = |id: &Option<String>, cfg: &FinanceConfig| {
                     id.as_ref().map_or(true, |i| cfg.accounts.iter().any(|a| &a.id == i))
@@ -2631,8 +2647,174 @@ impl FinanceGuiApp {
                 });
 
                 group(ui, "Starting Cashdays", |ui| self.draw_autostart_setting(ui));
+                group(ui, "Backups", |ui| self.draw_backups_setting(ui));
                 ui.add_space(12.0);
             });
+    }
+
+    /// Settings > Backups: back up now, and restore a backup from the backups folder.
+    fn draw_backups_setting(&mut self, ui: &mut egui::Ui) {
+        const SHOW_AT_MOST: usize = 15;
+        let dir = crate::backup::backup_dir(&self.config_path);
+        ui.label(
+            "A backup is a copy of all your data: accounts, rules, one-off items and settings.",
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("Back up now")
+                .on_hover_text("Save a copy of your data in the backups folder")
+                .clicked()
+            {
+                // Back up what you see, including a change not saved yet.
+                if self.needs_save {
+                    self.save_config();
+                }
+                self.status_msg = match crate::backup::create_backup(
+                    &self.config_path,
+                    &crate::backup::now_stamp(),
+                    None,
+                ) {
+                    Ok(p) => format!(
+                        "Backed up to {}",
+                        p.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    Err(e) => e,
+                };
+                self.backups = None;
+            }
+            if ui
+                .button("Refresh")
+                .on_hover_text("Read the backups folder again, after copying a backup into it")
+                .clicked()
+            {
+                self.backups = None;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Backups folder:");
+            ui.add(egui::Label::new(egui::RichText::new(dir.display().to_string()).monospace()));
+            if ui.small_button("Copy path").clicked() {
+                ui.ctx().copy_text(dir.display().to_string());
+                self.status_msg = "Copied the backups folder path.".to_string();
+            }
+        });
+        ui.label(
+            egui::RichText::new(
+                "To keep a backup somewhere else (a USB stick, another computer), copy files out \
+                 of this folder. To restore one from somewhere else, copy it into this folder and \
+                 click Refresh.",
+            )
+            .color(pal::muted()),
+        );
+        ui.add_space(4.0);
+        if self.backups.is_none() {
+            self.backups = Some(crate::backup::list_backups(&self.config_path));
+        }
+        let backups = self.backups.clone().unwrap_or_default();
+        if backups.is_empty() {
+            ui.label("No backups yet.");
+            return;
+        }
+        let mut restore: Option<crate::backup::BackupFile> = None;
+        for (i, b) in backups.iter().take(SHOW_AT_MOST).enumerate() {
+            ui.push_id(("backup", i), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button("Restore")
+                        .on_hover_text("Put this backup back as your data (asks first)")
+                        .clicked()
+                    {
+                        restore = Some(b.clone());
+                    }
+                    ui.label(&b.name);
+                    ui.label(
+                        egui::RichText::new(format!("{:.1} KB", b.size as f64 / 1024.0))
+                            .color(pal::muted()),
+                    );
+                });
+            });
+        }
+        if backups.len() > SHOW_AT_MOST {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} older backup(s) not shown. Delete old ones from the folder when you no \
+                     longer need them.",
+                    backups.len() - SHOW_AT_MOST
+                ))
+                .color(pal::muted()),
+            );
+        }
+        if restore.is_some() {
+            self.pending_restore = restore;
+        }
+    }
+
+    /// Asks before a backup replaces the data, then restores it and reloads.
+    fn draw_restore_dialog(&mut self, ctx: &egui::Context) {
+        let Some(b) = self.pending_restore.clone() else {
+            return;
+        };
+        let check = crate::backup::read_backup(&b.path);
+        let mut confirm = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::new("restore_backup_dialog")).show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            ui.heading("Restore backup?");
+            ui.add_space(4.0);
+            ui.label(format!("Restore \"{}\"?", b.name));
+            match &check {
+                Ok(cfg) => {
+                    let names: Vec<&str> = cfg.accounts.iter().map(|a| a.name.as_str()).collect();
+                    ui.label(format!("It has these accounts: {}.", names.join(", ")));
+                    ui.add_space(4.0);
+                    ui.label(
+                        "All your current data is replaced by this backup. A backup of your \
+                         current data is made first (its name ends in \"before-restore\"), so \
+                         you can go back.",
+                    );
+                }
+                Err(e) => {
+                    ui.colored_label(pal::red(), "This file can't be restored:");
+                    ui.label(e);
+                }
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(check.is_ok(), egui::Button::new("Restore"))
+                    .clicked()
+                {
+                    confirm = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if modal.should_close() {
+            cancel = true;
+        }
+        if confirm {
+            self.pending_restore = None;
+            match crate::backup::restore_backup(
+                &self.config_path,
+                &b.path,
+                &crate::backup::now_stamp(),
+            ) {
+                Ok(kept) => {
+                    self.reload_config();
+                    self.status_msg = format!(
+                        "Restored {}. Your data from before is kept as {}.",
+                        b.name,
+                        kept.file_name().unwrap_or_default().to_string_lossy()
+                    );
+                }
+                Err(e) => self.status_msg = format!("Not restored: {e}"),
+            }
+            self.backups = None;
+        } else if cancel {
+            self.pending_restore = None;
+        }
     }
 
     /// Settings > Starting Cashdays: start when the computer starts, or don't.
@@ -2967,13 +3149,9 @@ impl FinanceGuiApp {
                     self.confirm_unlock_balance = Some(id);
                 }
                 if let Some(id) = remove_id {
-                    // Nothing changes until the user confirms in the dialog.
-                    self.remove_move_to = self
-                        .cfg
-                        .accounts
-                        .iter()
-                        .find(|a| a.id != id)
-                        .map(|a| a.id.clone());
+                    // Nothing changes until the user picks what happens and confirms.
+                    self.remove_move_to = None;
+                    self.remove_choice_made = false;
                     self.pending_remove_account = Some(id);
                 }
 
@@ -4185,6 +4363,7 @@ impl FinanceGuiApp {
                 ui.label("• Click a day on the Perpetual Calendar to see that day's bills and deposits on the Transactions tab.");
                 ui.label("• Perpetual Calendar > Journal view lists each date with its bills; Show empty dates adds the empty days.");
                 ui.label("• Hide Net on Daily Balances leaves out the Net column.");
+                ui.label("• Deposits wait until cleared: once a deposit's date comes, it counts only after you mark it cleared on the Transactions tab (then it counts on its own date). Until then Daily Balances lists it as \"waiting to clear\". Bills always count.");
                 ui.label("• In each Agenda section the New box is at the top and the newest rules are listed first.");
                 ui.label("• The Features tab explains everything Cashdays can do, with the newest features at the top.");
                 ui.add_space(8.0);
@@ -4201,6 +4380,15 @@ impl FinanceGuiApp {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("Skipping a bill for one month").strong());
                 ui.label("Under Fixed Payments, add the specific date to the Skips list and click + Skip.");
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Backups").strong());
+                ui.label("In the window: Settings > Backups. Back up now saves a copy of all your data in the backups folder; Restore puts one back (it asks first, and backs up your current data before replacing it). Cashdays also makes a backup by itself before an account is removed.");
+                ui.label("From the command line (Flatpak). Back up to your home folder, with today's date in the name:");
+                ui.add(egui::Label::new(egui::RichText::new("cp ~/.var/app/io.github.Triqstr.Cashdays/data/cashdays/finance_config.json ~/cashdays-backup-$(date +%F).json").monospace()));
+                ui.label("Restore: quit Cashdays first (closing the window only hides it in the tray), then copy the backup over the data file. Use your backup's real file name:");
+                ui.add(egui::Label::new(egui::RichText::new("flatpak kill io.github.Triqstr.Cashdays").monospace()));
+                ui.add(egui::Label::new(egui::RichText::new("cp ~/cashdays-backup-2026-12-14.json ~/.var/app/io.github.Triqstr.Cashdays/data/cashdays/finance_config.json").monospace()));
+                ui.label("Without Flatpak the data file is ~/.local/share/cashdays/finance_config.json, and you quit Cashdays with: pkill -f finance_cal");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Lowest-balance file for your phone").strong());
                 ui.label("Cashdays writes lowest_balance.txt to the \"export\" folder next to your config file when it starts, after every save, when you open or close the window, once an hour while it runs (also in the tray), and right after midnight. It lists the lowest end-of-day balance of the account named Main for the rest of this month and for next month. Point Syncthing at that export folder only. In the Flatpak it is ~/.var/app/io.github.Triqstr.Cashdays/data/cashdays/export/. The file updates only while Cashdays runs on your computer; its \"Updated\" line shows the date and time it was last written.");
@@ -4558,6 +4746,10 @@ impl FinanceGuiApp {
 
     /// Confirmation window for the Remove button on the Accounts list. The user picks what
     /// happens to the account's rules: move them to another account, or delete them.
+    /// Asks what to do before an account is removed. Nothing is chosen for you: when rules or
+    /// one-off items use the account, "Remove account" stays greyed out until you pick
+    /// "Move them to ..." or "Delete them". The dialog blocks the rest of the window; Cancel,
+    /// Escape or a click outside it leaves everything as it was.
     fn draw_remove_account_dialog(&mut self, ctx: &egui::Context) {
         let Some(id) = self.pending_remove_account.clone() else {
             return;
@@ -4583,83 +4775,117 @@ impl FinanceGuiApp {
             self.pending_remove_account = None;
             return;
         }
-        // Keep the choice valid (for example if the chosen account disappeared).
+        // Forget a choice that is no longer possible (for example if that account went away).
         if let Some(t) = &self.remove_move_to {
             if !others.iter().any(|(oid, _)| oid == t) {
-                self.remove_move_to = Some(others[0].0.clone());
+                self.remove_move_to = None;
+                self.remove_choice_made = false;
             }
         }
-        let (rules, transfers) = crate::rules::account_usage(&self.cfg, &id);
+        let (rule_names, transfer_names) = crate::rules::account_item_names(&self.cfg, &id);
+        let rules = rule_names.len();
+        let transfers = transfer_names.len();
+        let chosen = rules == 0 || self.remove_choice_made;
         let mut confirm = false;
-        let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        egui::Window::new("Remove account?")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(format!("Remove the account \"{name}\"?"));
+        let mut cancel = false;
+        const SHOW_AT_MOST: usize = 8;
+        let list = |ui: &mut egui::Ui, names: &[String]| {
+            for n in names.iter().take(SHOW_AT_MOST) {
+                ui.label(format!("  • {n}"));
+            }
+            if names.len() > SHOW_AT_MOST {
+                ui.label(format!("  … and {} more", names.len() - SHOW_AT_MOST));
+            }
+        };
+        let modal = egui::Modal::new(egui::Id::new("remove_account_dialog")).show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            ui.heading("Remove account?");
+            ui.add_space(4.0);
+            ui.label(format!("Remove the account \"{name}\"?"));
+            ui.add_space(4.0);
+            if rules == 0 {
+                ui.label("No rules or one-off items use this account.");
+            } else {
+                ui.label(format!(
+                    "{rules} rule(s) and one-off item(s) use this account:"
+                ));
+                list(ui, &rule_names);
                 ui.add_space(4.0);
-                if rules == 0 {
-                    ui.label("No rules or one-off items use this account.");
-                } else {
-                    ui.label(format!(
-                        "{rules} rule(s) and one-off item(s) use this account. What should happen to them?"
-                    ));
-                    let selected = match &self.remove_move_to {
-                        Some(t) => format!(
-                            "Move to {}",
-                            others
-                                .iter()
-                                .find(|(oid, _)| oid == t)
-                                .map(|(_, n)| n.as_str())
-                                .unwrap_or("?")
-                        ),
-                        None => "Delete them with the account".to_string(),
-                    };
-                    egui::ComboBox::from_id_salt("remove_move_to")
-                        .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            for (oid, oname) in &others {
-                                ui.selectable_value(
-                                    &mut self.remove_move_to,
-                                    Some(oid.clone()),
-                                    format!("Move to {oname}"),
-                                );
-                            }
-                            ui.selectable_value(
-                                &mut self.remove_move_to,
-                                None,
-                                "Delete them with the account",
-                            );
-                        });
-                    if self.remove_move_to.is_none() {
-                        ui.colored_label(
-                            pal::red(),
-                            format!("{rules} rule(s)/item(s) will be permanently deleted."),
-                        );
-                    } else {
-                        ui.label("The account they move to will show them in its forecast.");
+                ui.label(egui::RichText::new("What should happen to them?").strong());
+                for (oid, oname) in &others {
+                    if ui
+                        .radio(
+                            self.remove_choice_made && self.remove_move_to.as_deref() == Some(oid),
+                            format!("Move them to {oname}"),
+                        )
+                        .clicked()
+                    {
+                        self.remove_move_to = Some(oid.clone());
+                        self.remove_choice_made = true;
                     }
                 }
+                if ui
+                    .radio(
+                        self.remove_choice_made && self.remove_move_to.is_none(),
+                        "Delete them with the account",
+                    )
+                    .clicked()
+                {
+                    self.remove_move_to = None;
+                    self.remove_choice_made = true;
+                }
+                if !self.remove_choice_made {
+                    ui.colored_label(pal::warn(), "Pick one to continue.");
+                } else if self.remove_move_to.is_none() {
+                    ui.colored_label(
+                        pal::red(),
+                        format!("{rules} rule(s)/item(s) will be permanently deleted."),
+                    );
+                } else {
+                    ui.label("The account they move to will show them in its forecast.");
+                }
+            }
+            ui.add_space(4.0);
+            if transfers == 0 {
+                ui.label("No transfers involve this account.");
+            } else {
                 ui.label(format!(
-                    "{transfers} transfer(s) involving this account will be deleted."
+                    "{transfers} transfer(s) involving this account will be deleted:"
                 ));
-                ui.label("The change is saved right away. A copy of the current file is kept first.");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Remove account").clicked() {
-                        confirm = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                });
+                list(ui, &transfer_names);
+            }
+            ui.add_space(4.0);
+            ui.label(
+                "The change is saved right away. A backup of your data is kept first \
+                 (Settings > Backups).",
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(chosen, egui::Button::new("Remove account"))
+                    .clicked()
+                {
+                    confirm = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
             });
-        if confirm {
+        });
+        if modal.should_close() {
+            cancel = true;
+        }
+        if confirm && chosen {
             self.pending_remove_account = None;
             let backup = format!("{}.bak-before-account-removal", self.config_path);
             let _ = std::fs::copy(&self.config_path, backup);
-            let target = self.remove_move_to.clone();
+            let _ = crate::backup::create_backup(
+                &self.config_path,
+                &crate::backup::now_stamp(),
+                Some("before-account-removal"),
+            );
+            self.backups = None;
+            let target = if rules == 0 { None } else { self.remove_move_to.clone() };
             self.remove_account(&id, target.as_deref());
         } else if cancel {
             self.pending_remove_account = None;
@@ -4810,6 +5036,7 @@ impl eframe::App for FinanceGuiApp {
             });
         }
         self.draw_remove_account_dialog(ctx);
+        self.draw_restore_dialog(ctx);
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.label(&self.status_msg);
         });
@@ -5511,6 +5738,235 @@ mod v017_tests {
         // The one to a removed account is left out.
         assert!(!texts.iter().any(|(t, _)| t.contains("Old account") || t.contains("$99.00")));
         println!("Transfer to a removed account: not listed");
+    }
+
+    fn cfg_with_test_account() -> FinanceConfig {
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts.push(AccountInfo {
+            id: "test".into(),
+            name: "Test".into(),
+            starting_balance: 10_000,
+        });
+        cfg.one_off_items.push(OneOffItem {
+            account_id: "test".into(),
+            name: "Test bill".into(),
+            amount: -1_200,
+            date: "2026-12-20".into(),
+        });
+        cfg.transfers.push(TransferRule {
+            name: "Top up".into(),
+            from_account: "main".into(),
+            to_account: "test".into(),
+            amount: 500,
+            date: "2026-12-21".into(),
+        });
+        cfg
+    }
+
+    fn draw_with_dialogs(app: &mut FinanceGuiApp, ui: &mut egui::Ui) {
+        app.draw_remove_account_dialog(ui.ctx());
+        app.draw_restore_dialog(ui.ctx());
+    }
+
+    /// A dialog is laid out out of sight on the frame it first appears, so draw two frames.
+    fn dialog_frame(ctx: &egui::Context, app: &mut FinanceGuiApp) -> Vec<(String, egui::Rect)> {
+        frame(ctx, app, vec![], draw_with_dialogs);
+        frame(ctx, app, vec![], draw_with_dialogs)
+    }
+
+    #[test]
+    fn removing_an_account_asks_and_picks_nothing_for_you() {
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = draw_with_dialogs;
+        let mut app = make_app(cfg_with_test_account());
+        app.save_config();
+        // What the Remove button on the Test account does.
+        app.remove_move_to = None;
+        app.remove_choice_made = false;
+        app.pending_remove_account = Some("test".into());
+
+        let texts = dialog_frame(&ctx, &mut app);
+        for shown in [
+            "Remove account?",
+            "  • Test bill (One-Off)",
+            "Move them to Main",
+            "Delete them with the account",
+            "Pick one to continue.",
+            "  • Top up: Main to Test",
+        ] {
+            assert!(has(&texts, shown), "dialog shows {shown:?}");
+        }
+        println!("Dialog lists: Test bill (One-Off); transfer Top up: Main to Test; nothing chosen yet");
+
+        // "Remove account" does nothing until a choice is made.
+        click(&ctx, &mut app, find(&texts, "Remove account").center(), draw);
+        assert!(app.cfg.accounts.iter().any(|a| a.id == "test"), "not removed");
+        assert_eq!(app.pending_remove_account.as_deref(), Some("test"), "still asking");
+        println!("Clicked Remove account with nothing chosen: nothing happened, still asking");
+
+        // Pick "Move them to Main", then Remove account.
+        let texts = dialog_frame(&ctx, &mut app);
+        click(&ctx, &mut app, find(&texts, "Move them to Main").center(), draw);
+        let texts = dialog_frame(&ctx, &mut app);
+        assert!(!has(&texts, "Pick one to continue."));
+        click(&ctx, &mut app, find(&texts, "Remove account").center(), draw);
+        assert!(app.pending_remove_account.is_none());
+        assert!(!app.cfg.accounts.iter().any(|a| a.id == "test"), "removed");
+        let bill = app.cfg.one_off_items.iter().find(|o| o.name == "Test bill").unwrap();
+        assert_eq!(bill.account_id, "main");
+        assert!(app.cfg.transfers.is_empty());
+        let backups = crate::backup::list_backups(&app.config_path);
+        println!(
+            "Chose Move them to Main: Test removed, Test bill now on {}, transfer deleted, backup made: {:?}",
+            bill.account_id,
+            backups.iter().map(|b| b.name.as_str()).collect::<Vec<_>>()
+        );
+        assert!(backups.iter().any(|b| b.name.contains("before-account-removal")));
+        let kept = crate::backup::read_backup(&backups[0].path).unwrap();
+        assert!(kept.accounts.iter().any(|a| a.id == "test"), "the backup still has Test");
+    }
+
+    #[test]
+    fn removing_an_account_can_delete_its_rules_or_be_cancelled() {
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = draw_with_dialogs;
+
+        // Cancel, Escape: nothing changes.
+        let mut app = make_app(cfg_with_test_account());
+        app.save_config();
+        let before = app.cfg.clone();
+        app.pending_remove_account = Some("test".into());
+        let texts = dialog_frame(&ctx, &mut app);
+        click(&ctx, &mut app, find(&texts, "Cancel").center(), draw);
+        assert!(app.pending_remove_account.is_none() && app.cfg == before);
+        app.pending_remove_account = Some("test".into());
+        frame(&ctx, &mut app, vec![], draw);
+        let esc = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(&ctx, &mut app, vec![esc], draw);
+        assert!(app.pending_remove_account.is_none() && app.cfg == before);
+        println!("Cancel and Escape: dialog closed, nothing changed");
+
+        // Delete them with the account.
+        app.remove_choice_made = false;
+        app.pending_remove_account = Some("test".into());
+        let texts = dialog_frame(&ctx, &mut app);
+        click(&ctx, &mut app, find(&texts, "Delete them with the account").center(), draw);
+        let texts = dialog_frame(&ctx, &mut app);
+        assert!(has(&texts, "1 rule(s)/item(s) will be permanently deleted."));
+        click(&ctx, &mut app, find(&texts, "Remove account").center(), draw);
+        assert!(!app.cfg.accounts.iter().any(|a| a.id == "test"));
+        assert!(!app.cfg.one_off_items.iter().any(|o| o.name == "Test bill"));
+        println!("Chose Delete them: Test and its Test bill are gone");
+
+        // An account nothing uses: no choice needed.
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts.push(AccountInfo { id: "empty".into(), name: "Empty".into(), starting_balance: 0 });
+        let mut app = make_app(cfg);
+        app.save_config();
+        app.pending_remove_account = Some("empty".into());
+        let texts = dialog_frame(&ctx, &mut app);
+        assert!(has(&texts, "No rules or one-off items use this account."));
+        click(&ctx, &mut app, find(&texts, "Remove account").center(), draw);
+        assert!(!app.cfg.accounts.iter().any(|a| a.id == "empty"));
+        println!("Account with nothing on it: removed after one click on Remove account");
+    }
+
+    #[test]
+    fn settings_backups_back_up_now_and_restore() {
+        let ctx = quiet_ctx();
+        let settings: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_backups_setting;
+        let dialogs: fn(&mut FinanceGuiApp, &mut egui::Ui) = draw_with_dialogs;
+        let mut app = make_app(FinanceConfig::default());
+        app.save_config();
+        let texts = frame(&ctx, &mut app, vec![], settings);
+        assert!(has(&texts, "No backups yet."));
+
+        click(&ctx, &mut app, find(&texts, "Back up now").center(), settings);
+        let texts = frame(&ctx, &mut app, vec![], settings);
+        println!("Back up now: {}", app.status_msg);
+        assert!(app.status_msg.starts_with("Backed up to finance_config-"));
+        let restore_btn = find(&texts, "Restore");
+
+        // Change the data after the backup: add an account.
+        app.cfg.accounts.push(AccountInfo { id: "later".into(), name: "Later".into(), starting_balance: 0 });
+        app.save_config();
+
+        click(&ctx, &mut app, restore_btn.center(), settings);
+        assert!(app.pending_restore.is_some());
+        let texts = dialog_frame(&ctx, &mut app);
+        assert!(has(&texts, "Restore backup?") && has(&texts, "It has these accounts: Main."));
+        // The dialog's Restore button (not the list's): the one in the dialog.
+        click(&ctx, &mut app, find(&texts, "Restore").center(), dialogs);
+        println!("Restore: {}", app.status_msg);
+        assert!(app.pending_restore.is_none());
+        assert!(!app.cfg.accounts.iter().any(|a| a.id == "later"), "back to the backup");
+        let names: Vec<String> =
+            crate::backup::list_backups(&app.config_path).into_iter().map(|b| b.name).collect();
+        println!("Backups now: {names:?}");
+        let before = names.iter().find(|n| n.contains("before-restore")).expect("current data kept");
+        let kept = crate::backup::read_backup(
+            &crate::backup::backup_dir(&app.config_path).join(before),
+        )
+        .unwrap();
+        assert!(kept.accounts.iter().any(|a| a.id == "later"), "the before-restore copy has Later");
+
+        // A broken file can't be restored: the button is greyed out.
+        let broken = crate::backup::backup_dir(&app.config_path).join("broken.json");
+        std::fs::write(&broken, "not json").unwrap();
+        app.pending_restore = Some(crate::backup::BackupFile { name: "broken.json".into(), path: broken, size: 8 });
+        let texts = dialog_frame(&ctx, &mut app);
+        assert!(has(&texts, "This file can't be restored:"));
+        click(&ctx, &mut app, find(&texts, "Restore").center(), dialogs);
+        assert!(app.pending_restore.is_some(), "Restore is greyed out");
+        println!("broken.json: \"This file can't be restored\", Restore greyed out");
+    }
+
+    #[test]
+    fn deposits_wait_until_cleared_on_daily_balances() {
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        // Opening a file from before the rule fills in today: older deposits keep counting.
+        let app = make_app(FinanceConfig::default());
+        println!("Opened an older file on {}: deposits wait from {:?}", app.today.fmt_ymd(), app.cfg.deposits_wait_since);
+        assert_eq!(app.cfg.deposits_wait_since.as_deref(), Some("2026-12-07"));
+        assert!(app.needs_save);
+
+        // A file where it started Dec 1: the Dec 1 pension waits until cleared.
+        let mut cfg = FinanceConfig::default();
+        cfg.deposits_wait_since = Some("2026-12-01".into());
+        cfg.anchor_date = Some("2026-12-01".into());
+        let mut app = make_app(cfg);
+        assert_eq!(app.cfg.deposits_wait_since.as_deref(), Some("2026-12-01"), "kept as it was");
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let pension = texts.iter().find(|(t, _)| t.contains("Monthly Pension")).unwrap();
+        println!("Daily Balances, Dec 1: {}", pension.0);
+        assert!(pension.0.contains("waiting to clear"));
+        assert!(has(&texts, "$1200.00") && !has(&texts, "$3050.00"), "pension not counted");
+        assert!(has(&texts, "$1055.00"), "the Dec 10 bill still counts");
+
+        // Mark it cleared on Transactions: it counts on Dec 1.
+        let key = crate::rules::keyed_items_on_date(&app.cfg, CivilDate::new(2026, 12, 1).unwrap())
+            .unwrap()
+            .into_iter()
+            .find(|(t, _)| t.item.label.contains("Pension"))
+            .unwrap()
+            .1;
+        app.cfg.cleared_transactions.push(key);
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let pension = texts.iter().find(|(t, _)| t.contains("Monthly Pension")).unwrap();
+        println!("After clearing it: {} / $3050.00 shown: {}", pension.0, has(&texts, "$3050.00"));
+        assert!(!pension.0.contains("waiting") && has(&texts, "$3050.00"));
+
+        // No checkbox for it in Settings.
+        let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_settings_tab);
+        assert!(!texts.iter().any(|(t, _)| t.contains("Deposits wait")));
+        println!("Settings has no checkbox for it");
     }
 
     #[test]

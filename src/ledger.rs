@@ -1,7 +1,7 @@
 use crate::calendar::CivilDate;
 use crate::money::{fmt_cents, fmt_signed, Cents};
 use crate::rules::{
-    account_name, items_for_account, transfers_on_date, AccountInfo, FinanceConfig,
+    account_name, counted_items_for_account, transfers_on_date, AccountInfo, FinanceConfig,
 };
 
 #[derive(Debug, Clone)]
@@ -22,6 +22,10 @@ pub struct AccountDailyRow {
     pub account_balances: Vec<Cents>,
     pub notes: Vec<String>,
 }
+
+/// Added to a deposit listed on Daily Balances that doesn't count yet ("Deposits wait until
+/// cleared" in Settings).
+pub const WAITING: &str = "waiting to clear";
 
 /// A transfer is only applied when both of its accounts exist. Otherwise money would leave one
 /// account and arrive nowhere (or the reverse), and the forecast would be wrong.
@@ -46,10 +50,19 @@ pub fn project_account_balances(
         let mut day_net: Cents = 0;
         let mut notes = Vec::new();
 
-        for item in items_for_account(cfg, &account.id, d)? {
+        let (counted, waiting) = counted_items_for_account(cfg, &account.id, d, today)?;
+        for item in counted {
             running += item.delta;
             day_net += item.delta;
             notes.push(format!("{} ({})", item.label, fmt_signed(item.delta)));
+        }
+        // Listed, but not counted until marked cleared on the Transactions tab.
+        for item in waiting {
+            notes.push(format!(
+                "{} ({}) {WAITING}",
+                item.label,
+                fmt_signed(item.delta)
+            ));
         }
 
         for t in transfers_on_date(cfg, d) {
@@ -103,11 +116,20 @@ pub fn project_total_balances(
         let mut notes = Vec::new();
 
         for (idx, acc) in cfg.accounts.iter().enumerate() {
-            for item in items_for_account(cfg, &acc.id, d)? {
+            let (counted, waiting) = counted_items_for_account(cfg, &acc.id, d, today)?;
+            for item in counted {
                 running[idx] += item.delta;
                 day_net += item.delta;
                 notes.push(format!(
                     "{} [{}] ({})",
+                    item.label,
+                    acc.name,
+                    fmt_signed(item.delta)
+                ));
+            }
+            for item in waiting {
+                notes.push(format!(
+                    "{} [{}] ({}) {WAITING}",
                     item.label,
                     acc.name,
                     fmt_signed(item.delta)
@@ -211,6 +233,99 @@ mod tests {
             amount,
             date: date.into(),
         }
+    }
+
+    #[test]
+    fn deposits_wait_until_cleared_withdrawals_do_not() {
+        // Default config, today Dec 12. Dec 1 pension +1850, Dec 10 utilities -145,
+        // Dec 11 paycheck +950, Dec 20 phone -25, Dec 25 paycheck +950.
+        let today = d(2026, 12, 12);
+        let mut cfg = FinanceConfig::default();
+        let bal = |cfg: &FinanceConfig, day: u32| {
+            project_total_balances(cfg, today, d(2026, 12, 1), 30).unwrap()[(day - 1) as usize]
+                .total_balance
+        };
+        let show = |cfg: &FinanceConfig, what: &str| {
+            println!(
+                "{what:<46} Dec 1 {:>8}  Dec 10 {:>8}  Dec 11 {:>8}  Dec 20 {:>8}  Dec 25 {:>8}",
+                fmt_cents(bal(cfg, 1)),
+                fmt_cents(bal(cfg, 10)),
+                fmt_cents(bal(cfg, 11)),
+                fmt_cents(bal(cfg, 20)),
+                fmt_cents(bal(cfg, 25))
+            )
+        };
+        show(&cfg, "No start day yet (as before):");
+        assert_eq!(bal(&cfg, 11), 120_000 + 185_000 - 14_500 + 95_000);
+
+        // Started Dec 1: the pension (Dec 1) and paycheck (Dec 11) wait; the Dec 10 bill
+        // counts; the Dec 25 paycheck is in the future, so it counts.
+        cfg.deposits_wait_since = Some("2026-12-01".into());
+        show(&cfg, "Started Dec 1, nothing cleared:");
+        assert_eq!(bal(&cfg, 1), 120_000);
+        assert_eq!(bal(&cfg, 10), 120_000 - 14_500);
+        assert_eq!(bal(&cfg, 11), 120_000 - 14_500, "paycheck waits");
+        assert_eq!(bal(&cfg, 20), 120_000 - 14_500 - 2_500, "bills still count");
+        assert_eq!(bal(&cfg, 25), 120_000 - 14_500 - 2_500 + 95_000, "future paycheck counts");
+        let rows = project_total_balances(&cfg, today, d(2026, 12, 1), 30).unwrap();
+        let note = rows[10].notes.iter().find(|n| n.contains("Paycheck")).unwrap();
+        println!("  Dec 11 is listed as: {note}");
+        assert!(note.ends_with(WAITING) && rows[10].total_net_change == 0);
+
+        // Clear the Dec 11 paycheck on Transactions: it counts on Dec 11.
+        let key = crate::rules::keyed_items_on_date(&cfg, d(2026, 12, 11))
+            .unwrap()
+            .into_iter()
+            .find(|(t, _)| t.item.delta > 0)
+            .unwrap()
+            .1;
+        cfg.cleared_transactions.push(key);
+        show(&cfg, "Dec 11 paycheck cleared:");
+        assert_eq!(bal(&cfg, 10), 120_000 - 14_500, "nothing changes before Dec 11");
+        assert_eq!(bal(&cfg, 11), 120_000 - 14_500 + 95_000);
+        assert_eq!(bal(&cfg, 25), 120_000 - 14_500 + 95_000 - 2_500 + 95_000);
+
+        // Started later (Dec 5): the Dec 1 pension, from before, counts as usual.
+        cfg.cleared_transactions.clear();
+        cfg.deposits_wait_since = Some("2026-12-05".into());
+        show(&cfg, "Started Dec 5, nothing cleared:");
+        assert_eq!(bal(&cfg, 1), 120_000 + 185_000);
+        assert_eq!(bal(&cfg, 11), 120_000 + 185_000 - 14_500);
+
+        // One account's view agrees with the total.
+        let main = cfg.accounts[0].clone();
+        let one = project_account_balances(&cfg, &main, today, d(2026, 12, 1), 30).unwrap();
+        assert_eq!(one[10].ending_balance, 120_000 + 185_000 - 14_500);
+        assert!(one[10].notes.iter().any(|n| n.ends_with(WAITING)));
+        println!("  Main on its own: Dec 11 {} (paycheck waiting)", fmt_cents(one[10].ending_balance));
+    }
+
+    #[test]
+    fn a_waiting_deposit_today_and_a_duplicate_are_handled_separately() {
+        // Two identical one-off deposits today: clearing one counts only that one.
+        let today = d(2026, 12, 12);
+        let mut cfg = empty_cfg(&[("main", 10_000)]);
+        cfg.deposits_wait_since = Some("2026-12-01".into());
+        for _ in 0..2 {
+            cfg.one_off_items.push(OneOffItem {
+                account_id: "main".into(),
+                name: "Refund".into(),
+                amount: 2_000,
+                date: "2026-12-12".into(),
+            });
+        }
+        let bal = |cfg: &FinanceConfig| {
+            project_total_balances(cfg, today, today, 0).unwrap()[0].total_balance
+        };
+        assert_eq!(bal(&cfg), 10_000, "both wait, today included");
+        let keys: Vec<String> = crate::rules::keyed_items_on_date(&cfg, today)
+            .unwrap()
+            .into_iter()
+            .map(|(_, k)| k)
+            .collect();
+        cfg.cleared_transactions.push(keys[1].clone());
+        println!("Two $20.00 refunds today, cleared {}: balance {}", keys[1], fmt_cents(bal(&cfg)));
+        assert_eq!(bal(&cfg), 12_000, "only the cleared one counts");
     }
 
     #[test]
