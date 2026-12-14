@@ -7,7 +7,7 @@ use crate::ledger::{
 };
 use crate::rules::{
     account_name, all_items_on_date_lenient, config_warnings, keyed_items_on_date_lenient,
-    ss_wednesday_ordinal, AccountInfo, ConfigError, DAYS_AHEAD_MAX, FONT_SCALE_MAX, FONT_SCALE_MIN,
+    ss_wednesday_ordinal, transfers_on_date, AccountInfo, ConfigError, DAYS_AHEAD_MAX, FONT_SCALE_MAX, FONT_SCALE_MIN,
     BiweeklyIncomeRule, BiweeklyPaymentRule, FinanceConfig, FixedPaymentRule, MonthlyIncomeRule,
     OneOffItem, QuarterlyPaymentRule, SemiannualPaymentRule, SemimonthlyIncomeRule,
     SocialSecurityRule, ThemeChoice, TransferRule, WeeklyIncomeRule, YearlyPaymentRule,
@@ -2268,38 +2268,14 @@ impl FinanceGuiApp {
         }
     }
 
-    /// The Perpetual Calendar as a journal: one month, each date followed by its bills and
-    /// deposits (description, amount, account), wrapped to the window and scrolled when it
+    /// The Perpetual Calendar as a journal: one month, each date followed by its bills,
+    /// deposits and transfers (description, amount, account), wrapped to the window and scrolled when it
     /// doesn't fit. Returns the date that was clicked, if any.
     fn draw_calendar_journal(&mut self, ui: &mut egui::Ui) -> Option<CivilDate> {
         const ROW_H: f32 = 20.0;
         let total_days = days_in_month(self.cal_year, self.cal_month);
         let show_empty = self.cfg.journal_show_empty_dates;
         let today = self.today;
-
-        // (date, [(description, amount, account)]) for the dates to list.
-        let mut days: Vec<(CivilDate, Vec<(String, Cents, String)>)> = Vec::new();
-        for d in 1..=total_days {
-            let Ok(dt) = CivilDate::new(self.cal_year, self.cal_month, d) else {
-                continue;
-            };
-            let items: Vec<(String, Cents, String)> = all_items_on_date_lenient(&self.cfg, dt)
-                .0
-                .iter()
-                .map(|t| {
-                    (
-                        clean_label(&t.item.label).to_string(),
-                        t.item.delta,
-                        account_name(&self.cfg, &t.account_id).to_string(),
-                    )
-                })
-                .collect();
-            // Today is always listed, like on Daily Balances.
-            if items.is_empty() && !show_empty && dt != today {
-                continue;
-            }
-            days.push((dt, items));
-        }
 
         let amount_text = |delta: Cents| -> String {
             if delta >= 0 {
@@ -2308,13 +2284,64 @@ impl FinanceGuiApp {
                 format!("-{}", fmt_dollars(delta.abs()))
             }
         };
+        let has_account = |id: &str| self.cfg.accounts.iter().any(|a| a.id == id);
+
+        // (date, [(description, amount text, is a deposit, account)]) for the dates to list.
+        let mut days: Vec<(CivilDate, Vec<(String, String, bool, String)>)> = Vec::new();
+        for d in 1..=total_days {
+            let Ok(dt) = CivilDate::new(self.cal_year, self.cal_month, d) else {
+                continue;
+            };
+            let mut items: Vec<(String, String, bool, String)> =
+                all_items_on_date_lenient(&self.cfg, dt)
+                    .0
+                    .iter()
+                    .map(|t| {
+                        (
+                            clean_label(&t.item.label).to_string(),
+                            amount_text(t.item.delta),
+                            t.item.delta >= 0,
+                            account_name(&self.cfg, &t.account_id).to_string(),
+                        )
+                    })
+                    .collect();
+            // Transfers move money between two accounts, so the amount has no + or -, and the
+            // account column names both: "Main to Savings". Like Daily Balances, a transfer
+            // whose account no longer exists is left out.
+            for t in transfers_on_date(&self.cfg, dt) {
+                if !has_account(&t.from_account) || !has_account(&t.to_account) {
+                    continue;
+                }
+                let name = t.name.trim();
+                items.push((
+                    if name.is_empty() {
+                        "Transfer".to_string()
+                    } else {
+                        format!("Transfer: {name}")
+                    },
+                    fmt_dollars(t.amount),
+                    false,
+                    format!(
+                        "{} to {}",
+                        account_name(&self.cfg, &t.from_account),
+                        account_name(&self.cfg, &t.to_account)
+                    ),
+                ));
+            }
+            // Today is always listed, like on Daily Balances.
+            if items.is_empty() && !show_empty && dt != today {
+                continue;
+            }
+            days.push((dt, items));
+        }
+
         // The amount column is as wide as the widest amount at the current text size.
         let font = egui::TextStyle::Body.resolve(ui.style());
         let w_amount = ui.fonts(|f| {
             days.iter()
                 .flat_map(|(_, items)| items.iter())
-                .map(|(_, delta, _)| {
-                    f.layout_no_wrap(amount_text(*delta), font.clone(), egui::Color32::WHITE)
+                .map(|(_, amount, _, _)| {
+                    f.layout_no_wrap(amount.clone(), font.clone(), egui::Color32::WHITE)
                         .size()
                         .x
                 })
@@ -2366,7 +2393,7 @@ impl FinanceGuiApp {
                             );
                         }
                         let gap = ui.spacing().item_spacing.x;
-                        for (i, (desc, delta, account)) in items.iter().enumerate() {
+                        for (i, (desc, amount, deposit, account)) in items.iter().enumerate() {
                             let avail = ui.available_width();
                             let w_account = (avail * 0.28).clamp(80.0, 260.0);
                             // Keep the three columns close together on a wide window, so
@@ -2388,8 +2415,8 @@ impl FinanceGuiApp {
                                         egui::Layout::top_down(egui::Align::Max),
                                         |ui| {
                                             ui.set_width(w_amount);
-                                            let text = egui::RichText::new(amount_text(*delta));
-                                            ui.label(if *delta >= 0 {
+                                            let text = egui::RichText::new(amount.as_str());
+                                            ui.label(if *deposit {
                                                 text.color(pal::green())
                                             } else {
                                                 text
@@ -5418,6 +5445,72 @@ mod v017_tests {
         println!("After scrolling down: \"Small bill 39\" at y={:.0} (window is 500 tall)", last.min.y);
         assert!(last.max.y <= 500.0);
         assert!(has(&texts, "Next >") && has(&texts, "Journal view"), "controls still at the top after scrolling");
+    }
+
+    #[test]
+    fn journal_view_lists_transfers_between_accounts() {
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts.push(AccountInfo {
+            id: "savings".into(),
+            name: "Savings".into(),
+            starting_balance: 0,
+        });
+        // A named transfer on a day with nothing else, an unnamed one, and one whose
+        // account was removed (Daily Balances leaves that one out too).
+        cfg.transfers.push(TransferRule {
+            name: "Rainy day fund".into(),
+            from_account: "main".into(),
+            to_account: "savings".into(),
+            amount: 5_000,
+            date: "2026-12-14".into(),
+        });
+        cfg.transfers.push(TransferRule {
+            name: String::new(),
+            from_account: "savings".into(),
+            to_account: "main".into(),
+            amount: 2_500,
+            date: "2026-12-10".into(),
+        });
+        cfg.transfers.push(TransferRule {
+            name: "Old account".into(),
+            from_account: "main".into(),
+            to_account: "gone".into(),
+            amount: 9_900,
+            date: "2026-12-14".into(),
+        });
+        let mut app = make_app(cfg);
+        app.tab = Tab::Calendar;
+        app.cfg.calendar_journal = true;
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+
+        // Dec 14 has only the transfer, and is listed even with empty dates hidden.
+        let date = find(&texts, "2026-12-14");
+        let desc = find(&texts, "Transfer: Rainy day fund");
+        let amount = find(&texts, "$50.00");
+        let accounts = find(&texts, "Main to Savings");
+        println!(
+            "2026-12-14: \"Transfer: Rainy day fund\" x={:.0}, \"$50.00\" x={:.0}, \"Main to Savings\" x={:.0}",
+            desc.min.x, amount.min.x, accounts.min.x
+        );
+        assert!(desc.min.y > date.min.y);
+        assert!((amount.center().y - desc.center().y).abs() < 4.0);
+        assert!((accounts.center().y - desc.center().y).abs() < 4.0);
+        assert!(desc.max.x < amount.min.x && amount.max.x < accounts.min.x);
+        assert!(!has(&texts, "+$50.00") && !has(&texts, "-$50.00"), "no + or - on a transfer");
+
+        // Dec 10: the unnamed transfer sits with that day's bill.
+        let bill = find(&texts, "Utilities / Internet");
+        let unnamed = find(&texts, "Transfer");
+        let back = find(&texts, "Savings to Main");
+        assert!(has(&texts, "$25.00"));
+        assert!(unnamed.min.y > bill.min.y && (back.center().y - unnamed.center().y).abs() < 4.0);
+        println!("2026-12-10: Utilities / Internet, then \"Transfer\" $25.00 Savings to Main");
+
+        // The one to a removed account is left out.
+        assert!(!texts.iter().any(|(t, _)| t.contains("Old account") || t.contains("$99.00")));
+        println!("Transfer to a removed account: not listed");
     }
 
     #[test]

@@ -56,7 +56,7 @@ const CALENDAR_JOURNAL: Feature = Feature {
     place: "Perpetual Calendar > Journal view",
     text: "Tick Journal view and the month fills the page as a journal: each date with its bills \
            and deposits for all accounts listed under it, showing the description, the amount and \
-           the account. Ticking it also switches Daily Balances to All accounts, so both show \
+           the account. Transfers are listed too, with both accounts, such as Main to Savings. Ticking it also switches Daily Balances to All accounts, so both show \
            the same bills. Cashdays always starts with the grid. \
            Long text wraps, and the page scrolls when the month doesn't fit. Show empty dates \
            also lists the days with nothing scheduled; today is always listed. < Prev, Next > \
