@@ -150,8 +150,9 @@ pub struct FinanceConfig {
     #[serde(default)]
     pub hide_net_column: bool,
     /// Perpetual Calendar: show the month as a journal (each date with its bills listed)
-    /// instead of the small grid.
-    #[serde(default)]
+    /// instead of the small grid. Not saved: Cashdays always starts with the grid. (An older
+    /// file that has it is read without error and the value is ignored.)
+    #[serde(skip)]
     pub calendar_journal: bool,
     /// Perpetual Calendar journal: also list dates with nothing scheduled.
     #[serde(default)]
@@ -1661,7 +1662,7 @@ mod tests {
 
     #[test]
     fn hide_net_and_calendar_journal_are_saved_with_safe_defaults() {
-        // A file from before these settings existed: Net shown, calendar grid, empty dates hidden.
+        // A file from before these settings existed: Net shown, empty dates hidden.
         let old = parse_config_text(r#"{"version": 2}"#, "p").unwrap().cfg;
         println!(
             "old file: hide_net_column {}, calendar_journal {}, journal_show_empty_dates {}",
@@ -1675,11 +1676,20 @@ mod tests {
         let text = serde_json::to_string_pretty(&cfg).unwrap();
         let back = parse_config_text(&text, "p").unwrap().cfg;
         println!(
-            "saved true / true / true, loaded {} / {} / {}",
+            "set true / true / true, loaded {} / {} / {} (Journal view is never saved)",
             back.hide_net_column, back.calendar_journal, back.journal_show_empty_dates
         );
-        assert!(back.hide_net_column && back.calendar_journal && back.journal_show_empty_dates);
+        assert!(back.hide_net_column && back.journal_show_empty_dates);
+        assert!(!text.contains("calendar_journal") && !back.calendar_journal);
+        // A file written by the earlier Develop build, which saved Journal view, still loads
+        // and starts with the grid.
+        let earlier = parse_config_text(r#"{"version": 2, "calendar_journal": true}"#, "p")
+            .unwrap()
+            .cfg;
+        println!("file with \"calendar_journal\": true loads with calendar_journal {}", earlier.calendar_journal);
+        assert!(!earlier.calendar_journal);
     }
+
 
     #[test]
     fn days_ahead_and_show_every_day_are_saved_with_safe_defaults() {

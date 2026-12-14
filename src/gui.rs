@@ -2153,9 +2153,19 @@ impl FinanceGuiApp {
                 self.cal_month = self.today.month;
             }
             ui.separator();
-            ui.checkbox(&mut self.cfg.calendar_journal, "Journal view").on_hover_text(
-                "Fill the page with this month's dates and list each day's bills and deposits",
-            );
+            if ui
+                .checkbox(&mut self.cfg.calendar_journal, "Journal view")
+                .on_hover_text(
+                    "Fill the page with this month's dates and list each day's bills and \
+                     deposits for all accounts. Daily Balances switches to All accounts to match.",
+                )
+                .changed()
+                && self.cfg.calendar_journal
+            {
+                // The journal lists every account, so show every account on Daily Balances
+                // too, or bills on other accounts would seem to be missing there.
+                self.balance_filter_account_id = None;
+            }
             if self.cfg.calendar_journal {
                 ui.checkbox(&mut self.cfg.journal_show_empty_dates, "Show empty dates")
                     .on_hover_text("Also list the dates with nothing scheduled");
@@ -5081,6 +5091,73 @@ mod v017_tests {
     }
 
     #[test]
+    fn journal_view_switches_daily_balances_to_all_accounts() {
+        let mut cfg = FinanceConfig::default();
+        cfg.accounts.push(AccountInfo {
+            id: "savings".into(),
+            name: "Savings".into(),
+            starting_balance: 50_000,
+        });
+        cfg.one_off_items.push(OneOffItem {
+            account_id: "savings".into(),
+            name: "Dentist".into(),
+            amount: -8_000,
+            date: "2026-12-16".into(),
+        });
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+
+        // Journal off: Daily Balances starts on Main, so the Savings bill isn't listed there.
+        let mut app = make_app(cfg.clone());
+        assert_eq!(app.balance_filter_account_id.as_deref(), Some("main"));
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(!texts.iter().any(|(t, _)| t.contains("Dentist")));
+        println!("Journal off: Daily Balances shows Main, Savings' Dentist bill not listed");
+
+        // Tick Journal view: Daily Balances switches to All accounts and lists it.
+        app.tab = Tab::Calendar;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Journal view").center(), draw);
+        assert!(app.cfg.calendar_journal);
+        assert_eq!(app.balance_filter_account_id, None);
+        app.tab = Tab::Balances;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(texts.iter().any(|(t, _)| t.contains("Dentist")));
+        println!("Ticked Journal view: Daily Balances shows {:?} (None = All accounts), Dentist listed", app.balance_filter_account_id);
+
+        // You can still pick Main by hand afterwards.
+        app.balance_filter_account_id = Some("main".into());
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(!texts.iter().any(|(t, _)| t.contains("Dentist")));
+        println!("Picked Main by hand afterwards: allowed");
+
+        // Unticking the journal leaves Daily Balances alone.
+        app.tab = Tab::Calendar;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Journal view").center(), draw);
+        assert!(!app.cfg.calendar_journal);
+        assert_eq!(app.balance_filter_account_id.as_deref(), Some("main"));
+        println!("Unticked Journal view: Daily Balances stays as chosen");
+
+        // Journal view isn't saved: after a restart it's off and Daily Balances is on Main.
+        app.tab = Tab::Calendar;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        click(&ctx, &mut app, find(&texts, "Journal view").center(), draw);
+        assert!(app.cfg.calendar_journal);
+        app.save_config();
+        let saved = std::fs::read_to_string(&app.config_path).unwrap();
+        let back = crate::rules::parse_config_text(&saved, "p").unwrap().cfg;
+        let restarted = make_app(back);
+        println!(
+            "Saved with Journal view ticked, then restarted: Journal view {}, Daily Balances shows {:?}",
+            restarted.cfg.calendar_journal, restarted.balance_filter_account_id
+        );
+        assert!(!restarted.cfg.calendar_journal);
+        assert_eq!(restarted.balance_filter_account_id.as_deref(), Some("main"));
+        let _ = cfg;
+    }
+
+    #[test]
     fn clicking_a_calendar_day_lists_its_bills_and_deposits_on_transactions() {
         let mut cfg = FinanceConfig::default();
         cfg.accounts.push(AccountInfo {
@@ -5222,7 +5299,7 @@ mod v017_tests {
 
         click(&ctx, &mut app, find(&texts, "Journal view").center(), draw);
         let texts = frame(&ctx, &mut app, vec![], draw);
-        assert!(app.cfg.calendar_journal && app.needs_save);
+        assert!(app.cfg.calendar_journal);
         assert!(!has(&texts, "10*"), "the grid is replaced");
         assert!(has(&texts, "December 2026"));
 
@@ -5276,8 +5353,9 @@ mod v017_tests {
 
         app.save_config();
         let text = std::fs::read_to_string(&app.config_path).unwrap();
-        assert!(text.contains("\"calendar_journal\": true") && text.contains("\"journal_show_empty_dates\": true"));
-        println!("Saved: \"calendar_journal\": true, \"journal_show_empty_dates\": true");
+        assert!(text.contains("\"journal_show_empty_dates\": true"));
+        assert!(!text.contains("calendar_journal"), "Journal view itself is never saved");
+        println!("Saved: \"journal_show_empty_dates\": true (Journal view itself is not saved)");
     }
 
     #[test]
