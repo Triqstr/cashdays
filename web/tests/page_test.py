@@ -242,6 +242,103 @@ async def saving(b):
     d["accounts"] = [a for a in d["accounts"] if a["id"] != "savings"]; await g.evaluate("breakSaves = false"); await put(d); await g.click("#retry"); await wait(400)
     ok("adding to an account the desktop just removed: says so and carries on", "Not saved: That account" in await said(), await said())
     await g.click("#add"); await fill("3", "After that"); await save_(); ok("and the next one is saved", "After that" in await disk(), await said())
+    print("\nAgenda: bills and income")
+    await put(start); await wait(5600); await tab("A")
+    async def desktop_agrees(what):
+        """The desktop program reads what is on disk: the same totals on every day with something."""
+        if not EXE: return
+        with tempfile.TemporaryDirectory() as t:
+            f = pathlib.Path(t) / "cashdays"; f.mkdir(); (f / "finance_config.json").write_text(await disk())
+            out = subprocess.run([EXE, "balance", "--today", "2026-12-15", "--days", "214"], cwd=f, env={"XDG_DATA_HOME": t}, capture_output=True, text=True).stdout
+        desk = {l.split("|")[0].strip(): l.split("|")[3].strip() for l in out.splitlines() if l[:2] == "20"}
+        await tab("B"); await g.select_option("#acct", ""); mine = await g.eval_on_selector_all(".r", "r=>r.map(e=>[e.dataset.date,e.querySelector('.b').innerText])"); await g.select_option("#acct", label="Main"); await tab("A")
+        wrong = [(d, b, desk.get(d)) for d, b in mine if d in desk and desk[d] != b]
+        ok(f"{what}: the desktop program agrees on {len(mine)} days", len(mine) > 20 and not wrong, str(wrong[:3]))
+    rl = lambda name, n=0: g.locator(".o", has_text=name).nth(n)
+    async def rsave(): await g.click("#rSave"); await wait(350)
+    async def j(): return json.loads(await disk())
+    if SHOTS: await g.screenshot(path=SHOTS + "/agenda.png")
+    txt = await rl("Mortgage").inner_text(); ok("says when a bill falls and when it's next", "Monthly, the 15th. Next Dec 15" in txt, txt)
+    ok("income is listed apart from bills", "Pension" in await g.inner_text("#rows") and await g.locator("h2").all_inner_texts() == ["Bills\n+ Add a bill", "Income\n+ Add income"], str(await g.locator("h2").all_inner_texts()))
+    # A change that only touches dates to come is saved right away.
+    await rl("Phone").click(); ok("opens with a plain amount", await g.input_value("#rAmount") == "45.00" and await g.is_disabled("#rKind"))
+    if SHOTS: await g.screenshot(path=SHOTS + "/rform.png")
+    await g.fill("#rAmount", "-50"); await rsave(); d = await j(); ph = [x for x in d["fixed_payments"] if x["name"] == "Phone"]
+    ok("a future bill is changed without questions, minus or not", len(ph) == 1 and ph[0]["amount"] == 5000 and not await g.is_visible("#rform"), str(ph))
+    ok("nothing else in the file changes", same({**start, "fixed_payments": 0}, {**d, "fixed_payments": 0}) and len(d["fixed_payments"]) == len(start["fixed_payments"]))
+    await desktop_agrees("after a change")
+    # One with past dates: shows today's balance and offers to keep the past.
+    await tab("B"); bal = await today_balance(); await tab("A"); await rl("Electric").click(); await g.fill("#rAmount", "200"); await g.click("#rSave"); await wait(150)
+    ask_ = await g.inner_text("#rSure"); ok("a bill with past dates: asks, and shows today's balance before and after", f"{bal} becomes {float(bal) - 55:.2f}" in ask_ and await disk() == json.dumps(d, indent=2, ensure_ascii=False), ask_)
+    if SHOTS: await g.screenshot(path=SHOTS + "/rask.png")
+    await g.click("#rBack"); ok("Back returns to the form with what was typed", await g.input_value("#rAmount") == "200" and await g.is_visible("#rSave"))
+    await g.click("#rSave"); await g.click("#rKeep"); await wait(350); d = await j(); el_ = [(x["amount"], x["from_date"], x["to_date"]) for x in d["fixed_payments"] if x["name"] == "Electric"]
+    ok("Keep the past: the old one ends today, the new one starts tomorrow", el_ == [(14500, None, "2026-12-15"), (20000, "2026-12-16", None)], str(el_))
+    await tab("B"); ok("and today's balance hasn't moved", await today_balance() == bal); await tab("A")
+    ok("the old one is at the end of the list, marked ended later on", await g.locator(".o", has_text="Electric").count() == 2)
+    await desktop_agrees("after keeping the past")
+    await put(start); await wait(5600); await rl("Electric").click(); await g.fill("#rAmount", "200"); await g.click("#rSave"); await g.click("#rAll"); await wait(350); d = await j()
+    ok("Change the past too: one rule, new amount", [x["amount"] for x in d["fixed_payments"] if x["name"] == "Electric"] == [20000])
+    await tab("B"); ok("and today's balance changes as shown", f"{float(await today_balance()):.2f}" == f"{float(bal) - 55:.2f}"); await tab("A")
+    # A cleared paycheck keeps counting.
+    await put(start); await wait(5600); await rl("Pension").click(); await g.fill("#rName", "Teacher pension"); await rsave(); d = await j()
+    ok("renaming a paycheck: past ones stay cleared, so nothing is asked", not await g.is_visible("#rform") and "2026-12-01|main|[Monthly Income] Teacher pension|185000" in d["cleared_transactions"], str(d["cleared_transactions"]))
+    # Adding.
+    for kind, fill_, when in [
+        ("quarterly_payments", {"#rDay2": "20", "select#rStartMonth": "2"}, "Feb, May, Aug, Nov, the 20th. Next Feb 20, 2027"),
+        ("yearly_payments", {"#rDay2": "2", "select#rMonth": "3"}, "Yearly, Mar 2. Next Mar 2, 2027"),
+        ("semiannual_payments", {"#rDay2": "11", "select#rStartMonth": "1"}, "Jan, Jul, the 11th. Next Jan 11, 2027"),
+        ("biweekly_payments", {"#rStart": "2026-12-18"}, "Every 2 weeks, Fri. Next Dec 18"),
+        ("weekly_incomes", {"#rStart": "2026-12-17"}, "Every week, Thu. Next Dec 17"),
+        ("semimonthly_incomes", {"#rDayA": "18", "#rDayB": "31"}, "Monthly, the 18th and 31st. Next Dec 18"),
+        ("biweekly_incomes", {"#rStart": "2026-12-24"}, "Every 2 weeks, Thu. Next Dec 24"),
+        ("social_security_incomes", {"#rBirth": "25"}, "Social Security, 4th Wednesday. Next Dec 23"),
+    ]:
+        await g.click("#addBill" if "payments" in kind else "#addPay"); await g.select_option("#rKind", kind); await g.fill("#rAmount", "12.34"); await g.fill("#rName", "New " + kind)
+        for k, v in fill_.items(): await (g.select_option(k, v) if k.startswith("select") else g.fill(k, v))
+        if SHOTS and kind == "social_security_incomes": await g.screenshot(path=SHOTS + "/ss.png")
+        await rsave(); got = await rl("New " + kind).inner_text() if await rl("New " + kind).count() else await g.inner_text("#rform"); ok(f"adds {kind.replace('_', ' ')}", when in got and len((await j())[kind]) == 1, got)
+    await desktop_agrees("after adding 8 kinds")
+    await g.click("#addBill"); await g.fill("#rAmount", "30"); await g.fill("#rName", "Gym"); await g.fill("#rDay", "4"); await g.click("#rSave"); await wait(150)
+    ok("a new bill with a past date asks too", await g.inner_text("#rKeep") == "Start it tomorrow"); await g.click("#rKeep"); await wait(350)
+    ok("and can start tomorrow", [x["from_date"] for x in (await j())["fixed_payments"] if x["name"] == "Gym"] == ["2026-12-16"])
+    for box_, v, want in [("#rDay", "32", "1 to 31"), ("#rDay", "", "1 to 31"), ("#rName", " ", "Enter a name"), ("#rAmount", "x", "isn't an amount"), ("#rAmount", "0", "Enter an amount")]:
+        await g.click("#addBill"); await g.fill("#rAmount", "5"); await g.fill("#rName", "Z"); await g.fill("#rDay", "28"); await g.fill(box_, v); await rsave()
+        ok(f"{box_[2:]} {v!r} is refused", want in await g.inner_text("#rMsg"), await g.inner_text("#rMsg")); await g.click("#rCancel")
+    # Skipping a month.
+    await rl("Mortgage").click(); await g.click("summary"); await g.fill("#rSkip", "2027-01-15"); await g.click("#rSkipAdd")
+    if SHOTS: await g.screenshot(path=SHOTS + "/skip.png", full_page=True)
+    await rsave(); ok("one month can be skipped", [x["skip_dates"] for x in (await j())["fixed_payments"] if x["name"] == "Mortgage"] == [["2027-01-15"]])
+    await rl("Mortgage").click(); await g.click("summary") if not await g.is_visible("#rFrom") else None; await g.click("#rSkips button"); await rsave(); ok("and put back", [x["skip_dates"] for x in (await j())["fixed_payments"] if x["name"] == "Mortgage"] == [[]])
+    # Deleting.
+    await rl("New weekly").click(); await g.click("#rDelete"); ok("Delete asks first", await g.inner_text("#rAll") == "Yes, delete it" and not await g.is_visible("#rKeep")); await g.click("#rAll"); await wait(350)
+    ok("and deletes it", (await j())["weekly_incomes"] == [])
+    await rl("Electric").click(); await g.click("#rDelete"); ok("one with past dates can be stopped instead", "keep the past" in await g.inner_text("#rKeep")); await g.click("#rKeep"); await wait(350)
+    ok("stopped after today", [x["to_date"] for x in (await j())["fixed_payments"] if x["name"] == "Electric"] == ["2026-12-15"])
+    await desktop_agrees("after deleting and stopping")
+    # One that has already ended.
+    d = json.loads(json.dumps(start)); next(x for x in d["fixed_payments"] if x["name"] == "Electric")["to_date"] = "2026-12-12"; await put(d); await wait(5600)
+    txt = await rl("Electric").inner_text(); ok("an ended bill says so in the list", "Ended Dec 12" in txt, txt)
+    await rl("Electric").click(); ok("and in its form, with the To date showing", "ended Dec 12" in await g.inner_text("#rOver2") and await g.input_value("#rTo") == "2026-12-12")
+    await g.fill("#rAmount", "200"); await g.click("#rSave"); await wait(150)
+    ok("changing it explains, and doesn't offer tomorrow", "no dates after today" in await g.inner_text("#rAsk") and not await g.is_visible("#rKeep") and await g.inner_text("#rMsg") == "", await g.inner_text("#rSure"))
+    if SHOTS: await g.screenshot(path=SHOTS + "/ended.png")
+    await g.click("#rBack"); await g.fill("#rTo", ""); await g.click("#rSave"); await wait(150); ok("with the To date cleared it can start again tomorrow", await g.is_visible("#rKeep")); await g.click("#rKeep"); await wait(350)
+    got = [(x["amount"], x["from_date"], x["to_date"]) for x in (await j())["fixed_payments"] if x["name"] == "Electric"]
+    ok("and its past stays as it was", got == [(14500, None, "2026-12-12"), (20000, "2026-12-16", None)], str(got))
+    await g.locator(".o.over", has_text="Electric").click(); await g.click("#rDelete"); ok("deleting an ended one doesn't offer to stop it", not await g.is_visible("#rKeep") and "already ended" in await g.inner_text("#rAsk")); await g.click("#rBack"); await g.click("#rCancel")
+    # Both devices, and a bad date.
+    await rl("Phone").click(); await g.fill("#rAmount", "77"); d = await j(); next(x for x in d["fixed_payments"] if x["name"] == "Phone")["amount"] = 6600; await put(d); await rsave()
+    ok("a bill the desktop changed meanwhile isn't overwritten, and it says so", [x["amount"] for x in (await j())["fixed_payments"] if x["name"] == "Phone"] == [6600] and "Not changed" in await said(), await said())
+    d = json.loads(json.dumps(start)); next(x for x in d["fixed_payments"] if x["name"] == "Phone")["from_date"] = "2026-13-01"; await put(d); await wait(5600)
+    ok("a bad date from the desktop: says so and Agenda still works", "can't be worked out" in await g.inner_text("#notes") and "not valid" in await rl("Phone").inner_text(), await g.inner_text("#notes"))
+    await rl("Phone").click(); await g.evaluate("document.querySelector('#rform details').open = true"); await g.fill("#rFrom", "2026-12-01"); await rsave()
+    if await g.is_visible("#rAll"): await g.click("#rAll"); await wait(350)
+    ok("and it can be fixed on the phone", "can't be worked out" not in await g.inner_text("#notes") and [x["from_date"] for x in (await j())["fixed_payments"] if x["name"] == "Phone"] == ["2026-12-01"], await g.inner_text("#notes"))
+    for _ in range(15): await g.evaluate("size(view.size + 1)")
+    await rl("Phone").click(); ok("largest text: the form fits", await g.evaluate("(() => { const f = document.getElementById('rform'), b = f.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth && b.bottom <= innerHeight + 1 && f.scrollWidth <= f.clientWidth + 1; })()")); await g.click("#rCancel")
+    ok("and the list and four tabs do too", await g.evaluate("document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('nav button')].every(b => b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().right <= innerWidth)"))
+    for _ in range(15): await g.evaluate("size(view.size - 1)")
     print("\nBill reminder")
     await put(start); await wait(5600); await tab("B")
     if SHOTS: await g.screenshot(path=SHOTS + "/bill.png")

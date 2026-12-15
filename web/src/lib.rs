@@ -49,6 +49,17 @@ enum Change {
     /// Change a one-off. `old` is how it was, to find it: one-offs have no number of their own.
     Edit { old: OneOffItem, item: OneOffItem },
     Delete { old: OneOffItem },
+    /// A repeating bill or income. `kind` is the name of its list in the data file. Without
+    /// `old` it is added, without `item` it is deleted, with both it is changed. With
+    /// `keep_past`, everything up to and including today stays as it was: the old rule ends
+    /// today and the new one starts tomorrow.
+    Rule {
+        kind: String,
+        old: Option<Value>,
+        item: Option<Value>,
+        #[serde(default)]
+        keep_past: bool,
+    },
     /// Dismiss the bill reminders with these keys: the ones that were on screen.
     Dismiss { keys: Vec<String> },
 }
@@ -134,6 +145,8 @@ fn answer(request: &str) -> Result<Value, String> {
         "balances" => balances(&req, &cfg, today),
         "transactions" => transactions(&req, &cfg, today),
         "oneoffs" => Ok(one_offs(&req, &cfg)),
+        "rules" => rule_list(&req, &cfg, today),
+        "preview" => preview(&req, cfg, today),
         "change" => change(&req, cfg, today),
         other => Err(format!("Unknown request: {other}")),
     }
@@ -203,23 +216,22 @@ fn nth_key(key: &str, n: usize) -> String {
     if n == 0 { key.to_string() } else { format!("{key}#{}", n + 1) }
 }
 
-/// How many of the one-offs with this key are marked cleared.
+/// How many of the items with this key are marked cleared.
 fn marks(cfg: &FinanceConfig, key: &str) -> usize {
-    let is_one = |k: &String| {
-        k == key
-            || k.strip_prefix(key)
-                .and_then(|rest| rest.strip_prefix('#'))
-                .is_some_and(|n| n.parse::<u32>().is_ok())
-    };
-    cfg.cleared_transactions.iter().filter(|k| is_one(k)).count()
+    cfg.cleared_transactions.iter().filter(|k| is_one(k, key)).count()
 }
 
-/// Marks the first `n` of the identical one-offs with this key cleared, and no others.
+/// True for `key` itself and for "key#2", "key#3", ...
+fn is_one(k: &str, key: &str) -> bool {
+    k.strip_prefix(key).is_some_and(|rest| {
+        rest.is_empty() || rest.strip_prefix('#').is_some_and(|n| n.parse::<u32>().is_ok())
+    })
+}
+
+/// Marks the first `n` of the identical items with this key cleared, and no others.
 fn set_marks(cfg: &mut FinanceConfig, key: &str, n: usize) {
-    let had = marks(cfg, key);
-    let all: Vec<String> = (0..had.max(n) + cfg.one_off_items.len()).map(|i| nth_key(key, i)).collect();
-    cfg.cleared_transactions.retain(|k| !all.contains(k));
-    cfg.cleared_transactions.extend(all.into_iter().take(n));
+    cfg.cleared_transactions.retain(|k| !is_one(k, key));
+    cfg.cleared_transactions.extend((0..n).map(|i| nth_key(key, i)));
 }
 
 /// Takes a one-off out, with its cleared mark if it has one. Gives its place in the list and
@@ -322,6 +334,11 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
                 seen.retain(|b| keys.contains(&b.key));
                 finance_cal::reminders::dismiss_all(&mut cfg, &seen, today);
             }
+            Change::Rule { kind, old, item, keep_past } => {
+                if !change_rule(&mut cfg, today, kind, old.as_ref(), item.as_ref(), *keep_past)? {
+                    missing += 1;
+                }
+            }
             Change::Delete { old } => {
                 if take_one_off(&mut cfg, old).is_none() {
                     missing += 1;
@@ -331,6 +348,301 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
     }
     let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     Ok(json!({ "text": text, "missing": missing }))
+}
+
+// ─── Repeating bills and income ───
+
+/// The lists of repeating rules in the data file, bills first, in the desktop's order.
+const KINDS: [&str; 10] = [
+    "fixed_payments",
+    "yearly_payments",
+    "semiannual_payments",
+    "quarterly_payments",
+    "biweekly_payments",
+    "monthly_incomes",
+    "semimonthly_incomes",
+    "weekly_incomes",
+    "social_security_incomes",
+    "biweekly_incomes",
+];
+
+/// What to do with one of those lists.
+trait Work {
+    type Out;
+    fn on<T>(self, list: &mut Vec<T>) -> Result<Self::Out, String>
+    where
+        T: Clone + PartialEq + Serialize + serde::de::DeserializeOwned;
+}
+
+/// Does `work` on the list called `kind`.
+fn with_list<W: Work>(cfg: &mut FinanceConfig, kind: &str, work: W) -> Result<W::Out, String> {
+    match kind {
+        "fixed_payments" => work.on(&mut cfg.fixed_payments),
+        "yearly_payments" => work.on(&mut cfg.yearly_payments),
+        "semiannual_payments" => work.on(&mut cfg.semiannual_payments),
+        "quarterly_payments" => work.on(&mut cfg.quarterly_payments),
+        "biweekly_payments" => work.on(&mut cfg.biweekly_payments),
+        "monthly_incomes" => work.on(&mut cfg.monthly_incomes),
+        "semimonthly_incomes" => work.on(&mut cfg.semimonthly_incomes),
+        "weekly_incomes" => work.on(&mut cfg.weekly_incomes),
+        "social_security_incomes" => work.on(&mut cfg.social_security_incomes),
+        "biweekly_incomes" => work.on(&mut cfg.biweekly_incomes),
+        other => Err(format!("Unknown kind of rule: {other}")),
+    }
+}
+
+/// Replaces `old` with `new` (none: deletes it, two: splits it). Without `old`, adds `new` at
+/// the end, where the newest are. False when `old` isn't in the list any more.
+struct Replace<'a> {
+    old: Option<&'a Value>,
+    new: &'a [Value],
+}
+
+impl Work for Replace<'_> {
+    type Out = bool;
+    fn on<T>(self, list: &mut Vec<T>) -> Result<bool, String>
+    where
+        T: Clone + PartialEq + Serialize + serde::de::DeserializeOwned,
+    {
+        let typed = |v: &Value| serde_json::from_value::<T>(v.clone()).map_err(|e| format!("Bad rule: {e}"));
+        let mut new = self.new.iter().map(typed).collect::<Result<Vec<T>, String>>()?.into_iter();
+        if let Some(old) = self.old {
+            let old = typed(old)?;
+            let Some(at) = list.iter().rposition(|r| *r == old) else {
+                return Ok(false);
+            };
+            match new.next() {
+                Some(first) => list[at] = first,
+                None => {
+                    list.remove(at);
+                }
+            }
+        }
+        list.extend(new);
+        Ok(true)
+    }
+}
+
+struct AsValues;
+impl Work for AsValues {
+    type Out = Vec<Value>;
+    fn on<T>(self, list: &mut Vec<T>) -> Result<Vec<Value>, String>
+    where
+        T: Clone + PartialEq + Serialize + serde::de::DeserializeOwned,
+    {
+        list.iter().map(|r| serde_json::to_value(r).map_err(|e| e.to_string())).collect()
+    }
+}
+
+/// A date field that may be empty.
+fn optional_date(rule: &Value, field: &str, what: &str) -> Result<Option<CivilDate>, String> {
+    match rule[field].as_str().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(d) => CivilDate::parse_ymd(d).map(Some).map_err(|_| format!("The {what} date isn't valid.")),
+    }
+}
+
+/// What is wrong with a repeating rule, if anything.
+fn check_rule(cfg: &FinanceConfig, rule: &Value) -> Result<(), String> {
+    let amount = rule["amount"].as_i64().unwrap_or(0);
+    if amount <= 0 {
+        return Err("Enter an amount.".to_string());
+    }
+    if amount > 99_999_999_999 {
+        return Err("That amount is too large.".to_string());
+    }
+    if rule["name"].as_str().is_none_or(|n| n.trim().is_empty()) {
+        return Err("Enter a name.".to_string());
+    }
+    let account = rule["account_id"].as_str().unwrap_or("");
+    if !cfg.accounts.iter().any(|a| a.id == account) {
+        return Err("That account isn't in your data any more.".to_string());
+    }
+    for field in ["day_of_month", "day_of_month_a", "day_of_month_b", "day", "birth_day", "payment_day_override"] {
+        let v = &rule[field];
+        if !v.is_null() && !v.as_u64().is_some_and(|d| (1..=31).contains(&d)) {
+            return Err("The day must be from 1 to 31.".to_string());
+        }
+    }
+    for field in ["month", "start_month"] {
+        let v = &rule[field];
+        if !v.is_null() && !v.as_u64().is_some_and(|m| (1..=12).contains(&m)) {
+            return Err("Choose a month.".to_string());
+        }
+    }
+    if let Some(start) = rule["start_date"].as_str() {
+        CivilDate::parse_ymd(start).map_err(|_| "Choose the first date.".to_string())?;
+    }
+    let from = optional_date(rule, "from_date", "From")?;
+    let to = optional_date(rule, "to_date", "To")?;
+    if let (Some(f), Some(t)) = (from, to) {
+        if f > t {
+            return Err("The To date is before the From date.".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// A file with only this rule in it, to see when it falls and what its transactions are called.
+fn only(cfg: &FinanceConfig, kind: &str, rule: &Value) -> Result<FinanceConfig, String> {
+    serde_json::from_value(json!({ "accounts": cfg.accounts, kind: [rule] })).map_err(|e| format!("Bad rule: {e}"))
+}
+
+/// The clear key of the one transaction on `date` in a file made by `only`.
+fn only_key(alone: &FinanceConfig, date: CivilDate) -> Option<String> {
+    keyed_items_on_date_lenient(alone, date).0.into_iter().next().map(|(_, key)| key)
+}
+
+fn change_rule(
+    cfg: &mut FinanceConfig,
+    today: CivilDate,
+    kind: &str,
+    old: Option<&Value>,
+    item: Option<&Value>,
+    keep_past: bool,
+) -> Result<bool, String> {
+    let mut new = Vec::new();
+    if keep_past {
+        if let Some(old) = old {
+            let mut ended = old.clone();
+            let last = optional_date(old, "to_date", "To")?.map_or(today, |t| t.min(today));
+            ended["to_date"] = json!(last.fmt_ymd());
+            new.push(ended);
+        }
+    }
+    if let Some(item) = item {
+        let mut item = item.clone();
+        item["name"] = json!(item["name"].as_str().unwrap_or("").trim());
+        for field in ["from_date", "to_date"] {
+            if item[field].as_str().is_some_and(|d| d.trim().is_empty()) {
+                item[field] = Value::Null;
+            }
+        }
+        if keep_past {
+            let tomorrow = today.add_days(1);
+            let from = optional_date(&item, "from_date", "From")?.map_or(tomorrow, |f| f.max(tomorrow));
+            item["from_date"] = json!(from.fmt_ymd());
+        }
+        check_rule(cfg, &item)?;
+        new.push(item);
+    }
+
+    // The days on which this rule's transaction is marked cleared. Its marks hold the name,
+    // amount and account, so without this a change would leave past paychecks unmarked, and
+    // they would go back to waiting and drop out of the balances.
+    let mut cleared = Vec::new();
+    if let Some(old) = old {
+        let alone = only(cfg, kind, old)?;
+        let mut days: Vec<CivilDate> = cfg
+            .cleared_transactions
+            .iter()
+            .filter_map(|k| CivilDate::parse_ymd(k.split('|').next()?).ok())
+            .collect();
+        days.sort();
+        days.dedup();
+        for day in days {
+            let Some(key) = only_key(&alone, day) else { continue };
+            let same = keyed_items_on_date_lenient(cfg, day).0.iter().filter(|(_, k)| is_one(k, &key)).count();
+            let marked = marks(cfg, &key);
+            if marked > 0 && marked >= same {
+                cleared.push((day, key));
+            }
+        }
+    }
+
+    if !with_list(cfg, kind, Replace { old, new: &new })? {
+        return Ok(false);
+    }
+
+    let alone = new.iter().map(|r| only(cfg, kind, r)).collect::<Result<Vec<_>, String>>()?;
+    // When the day of the month moved, the mark goes to the nearest new date, but a past one
+    // never to a date that hasn't come yet.
+    let reach = match kind {
+        "weekly_incomes" => 3,
+        "biweekly_incomes" | "biweekly_payments" => 6,
+        _ => 14,
+    };
+    for (_, key) in &cleared {
+        let left = marks(cfg, key).saturating_sub(1);
+        set_marks(cfg, key, left);
+    }
+    let mut used = Vec::new();
+    for (day, _) in cleared {
+        let found = (0..=reach)
+            .flat_map(|n| [day.add_days(n), day.add_days(-n)])
+            .filter(|d| !used.contains(d) && (day > today || *d <= today))
+            .find_map(|d| alone.iter().find_map(|a| only_key(a, d)).map(|k| (d, k)));
+        if let Some((d, key)) = found {
+            used.push(d);
+            let n = marks(cfg, &key) + 1;
+            set_marks(cfg, &key, n);
+        }
+    }
+    Ok(true)
+}
+
+/// Each account's balance at the end of today, or None when a bad date is in the way.
+fn balances_today(cfg: &FinanceConfig, today: CivilDate) -> Option<Vec<Cents>> {
+    let start = match &cfg.anchor_date {
+        Some(s) => CivilDate::parse_ymd(s).unwrap_or(today),
+        None => today,
+    };
+    let days = today.to_days() - start.to_days();
+    if days < 0 {
+        return Some(cfg.accounts.iter().map(|a| a.starting_balance).collect());
+    }
+    project_total_balances(cfg, today, start, days).ok()?.pop().map(|r| r.account_balances)
+}
+
+/// What the changes would do to today's balances, for the accounts where they do something.
+fn preview(req: &Request, cfg: FinanceConfig, today: CivilDate) -> Result<Value, String> {
+    let before = balances_today(&cfg, today);
+    let names: Vec<String> = cfg.accounts.iter().map(|a| a.name.clone()).collect();
+    let new = change(req, cfg, today)?;
+    let after = balances_today(&read(new["text"].as_str().unwrap_or(""))?, today);
+    let mut rows = Vec::new();
+    if let (Some(before), Some(after)) = (before, after) {
+        for (name, (b, a)) in names.iter().zip(before.into_iter().zip(after)) {
+            if a != b {
+                rows.push(json!({ "account": name, "now": b, "then": a }));
+            }
+        }
+    }
+    Ok(json!(rows))
+}
+
+/// Every repeating bill and income: the ones that still go on first, newest first in each kind.
+fn rule_list(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Value, String> {
+    let search = req.search.as_deref().unwrap_or("").trim().to_lowercase();
+    let mut cfg = cfg.clone();
+    let mut rows = Vec::new();
+    for kind in KINDS {
+        let mut part = Vec::new();
+        for rule in with_list(&mut cfg, kind, AsValues)?.into_iter().rev() {
+            let account = rule["account_id"].as_str().unwrap_or("").to_string();
+            if req.account.as_ref().is_some_and(|id| *id != account)
+                || !rule["name"].as_str().unwrap_or("").to_lowercase().contains(&search)
+            {
+                continue;
+            }
+            let alone = only(&cfg, kind, &rule)?;
+            let problem = rules::config_warnings(&alone).first().map(|w| w.problem.clone());
+            // A yearly bill can be up to a year away, and skipped dates push it further.
+            let next = (0..=800).map(|n| today.add_days(n)).find(|d| only_key(&alone, *d).is_some());
+            let ended = optional_date(&rule, "to_date", "To").ok().flatten().is_some_and(|t| t < today);
+            part.push(json!({
+                "kind": kind,
+                "item": rule,
+                "account": account_name(&cfg, &account),
+                "next": next.map(|d| d.fmt_ymd()),
+                "ended": ended,
+                "problem": problem,
+            }));
+        }
+        rows.extend(part);
+    }
+    rows.sort_by_key(|r| r["ended"] == true);
+    Ok(json!(rows))
 }
 
 /// The one-offs, newest first like the desktop's Agenda.
@@ -585,5 +897,141 @@ mod tests {
         let got = ask("change", &text, json!([{"do": "delete", "old": one("Y", 1, "2026-12-14")}, {"do": "edit", "old": one("Y", 1, "2026-12-14"), "item": x}]));
         assert_eq!(got["result"]["missing"], 2);
         assert_eq!(after(&text, json!([{"do": "add", "item": one("  ", -5, "2026-12-14")}]))[1].0, "Withdrawal");
+    }
+
+    fn bill(name: &str, amount: i64, day: u32) -> Value {
+        json!({"account_id": "main", "name": name, "amount": amount, "day_of_month": day, "from_date": null, "to_date": null, "skip_dates": []})
+    }
+    fn pay(name: &str, amount: i64, day: u32) -> Value {
+        json!({"account_id": "main", "name": name, "amount": amount, "day_of_month": day, "from_date": null, "to_date": null})
+    }
+
+    /// $1,000 in Main from Nov 1, deposits waiting until cleared. Today is Dec 15.
+    fn home(bills: Value, pays: Value, cleared: &[&str]) -> String {
+        json!({"version": 2, "anchor_date": "2026-11-01", "deposits_wait_since": "2026-11-01",
+            "accounts": [{"id": "main", "name": "Main", "starting_balance": 100_000}, {"id": "save", "name": "Savings", "starting_balance": 0}],
+            "fixed_payments": bills, "monthly_incomes": pays, "cleared_transactions": cleared}).to_string()
+    }
+    fn changed(text: &str, change: Value) -> Value {
+        let got = ask("change", text, json!([change]));
+        assert_eq!(got["ok"], true, "{got}");
+        assert_eq!(got["result"]["missing"], 0);
+        serde_json::from_str(got["result"]["text"].as_str().unwrap()).unwrap()
+    }
+    fn main_today(v: &Value) -> i64 {
+        balances_today(&read(&v.to_string()).unwrap(), CivilDate::parse_ymd("2026-12-15").unwrap()).unwrap()[0]
+    }
+
+    #[test]
+    fn changing_a_bill_can_keep_the_past() {
+        let text = home(json!([bill("Electric", 10_000, 10)]), json!([]), &[]);
+        let (old, new) = (bill("Electric", 10_000, 10), bill("Electric", 15_000, 10));
+        assert_eq!(main_today(&serde_json::from_str(&text).unwrap()), 80_000, "two bills so far");
+        // Everywhere: the two past ones change as well.
+        let v = changed(&text, json!({"do": "rule", "kind": "fixed_payments", "old": old, "item": new}));
+        assert_eq!(main_today(&v), 70_000);
+        assert_eq!(ask("preview", &text, json!([{"do": "rule", "kind": "fixed_payments", "old": old, "item": new}]))["result"], json!([{"account": "Main", "now": 80_000, "then": 70_000}]));
+        // From tomorrow on.
+        let keep = json!({"do": "rule", "kind": "fixed_payments", "old": old, "item": new, "keep_past": true});
+        let v = changed(&text, keep.clone());
+        assert_eq!(main_today(&v), 80_000);
+        assert_eq!(ask("preview", &text, json!([keep]))["result"], json!([]));
+        assert_eq!(v["fixed_payments"][0]["to_date"], "2026-12-15");
+        assert_eq!((&v["fixed_payments"][1]["from_date"], &v["fixed_payments"][1]["amount"]), (&json!("2026-12-16"), &json!(15_000)));
+        // January: 80,000 less one new bill.
+        let cfg = read(&v.to_string()).unwrap();
+        let start = CivilDate::parse_ymd("2026-11-01").unwrap();
+        let rows = project_total_balances(&cfg, CivilDate::parse_ymd("2026-12-15").unwrap(), start, 70).unwrap();
+        assert_eq!(rows[70].account_balances[0], 65_000);
+    }
+
+    #[test]
+    fn past_paychecks_stay_cleared_when_a_paycheck_is_edited() {
+        let marks = ["2026-11-03|main|[Monthly Income] Pension|200000", "2026-12-03|main|[Monthly Income] Pension|200000"];
+        let text = home(json!([]), json!([pay("Pension", 200_000, 3)]), &marks);
+        assert_eq!(main_today(&serde_json::from_str(&text).unwrap()), 500_000);
+        let edit = |item: Value, keep: bool| changed(&text, json!({"do": "rule", "kind": "monthly_incomes", "old": pay("Pension", 200_000, 3), "item": item, "keep_past": keep}));
+        // A new name: nothing goes back to waiting.
+        let v = edit(pay("My pension", 200_000, 3), false);
+        assert_eq!(main_today(&v), 500_000);
+        assert_eq!(v["cleared_transactions"], json!(["2026-11-03|main|[Monthly Income] My pension|200000", "2026-12-03|main|[Monthly Income] My pension|200000"]));
+        // A new day: the marks move with it.
+        let v = edit(pay("Pension", 200_000, 5), false);
+        assert_eq!(main_today(&v), 500_000);
+        assert_eq!(v["cleared_transactions"][1], "2026-12-05|main|[Monthly Income] Pension|200000");
+        // A new amount from tomorrow on: the past is untouched.
+        let v = edit(pay("Pension", 210_000, 3), true);
+        assert_eq!(main_today(&v), 500_000);
+        assert_eq!(v["cleared_transactions"], json!(marks));
+        // Moved to a day that hasn't come yet this month: December's isn't called received.
+        let v = edit(pay("Pension", 200_000, 17), false);
+        assert_eq!(v["cleared_transactions"], json!(["2026-11-17|main|[Monthly Income] Pension|200000"]));
+    }
+
+    #[test]
+    fn deleting_and_stopping_a_bill() {
+        let text = home(json!([bill("Gym", 5_000, 1), bill("Rent", 50_000, 2)]), json!([]), &["2026-12-01|main|[Fixed Payment] Gym|-5000"]);
+        let gone = json!({"do": "rule", "kind": "fixed_payments", "old": bill("Gym", 5_000, 1), "item": null});
+        let v = changed(&text, gone.clone());
+        assert_eq!((v["fixed_payments"].as_array().unwrap().len(), v["cleared_transactions"].clone()), (1, json!([])));
+        let mut stop = gone;
+        stop["keep_past"] = json!(true);
+        let v = changed(&text, stop);
+        assert_eq!(v["fixed_payments"][0]["to_date"], "2026-12-15");
+        assert_eq!(v["cleared_transactions"].as_array().unwrap().len(), 1);
+        assert_eq!(main_today(&v), main_today(&serde_json::from_str(&text).unwrap()));
+    }
+
+    #[test]
+    fn every_kind_can_be_added_edited_and_deleted_and_shows_its_next_date() {
+        let text = home(json!([]), json!([]), &[]);
+        let base = |more: Value| { let mut v = json!({"account_id": "main", "name": "Thing", "amount": 1_000, "from_date": null, "to_date": null}); for (k, x) in more.as_object().unwrap() { v[k] = x.clone(); } v };
+        for (kind, more, next) in [
+            ("fixed_payments", json!({"day_of_month": 31, "skip_dates": ["2026-12-31"]}), "2027-01-31"),
+            ("yearly_payments", json!({"month": 3, "day": 5}), "2027-03-05"),
+            ("semiannual_payments", json!({"start_month": 2, "day": 5}), "2027-02-05"),
+            ("quarterly_payments", json!({"start_month": 12, "day": 14}), "2027-03-14"),
+            ("biweekly_payments", json!({"start_date": "2026-12-04"}), "2026-12-18"),
+            ("monthly_incomes", json!({"day_of_month": 15}), "2026-12-15"),
+            ("semimonthly_incomes", json!({"day_of_month_a": 1, "day_of_month_b": 16}), "2026-12-16"),
+            ("weekly_incomes", json!({"start_date": "2026-12-11"}), "2026-12-18"),
+            ("social_security_incomes", json!({"birth_day": 12, "payment_day_override": null}), "2026-12-16"),
+            ("biweekly_incomes", json!({"start_date": "2026-12-11"}), "2026-12-25"),
+        ] {
+            let item = base(more);
+            let v = changed(&text, json!({"do": "rule", "kind": kind, "old": null, "item": item}));
+            assert_eq!(v[kind], json!([item]), "{kind} is saved as given");
+            let rows = ask("rules", &v.to_string(), json!([]))["result"].clone();
+            assert_eq!((&rows[0]["kind"], &rows[0]["next"], &rows[0]["item"]), (&json!(kind), &json!(next), &item));
+            let mut other = item.clone();
+            other["amount"] = json!(2_000);
+            other["account_id"] = json!("save");
+            let w = changed(&v.to_string(), json!({"do": "rule", "kind": kind, "old": item, "item": other}));
+            assert_eq!(w[kind], json!([other]));
+            let w = changed(&w.to_string(), json!({"do": "rule", "kind": kind, "old": other, "item": null}));
+            assert_eq!(w[kind], json!([]));
+        }
+    }
+
+    #[test]
+    fn bad_rules_are_refused() {
+        let text = home(json!([]), json!([]), &[]);
+        for (field, value, want) in [
+            ("amount", json!(0), "Enter an amount."),
+            ("name", json!("  "), "Enter a name."),
+            ("day_of_month", json!(32), "The day must be from 1 to 31."),
+            ("account_id", json!("gone"), "That account isn't in your data any more."),
+            ("from_date", json!("2026-13-01"), "The From date isn't valid."),
+        ] {
+            let mut item = bill("Rent", 100, 1);
+            item[field] = value;
+            assert_eq!(ask("change", &text, json!([{"do": "rule", "kind": "fixed_payments", "old": null, "item": item}]))["error"], want);
+        }
+        let mut item = bill("Rent", 100, 1);
+        item["from_date"] = json!("2027-02-01");
+        item["to_date"] = json!("2027-01-01");
+        assert_eq!(ask("change", &text, json!([{"do": "rule", "kind": "fixed_payments", "old": null, "item": item}]))["error"], "The To date is before the From date.");
+        let gone = ask("change", &text, json!([{"do": "rule", "kind": "fixed_payments", "old": bill("X", 1, 1), "item": bill("Y", 1, 1)}]));
+        assert_eq!(gone["result"]["missing"], 1);
     }
 }

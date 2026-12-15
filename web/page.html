@@ -35,7 +35,7 @@ body{padding-bottom:calc(var(--foot,90px) + 8px)}
 footer{position:fixed;left:0;right:0;bottom:0;background:var(--bar);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
 #status{display:flex;align-items:center;gap:8px;padding:4px 10px;font-size:.9em;color:var(--soft);overflow-wrap:anywhere}
 #status.bad{color:var(--out);font-weight:600}
-nav{display:flex}nav button{flex:1;justify-content:center;min-height:46px;border:0;border-top:3px solid transparent;border-radius:0;color:var(--soft)}
+nav{display:flex}nav button{flex:1 1 auto;justify-content:center;min-height:46px;border:0;border-top:3px solid transparent;border-radius:0;color:var(--soft)}
 nav button[aria-current]{border-top-color:var(--key);color:var(--key);font-weight:600}
 #find{flex:1;min-width:9em;min-height:40px;padding:4px 8px;background:var(--bg);border:1px solid var(--line);border-radius:6px}
 #range{flex:none;border:1px solid var(--line);border-radius:6px;font-weight:400}
@@ -44,15 +44,20 @@ nav button[aria-current]{border-top-color:var(--key);color:var(--key);font-weigh
 button.main{background:var(--key);color:var(--bg);font-weight:600}button.del{border-color:var(--out);color:var(--out)}
 dialog{font-size:min(var(--size),21px);width:min(34em,100vw - 20px);max-height:calc(100dvh - 20px);overflow:auto;margin:10px auto auto;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--bar);color:var(--ink)}
 dialog::backdrop{background:#000a}
-dialog h1{font-size:1.2em;margin:0 0 8px}dialog p{margin:6px 0}dialog p:empty{display:none}
-dialog form>label{display:grid;grid-template-columns:5em minmax(0,1fr);align-items:center;gap:8px;margin:8px 0}
+dialog h1:focus{outline:none}dialog h1{font-size:1.2em;margin:0 0 8px}dialog p{margin:6px 0}dialog p:empty{display:none}
+dialog form label:not(.two label):not(.tick){display:grid;grid-template-columns:5em minmax(0,1fr);align-items:center;gap:8px;margin:8px 0}
 dialog input:not([type=radio]),dialog select{width:100%;min-width:0;min-height:44px;padding:6px 10px;background:var(--bg);border:1px solid var(--line);border-radius:6px;font-weight:400}
 .two{display:flex;gap:8px}.two label{flex:1;position:relative}.two input{position:absolute;opacity:0}
 .two span{display:flex;min-height:44px;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:6px}
 .two #fOut:checked+span{background:var(--out);color:var(--bg);font-weight:600}.two #fIn:checked+span{background:var(--in);color:var(--bg);font-weight:600}
 .two input:focus-visible+span{outline:3px solid var(--key);outline-offset:1px}
-.acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}#fDelete{margin-left:auto}#fMsg{color:var(--out);font-weight:600}#fNote{color:var(--soft)}
+.acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}#fDelete,#rDelete{margin-left:auto}#fMsg,#rMsg{color:var(--out);font-weight:600}#fNote{color:var(--soft)}
 .bill .acts{margin-top:6px}.bill button{min-height:38px;border-color:currentColor;color:inherit}
+.split{display:flex;justify-content:space-between;align-items:center}.split button{min-height:38px;padding:4px 10px}
+.o.over .n,.o.over .a{color:var(--soft)}
+.tick{display:flex;align-items:center;gap:8px;min-height:44px}dialog .tick input{width:22px;min-height:22px;height:22px;flex:none}
+details{margin:8px 0}summary{min-height:40px;display:flex;align-items:center;color:var(--key);cursor:pointer}summary::before{content:"+";width:1.2em}details[open] summary::before{content:"\2212"}summary span{white-space:pre}
+#rAsk{font-weight:600}#rRows{margin:6px 0;padding-left:1.2em}#rSkips{margin:0}#rSkips button{min-height:38px}
 nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
 .in{color:var(--in)}.out,.b.out{color:var(--out)}.w{color:var(--soft);font-style:italic}
 #start{max-width:34em;margin:0 auto;padding:20px 14px}#start h1{font-size:1.5em;margin:0 0 6px}#start p{margin:8px 0}
@@ -90,12 +95,12 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
   <div id="rows"></div>
   <footer>
     <div id="status" role="status"><span id="said"></span><button id="retry" hidden>Try again</button></div>
-    <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button><button id="tabO">One-offs</button></nav>
+    <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button><button id="tabO">One-offs</button><button id="tabA">Agenda</button></nav>
   </footer>
 </main>
 <dialog id="form" aria-labelledby="fTitle">
   <form method="dialog" autocomplete="off">
-    <h1 id="fTitle"></h1>
+    <h1 id="fTitle" tabindex="-1"></h1>
     <div class="two">
       <label><input type="radio" name="kind" id="fOut"><span>Withdrawal</span></label>
       <label><input type="radio" name="kind" id="fIn"><span>Deposit</span></label>
@@ -108,6 +113,39 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
     <p id="fMsg" role="alert"></p>
     <div class="acts"><button id="fSave" class="main">Save</button><button type="button" id="fCancel">Cancel</button><button type="button" id="fDelete" class="del">Delete</button></div>
     <div id="fSure" class="acts"><span>Delete this one-off?</span><button type="button" id="fYes" class="del">Yes, delete it</button><button type="button" id="fNo">No</button></div>
+  </form>
+</dialog>
+<dialog id="rform" aria-labelledby="rTitle">
+  <form method="dialog" autocomplete="off">
+    <h1 id="rTitle" tabindex="-1"></h1>
+    <label>Amount <input type="text" id="rAmount" inputmode="decimal" placeholder="0.00"></label>
+    <label>Name <input type="text" id="rName" maxlength="80" autocapitalize="sentences"></label>
+    <label>How often <select id="rKind"></select></label>
+    <label data-box="day_of_month">Day <input type="text" id="rDay" inputmode="numeric" maxlength="2"></label>
+    <label data-box="day_of_month_a">First day <input type="text" id="rDayA" inputmode="numeric" maxlength="2"></label>
+    <label data-box="day_of_month_b">Second <input type="text" id="rDayB" inputmode="numeric" maxlength="2"></label>
+    <label data-box="month">Month <select id="rMonth"><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select></label>
+    <label data-box="start_month">First month <select id="rStartMonth"><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select></label>
+    <label data-box="day">Day <input type="text" id="rDay2" inputmode="numeric" maxlength="2"></label>
+    <label data-box="start_date">First date <input type="date" id="rStart"></label>
+    <div data-box="birth_day">
+      <label class="tick"><input type="checkbox" id="rFixed"> Paid on the same day each month</label>
+      <label>Birth day <input type="text" id="rBirth" inputmode="numeric" maxlength="2"></label>
+      <label>Paid on <input type="text" id="rOver" inputmode="numeric" maxlength="2"></label>
+      <p id="rBirthNote"></p>
+    </div>
+    <label>Account <select id="rAcct"></select></label>
+    <details><summary>Start and end dates<span data-box="skips">, skipped dates</span></summary>
+      <p id="rOver2"></p>
+      <label>From <input type="date" id="rFrom"></label>
+      <label>To <input type="date" id="rTo"></label>
+      <div data-box="skips"><label>Skip <input type="date" id="rSkip"></label>
+        <div class="acts"><button type="button" id="rSkipAdd">Skip this date</button><span id="rSkips" class="acts"></span></div></div>
+    </details>
+    <p id="rMsg" role="alert"></p>
+    <div id="rActs" class="acts"><button id="rSave" class="main">Save</button><button type="button" id="rCancel">Cancel</button><button type="button" id="rDelete" class="del">Delete</button></div>
+    <div id="rSure"><p id="rAsk"></p><ul id="rRows"></ul>
+      <div class="acts"><button type="button" id="rKeep" class="main"></button><button type="button" id="rAll"></button><button type="button" id="rBack">Back</button></div></div>
   </form>
 </dialog>
 <script>
@@ -142,7 +180,7 @@ const MONTH = ["January", "February", "March", "April", "May", "June", "July", "
 // `text` is what the file held when it was last read or saved. `waiting` holds what
 // was done here and isn't in the file yet, in order.
 let handle = null, lost = false, busy = false, writable = false, shown = "", tab = "B", fresh = new Set();
-const waiting = [], top_ = { B: 0, T: 0, O: 0 };
+const waiting = [], top_ = { B: 0, T: 0, O: 0, A: 0 };
 let tried = null, triedCount = 0;
 const say = (t, bad) => { $("said").textContent = t; $("status").className = bad ? "bad" : ""; $("retry").hidden = !bad || !waiting.length; foot(); };
 const clock = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -264,14 +302,17 @@ function heading(out, state, date) {
 }
 function draw() {
   const now = today(), id = $("acct").value, req = { text: now_(), today: now, account: id || null, days: view.days || null };
-  const r = ask({ op: "balances", ...req }), focus = document.activeElement && document.activeElement.dataset.key;
+  let r, broken = "";
+  // A bad date stops the balances, but not the tab where it can be fixed.
+  try { r = ask({ op: "balances", ...req }); } catch (e) { broken = e.message; r = { rows: [], warnings: [], days_ahead: view.days || 60 }; }
+  const focus = document.activeElement && document.activeElement.dataset.key;
   shown = now;
   $("days").value = r.days_ahead; $("past").checked = view.past; $("hide").checked = !!view.hide; $("range").value = view.range || "";
   $("info").textContent = name;
   for (const e of document.querySelectorAll(".forB")) e.hidden = tab !== "B";
   for (const e of document.querySelectorAll(".forT")) e.hidden = tab !== "T";
   $("find").hidden = tab === "B";
-  for (const t of "BTO") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
+  for (const t of "BTOA") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
   const notes = [];
   if (r.reminder) {
     const bar = el("div", "note bill", "Bill reminder: " + r.reminder), acts = el("div", "acts"), see = el("button", "", "Transactions"), no = el("button", "", "Dismiss");
@@ -282,8 +323,9 @@ function draw() {
   if (r.low && tab === "B") notes.push(el("div", "note low", "Projected to drop below $" + money(r.threshold) + " on " + r.low));
   if (clash) notes.push(el("div", "note low", "Syncthing kept a second copy of your data because both devices changed it at once. Look for sync-conflict in the folder."));
   for (const w of r.warnings) notes.push(el("div", "note low", w));
+  if (broken) notes.push(el("div", "note low", "The balances can't be worked out until this is fixed: " + broken));
   const out = document.createDocumentFragment();
-  if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else oneOffs(req, id === "", out);
+  if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else if (tab === "O") oneOffs(req, id === "", out); else agenda(req, id === "", out);
   $("notes").replaceChildren(...notes);
   $("rows").replaceChildren(out);
   if (focus) for (const e of $("rows").querySelectorAll("input")) if (e.dataset.key === focus) e.focus({ preventScroll: true });
@@ -355,7 +397,7 @@ function form(item, from) {
   $("fAcct").value = item ? item.account_id : $("acct").value || $("fAcct").options[0].value;
   $("fDelete").hidden = !item; $("fSure").hidden = true; $("fMsg").textContent = ""; dateNote();
   $("form").showModal(); $("form").scrollTop = 0;
-  if (!item) $("fAmount").focus();
+  (item ? $("fTitle") : $("fAmount")).focus();
 }
 // Dollars and cents as typed, in cents. The plus or minus doesn't count: Deposit or
 // Withdrawal decides. No rounding through decimals.
@@ -391,6 +433,143 @@ $("fYes").onclick = async () => {
   finally { saving = false; }
 };
 
+// ─── Agenda: repeating bills and income ───
+const SHORT = MONTH.map(m => m.slice(0, 3));
+const nth = n => n + (n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th");
+const long = d => { const [y, m, n] = d.split("-").map(Number); return SHORT[m - 1] + " " + n + (y === new Date().getFullYear() ? "" : ", " + y); };
+const weekday = d => { const [y, m, n] = d.split("-").map(Number); return DAY[new Date(y, m - 1, n).getDay()]; };
+const months = (first, step) => [...Array(12 / step)].map((_, i) => (first - 1 + i * step) % 12).sort((a, b) => a - b).map(m => SHORT[m]).join(", ");
+// The lists in the data file: what they are called here, which boxes they need, and in words
+// when they happen. Bills first, the most common one of each group on top.
+const KIND = {
+  fixed_payments: { bill: 1, name: "Every month", boxes: ["day_of_month", "skips"], when: i => "Monthly, the " + nth(i.day_of_month) + (i.skip_dates.length ? ", some skipped" : "") },
+  biweekly_payments: { bill: 1, name: "Every 2 weeks", boxes: ["start_date"], when: i => "Every 2 weeks, " + weekday(i.start_date) },
+  quarterly_payments: { bill: 1, name: "Every 3 months", boxes: ["start_month", "day"], when: i => months(i.start_month, 3) + ", the " + nth(i.day) },
+  semiannual_payments: { bill: 1, name: "Twice a year", boxes: ["start_month", "day"], when: i => months(i.start_month, 6) + ", the " + nth(i.day) },
+  yearly_payments: { bill: 1, name: "Once a year", boxes: ["month", "day"], when: i => "Yearly, " + SHORT[i.month - 1] + " " + i.day },
+  monthly_incomes: { name: "Every month", boxes: ["day_of_month"], when: i => "Monthly, the " + nth(i.day_of_month) },
+  social_security_incomes: { name: "Social Security", boxes: ["birth_day"], when: i => i.payment_day_override ? "Social Security, the " + nth(i.payment_day_override) : "Social Security, " + WED(i.birth_day) + " Wednesday" },
+  semimonthly_incomes: { name: "Twice a month", boxes: ["day_of_month_a", "day_of_month_b"], when: i => "Monthly, the " + nth(i.day_of_month_a) + " and " + nth(i.day_of_month_b) },
+  biweekly_incomes: { name: "Every 2 weeks", boxes: ["start_date"], when: i => "Every 2 weeks, " + weekday(i.start_date) },
+  weekly_incomes: { name: "Every week", boxes: ["start_date"], when: i => "Every week, " + weekday(i.start_date) },
+};
+const WED = birth => birth <= 10 ? "2nd" : birth <= 20 ? "3rd" : "4th";
+function agenda(req, all, out) {
+  const rows = ask({ op: "rules", ...req, search: $("find").value });
+  for (const bill of [1, 0]) {
+    const head = el("h2", "split", bill ? "Bills" : "Income"), add = el("button", "", bill ? "+ Add a bill" : "+ Add income");
+    add.id = bill ? "addBill" : "addPay"; add.onclick = () => ruleForm(bill, null); head.append(add); out.append(head);
+    const part = rows.filter(o => !!KIND[o.kind].bill === !!bill);
+    for (const o of part) {
+      const line = el("button", "o" + (o.ended ? " over" : "")), mid = el("div", "i"), i = o.item;
+      let when; try { when = KIND[o.kind].when(i); } catch (e) { when = KIND[o.kind].name; }
+      const then = o.problem ? "" : o.ended ? ". Ended " + long(i.to_date) : o.next ? ". Next " + long(o.next) + (i.to_date ? ", until " + long(i.to_date) : "") : ". No more dates";
+      mid.append(el("div", "n", i.name + (all ? " [" + o.account + "]" : "")), el("div", "d", when + then));
+      if (o.problem) mid.append(el("div", "low", o.problem));
+      line.append(mid, el("div", "a " + (bill ? "out" : "in"), (bill ? "-" : "+") + money(Math.abs(i.amount))));
+      line.onclick = () => ruleForm(bill, o);
+      out.append(line);
+    }
+    if (!part.length) out.append(el("div", "note", $("find").value.trim() ? "Nothing matches your search." : bill ? "No regular bills in this account." : "No regular income in this account."));
+  }
+}
+let rule = null, skips = [];
+function boxes() {
+  const need = KIND[$("rKind").value].boxes;
+  for (const e of $("rform").querySelectorAll("[data-box]")) e.hidden = !need.includes(e.dataset.box);
+  const fixed = $("rFixed").checked;
+  $("rBirth").parentElement.hidden = fixed; $("rOver").parentElement.hidden = !fixed;
+  $("rBirthNote").textContent = fixed ? "" : "Paid on the " + WED(Number($("rBirth").value) || 1) + " Wednesday of the month.";
+  $("rSkips").replaceChildren(...skips.map(d => { const b = el("button", "", d + "  \u2715"); b.type = "button"; b.setAttribute("aria-label", "Don't skip " + d); b.onclick = () => { skips = skips.filter(x => x !== d); boxes(); }; return b; }));
+}
+function ruleForm(bill, o) {
+  rule = o;
+  $("rTitle").textContent = (o ? "Edit " : "Add ") + (bill ? (o ? "bill" : "a bill") : "income");
+  $("rKind").replaceChildren(...Object.entries(KIND).filter(([, k]) => !!k.bill === !!bill).map(([id, k]) => new Option(k.name, id)));
+  $("rKind").disabled = !!o; if (o) $("rKind").value = o.kind;
+  $("rAcct").replaceChildren(...[...$("acct").options].filter(x => x.value).map(x => new Option(x.text, x.value)));
+  const i = o ? o.item : {}, day = new Date().getDate();
+  $("rAcct").value = i.account_id || $("acct").value || $("rAcct").options[0].value;
+  $("rAmount").value = o ? money(Math.abs(i.amount)) : ""; $("rName").value = i.name || "";
+  $("rDay").value = i.day_of_month || day; $("rDayA").value = i.day_of_month_a || 1; $("rDayB").value = i.day_of_month_b || 15;
+  $("rMonth").value = i.month || new Date().getMonth() + 1; $("rStartMonth").value = i.start_month || new Date().getMonth() + 1; $("rDay2").value = i.day || day;
+  $("rStart").value = i.start_date || today(); $("rBirth").value = i.birth_day || 1; $("rFixed").checked = !!i.payment_day_override; $("rOver").value = i.payment_day_override || 3;
+  $("rFrom").value = i.from_date || ""; $("rTo").value = i.to_date || ""; $("rSkip").value = ""; skips = [...(i.skip_dates || [])];
+  const over = !!i.to_date && i.to_date <= today();
+  $("rform").querySelector("details").open = over;
+  $("rOver2").textContent = over ? "This " + (i.to_date < today() ? "ended " : "ends ") + long(i.to_date) + ". To use it again, clear the To date." : "Leave From and To empty if it always applies.";
+  $("rMsg").textContent = ""; $("rDelete").hidden = !o; ask2(null); boxes();
+  $("rform").showModal(); $("rform").scrollTop = 0;
+  (o ? $("rTitle") : $("rAmount")).focus();
+}
+function ruleItem() {
+  const amount = cents($("rAmount").value), num = id => { const t = $(id).value.trim(); return /^\d{1,2}$/.test(t) ? Number(t) : 0; };
+  if (amount === null) throw new Error($("rAmount").value.trim() ? "That isn't an amount. Type it like 45.50." : "Enter an amount.");
+  const kind = $("rKind").value, need = KIND[kind].boxes, i = { account_id: $("rAcct").value, name: $("rName").value.trim(), amount };
+  if (need.includes("day_of_month")) i.day_of_month = num("rDay");
+  if (need.includes("day_of_month_a")) { i.day_of_month_a = num("rDayA"); i.day_of_month_b = num("rDayB"); }
+  if (need.includes("month")) i.month = num("rMonth");
+  if (need.includes("start_month")) i.start_month = num("rStartMonth");
+  if (need.includes("day")) i.day = num("rDay2");
+  if (need.includes("start_date")) i.start_date = $("rStart").value;
+  if (need.includes("birth_day")) { i.birth_day = $("rFixed").checked && rule ? rule.item.birth_day : $("rFixed").checked ? 1 : num("rBirth"); i.payment_day_override = $("rFixed").checked ? num("rOver") : null; }
+  if (need.includes("skips")) i.skip_dates = skips;
+  for (const id of ["rFrom", "rTo"]) if ($(id).validity.badInput) throw new Error("That date isn't complete.");
+  i.from_date = $("rFrom").value || null; i.to_date = $("rTo").value || null;
+  return i;
+}
+// The question before a change that moves today's balance, or before deleting.
+let asked = null;
+function ask2(change, rows, title, keep, all) {
+  asked = change; $("rSure").hidden = !change; $("rActs").hidden = !!change;
+  if (!change) return;
+  $("rAsk").textContent = title;
+  $("rRows").replaceChildren(...rows.map(x => el("li", "", x.account + " today: " + money(x.now) + " becomes " + money(x.then))));
+  $("rKeep").hidden = !keep; $("rKeep").textContent = keep || ""; $("rAll").textContent = all;
+  $("rAll").className = change.item ? "" : "del";
+  $("rSure").scrollIntoView({ block: "end" }); (keep ? $("rKeep") : $("rAll")).focus();
+}
+async function ruleSave(change) {
+  if (saving) return; saving = true;
+  try { if (await allowed()) { $("rform").close(); await make(change); } else $("rMsg").textContent = "Not saved. " + $("said").textContent; }
+  finally { saving = false; }
+}
+const look2 = change => { try { return ask({ op: "preview", text: now_(), today: today(), changes: [change] }); } catch (e) { return []; } };
+$("rSave").onclick = e => {
+  e.preventDefault();
+  let change;
+  try {
+    change = { do: "rule", kind: $("rKind").value, old: rule ? rule.item : null, item: ruleItem() };
+    if (rule && JSON.stringify(sorted(change.item)) === JSON.stringify(sorted(rule.item))) { $("rform").close(); return; }
+    apply(now_(), [change]);
+  } catch (x) { $("rMsg").textContent = x.message; return; }
+  const rows = look2(change);
+  if (!rows.length) { ruleSave(change); return; }
+  // Ended by today: there is nothing to start tomorrow.
+  const to = change.item.to_date;
+  if (to && to <= today()) {
+    ask2(change, rows, (to < today() ? "It ended " : "It ends ") + long(to) + ", so it has no dates after today. This changes only its past dates, and today's balance. To use it again, go Back and clear its To date.", "", rule ? "Change the past" : "Add the past dates");
+    return;
+  }
+  ask2(change, rows, rule ? "This changes past dates too, so today's balance changes." : "This has dates in the past too, so today's balance changes.",
+    rule ? "Keep the past, change it from tomorrow" : "Start it tomorrow", rule ? "Change the past too" : "Add the past dates too");
+};
+const sorted = o => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a < b ? -1 : 1));
+$("rDelete").onclick = () => {
+  const change = { do: "rule", kind: rule.kind, old: rule.item, item: null }, rows = look2(change), over = rule.item.to_date && rule.item.to_date <= today();
+  ask2(change, rows, rows.length ? "Delete it? Its past dates go too, so today's balance changes." + (over ? " It has already ended, so you can also just leave it." : "") : "Delete it?", rows.length && !over ? "Stop it after today, keep the past" : "", rows.length ? "Delete it and its past" : "Yes, delete it");
+};
+$("rKeep").onclick = () => {
+  const change = { ...asked, keep_past: true };
+  try { apply(now_(), [change]); } catch (x) { ask2(null); $("rMsg").textContent = x.message; return; }
+  ruleSave(change);
+};
+$("rAll").onclick = () => ruleSave(asked);
+$("rBack").onclick = () => ask2(null);
+$("rCancel").onclick = () => $("rform").close();
+$("rform").addEventListener("input", () => { $("rMsg").textContent = ""; if (asked) ask2(null); boxes(); });
+$("rSkipAdd").onclick = () => { const d = $("rSkip").value; if (d && !skips.includes(d)) skips = [...skips, d].sort(); $("rSkip").value = ""; boxes(); };
+
 function accounts() {
   const was = $("acct").value, had = $("acct").options.length > 0, a = ask({ op: "accounts", text, today: today() });
   $("acct").replaceChildren(...a.map(x => new Option(x.name, x.id)), new Option("All accounts", ""));
@@ -405,7 +584,6 @@ async function open(file, h) {
     await ready;
     const t = await file.text();
     ask({ op: "accounts", text: t, today: today() });
-    ask({ op: "balances", text: t, today: today(), days: 1 });
     text = t; name = file.name; handle = h || null; waiting.length = 0; tried = null; fresh.clear();
     lost = false; await clashes();
     if (handle) put("file", handle).catch(() => {});
@@ -462,7 +640,7 @@ $("hide").onchange = () => { view.hide = $("hide").checked; fresh.clear(); keep(
 $("range").onchange = () => { view.range = $("range").value; keep(); again(); };
 $("find").oninput = again;
 $("retry").onclick = save;
-for (const t of "BTO") $("tab" + t).onclick = () => { if (t === tab) return; top_[tab] = scrollY; tab = t; again(); scrollTo(0, top_[t]); };
+for (const t of "BTOA") $("tab" + t).onclick = () => { if (t === tab) return; top_[tab] = scrollY; tab = t; again(); scrollTo(0, top_[t]); };
 const size = n => { view.size = Math.max(12, Math.min(30, n)); document.documentElement.style.setProperty("--size", view.size + "px"); keep(); foot(); };
 $("small").onclick = () => size(view.size - 1); $("big").onclick = () => size(view.size + 1); size(view.size);
 setInterval(look, 5000);

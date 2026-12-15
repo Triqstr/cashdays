@@ -2,7 +2,8 @@
 
 A web page with the Cashdays engine inside it. Balances come from the same Rust code as the
 desktop app. So far: Daily Balances, Transactions with
-tap-to-clear, and adding, editing and deleting one-offs. Use a copy of your data.
+tap-to-clear, one-offs, and regular bills and income
+(Agenda). Use a copy of your data.
 
 - `index.html`: the finished page, one file. This is what goes on the web. Don't edit it.
 - `page.html`: the page's source. `src/lib.rs`: the small layer between the page and the engine.
