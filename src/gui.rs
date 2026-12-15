@@ -452,6 +452,11 @@ pub struct FinanceGuiApp {
     /// Another window changed the config file. Saving is paused until the user picks
     /// Reload or Keep mine in the banner.
     external_change: bool,
+    /// The settings as this window last read or wrote them, to tell whether it has edits of its
+    /// own. Without any, a change from outside is simply loaded (see `load_outside_change`).
+    saved_cfg: FinanceConfig,
+    /// When loading a change from outside last failed, so it isn't tried on every frame.
+    outside_load_failed: Option<std::time::Instant>,
     /// The data file on disk was saved by a newer Cashdays (or its version can't be read).
     /// While set, nothing is written to the file and the file is not reloaded.
     file_problem: Option<ConfigError>,
@@ -516,6 +521,7 @@ const RESTORE_STEP: std::time::Duration = std::time::Duration::from_millis(150);
 impl FinanceGuiApp {
     pub fn new(config_path: String, mut cfg: FinanceConfig, today: CivilDate) -> Self {
         cfg.ensure_accounts();
+        let saved_cfg_at_start = cfg.clone();
         // First run with bill reminders: only bills from today on get reminders.
         let seeded_bills = crate::reminders::seed_since(&mut cfg, today);
         // First run with "deposits wait until cleared": only deposits from today on wait.
@@ -658,6 +664,8 @@ impl FinanceGuiApp {
             backups: None,
             pending_restore: None,
             external_change: false,
+            saved_cfg: saved_cfg_at_start,
+            outside_load_failed: None,
             file_problem: None,
             last_disk_check: std::time::Instant::now(),
             top_bar_right_w: 0.0,
@@ -761,6 +769,11 @@ impl FinanceGuiApp {
 
     /// Saves, unless another window changed the file and the user hasn't chosen yet.
     fn save_config(&mut self) {
+        // Look again right before saving. `poll_external_change` only looks every 2 seconds, and
+        // a change that arrived since then (from a phone, through Syncthing) would be lost.
+        if !self.external_change && self.file_problem.is_none() {
+            self.look_for_external_change();
+        }
         if self.file_problem.is_some() {
             self.status_msg = "NOT SAVED: the data file is from a newer version of Cashdays, \
                 so this window will not change it (see the red bar at the top)."
@@ -768,7 +781,7 @@ impl FinanceGuiApp {
             return;
         }
         if self.external_change {
-            self.status_msg = "NOT SAVED: another Cashdays window changed the data file. \
+            self.status_msg = "NOT SAVED: your data was also changed on your phone or in another window. \
                 Choose Reload or Keep mine in the red bar at the top."
                 .to_string();
             return;
@@ -785,6 +798,12 @@ impl FinanceGuiApp {
             return;
         }
         self.last_disk_check = std::time::Instant::now();
+        self.look_for_external_change();
+    }
+
+    /// Asks for a choice (Reload / Keep mine) if the file isn't the one this window last read
+    /// or wrote.
+    fn look_for_external_change(&mut self) {
         let now = crate::storage::stamp(&self.config_path);
         if crate::storage::changed_externally(&self.disk_stamp, &now) {
             // Someone replaced the file. If it is now from a newer Cashdays, lock instead of
@@ -796,8 +815,53 @@ impl FinanceGuiApp {
         }
     }
 
+    /// True when this window has edits that aren't in the file it last read or wrote.
+    fn has_unsaved_edits(&self) -> bool {
+        if self.needs_save {
+            return true;
+        }
+        // Journal view is part of the settings but is never saved.
+        let mut saved = self.saved_cfg.clone();
+        saved.calendar_journal = self.cfg.calendar_journal;
+        saved != self.cfg
+    }
+
+    /// Loads a change made outside this window (on the phone, or in another window) without
+    /// asking, when this window has nothing of its own to lose. With unsaved edits here, the
+    /// Reload / Keep mine bar asks instead. Waits while something is being typed or a question
+    /// is open, because the rows may move.
+    fn load_outside_change(&mut self, typing: bool) {
+        if !self.external_change || self.file_problem.is_some() || self.has_unsaved_edits() {
+            return;
+        }
+        let in_fields = typing && matches!(self.tab, Tab::RulesAndGuides | Tab::Settings);
+        let question_open = self.pending_remove_account.is_some()
+            || self.pending_restore.is_some()
+            || self.confirm_unlock_balance.is_some()
+            || self.unlocked_balance.is_some()
+            || self.confirm_delete_transactions;
+        let failed_just_now = self
+            .outside_load_failed
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2));
+        if in_fields || question_open || failed_just_now {
+            return;
+        }
+        let journal = self.cfg.calendar_journal;
+        self.reload_config();
+        if self.external_change || self.file_problem.is_some() {
+            self.outside_load_failed = Some(std::time::Instant::now());
+            return;
+        }
+        self.outside_load_failed = None;
+        self.cfg.calendar_journal = journal;
+        self.status_msg = "Loaded changes made on your phone or in another window".to_string();
+        self.refresh_phone_file();
+    }
+
     /// Throws away this window's unsaved edits and loads the file as it is now.
     fn reload_config(&mut self) {
+        // Taken before reading: a change that lands in between is then noticed, not missed.
+        let stamp = crate::storage::stamp(&self.config_path);
         let loaded = match std::fs::read_to_string(&self.config_path) {
             Err(e) => Err(ConfigError::Other(e.to_string())),
             Ok(raw) => crate::rules::parse_config_text(&raw, &self.config_path).map(|p| p.cfg),
@@ -812,7 +876,8 @@ impl FinanceGuiApp {
         match loaded {
             Ok(cfg) => {
                 self.cfg = cfg;
-                self.disk_stamp = crate::storage::stamp(&self.config_path);
+                self.disk_stamp = stamp;
+                self.saved_cfg = self.cfg.clone();
                 self.external_change = false;
                 self.needs_save = false;
                 // A file from before this rule (an old backup, say): start it today.
@@ -850,7 +915,7 @@ impl FinanceGuiApp {
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(pal::red(), egui::RichText::new("Another Cashdays window changed your data.").strong());
+                    ui.colored_label(pal::red(), egui::RichText::new("Your data was changed on your phone or in another window, and here too.").strong());
                     ui.label("Saving is paused here until you choose:");
                     if ui
                         .button("Reload")
@@ -999,6 +1064,7 @@ impl FinanceGuiApp {
         match crate::storage::write_atomic(&self.config_path, &json) {
             Ok(()) => {
                 self.disk_stamp = crate::storage::stamp(&self.config_path);
+                self.saved_cfg = self.cfg.clone();
                 self.status_msg = format!("Saved {}.{warning}", self.config_path);
                 self.needs_save = false;
                 if let Err(e) = self.export_lowest_balance() {
@@ -5266,7 +5332,8 @@ impl eframe::App for FinanceGuiApp {
                 self.refresh_phone_file();
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs(30));
+        // Often enough that a change from the phone shows up soon.
+        ctx.request_repaint_after(std::time::Duration::from_secs(5));
 
         // Tray: show / quit requests, and closing the window hides it while a tray icon exists.
         let now = std::time::Instant::now();
@@ -5317,6 +5384,10 @@ impl eframe::App for FinanceGuiApp {
             }
         }
         self.poll_external_change();
+        // Never in the middle of a click or a drag: the row under the mouse could change.
+        if !ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            self.load_outside_change(ctx.wants_keyboard_input());
+        }
         let due_bills = crate::reminders::due_bills(&self.cfg, self.today);
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
@@ -5326,8 +5397,9 @@ impl eframe::App for FinanceGuiApp {
         egui::TopBottomPanel::top("donate_bar").show(ctx, |ui| {
             self.draw_donate_bar(ui);
         });
-        // Another window changed the data file: shown on every tab until the user chooses.
-        if self.external_change {
+        // The data file was changed outside this window, which has edits of its own: shown on
+        // every tab until the user chooses.
+        if self.external_change && self.has_unsaved_edits() {
             egui::TopBottomPanel::top("conflict_bar").show(ctx, |ui| {
                 self.draw_conflict_bar(ui);
             });
@@ -7913,5 +7985,130 @@ mod six_fixes_tests {
         let texts = frame(&ctx, &mut app, vec![], draw);
         assert!(texts.iter().any(|(t, _)| t.contains("up to 10 years ahead")));
         println!("Year 2126: says balances are shown up to 10 years ahead");
+    }
+}
+
+/// The data file is also changed from outside, for example by a phone through Syncthing.
+#[cfg(test)]
+mod outside_change_tests {
+    use super::v017_tests::make_app;
+    use super::*;
+
+    fn marks(path: &str) -> Vec<String> {
+        let raw = std::fs::read_to_string(path).unwrap();
+        crate::rules::parse_config_text(&raw, path).unwrap().cfg.cleared_transactions
+    }
+
+    /// Saves `cfg` with one more cleared mark, the way another program would.
+    fn phone_clears(app: &FinanceGuiApp, mark: &str) {
+        let raw = std::fs::read_to_string(&app.config_path).unwrap();
+        let mut cfg = crate::rules::parse_config_text(&raw, "file").unwrap().cfg;
+        cfg.cleared_transactions.push(mark.to_string());
+        let text = serde_json::to_string_pretty(&cfg).unwrap();
+        crate::storage::write_atomic(&app.config_path, &text).unwrap();
+    }
+
+    #[test]
+    fn a_change_that_just_arrived_is_not_saved_over() {
+        let mut app = make_app(FinanceConfig::default());
+        app.save_config();
+        // The window has just looked at the file, so its 2-second check won't look again yet.
+        app.last_disk_check = std::time::Instant::now();
+        phone_clears(&app, "from the phone");
+        app.poll_external_change();
+        assert!(!app.external_change, "the regular check is still waiting");
+
+        app.cfg.cleared_transactions.push("from the desktop".into());
+        app.needs_save = true;
+        app.save_config();
+        println!("Phone clears one, desktop clears another right after:");
+        println!("  in the file: {:?}", marks(&app.config_path));
+        println!("  desktop says: {}", app.status_msg);
+        assert_eq!(marks(&app.config_path), ["from the phone"], "the phone's mark is still there");
+        assert!(app.external_change && app.needs_save, "Reload / Keep mine is shown");
+
+        app.reload_config();
+        println!("  after Reload, the desktop has: {:?}", app.cfg.cleared_transactions);
+        assert_eq!(app.cfg.cleared_transactions, ["from the phone"]);
+        app.cfg.cleared_transactions.push("from the desktop".into());
+        app.save_config();
+        println!("  ticked again and saved: {:?}", marks(&app.config_path));
+        assert_eq!(marks(&app.config_path), ["from the phone", "from the desktop"]);
+    }
+
+    #[test]
+    fn with_nothing_unsaved_the_change_is_loaded_without_asking() {
+        let mut app = make_app(FinanceConfig::default());
+        app.save_config();
+        app.cfg.calendar_journal = true;
+        phone_clears(&app, "from the phone");
+        app.look_for_external_change();
+        assert!(app.external_change && !app.has_unsaved_edits());
+        app.load_outside_change(false);
+        println!("Phone clears one, nothing unsaved on the desktop: {}", app.status_msg);
+        assert_eq!(app.cfg.cleared_transactions, ["from the phone"]);
+        assert!(!app.external_change && !app.has_unsaved_edits());
+        assert!(app.cfg.calendar_journal, "Journal view stays as it was");
+        // And the window can save again right away.
+        app.cfg.cleared_transactions.push("from the desktop".into());
+        app.save_config();
+        assert_eq!(marks(&app.config_path), ["from the phone", "from the desktop"]);
+        println!("Then the desktop clears one: both are in the file");
+    }
+
+    #[test]
+    fn edits_on_both_sides_still_ask() {
+        let mut app = make_app(FinanceConfig::default());
+        app.save_config();
+        phone_clears(&app, "from the phone");
+        // An edit that nothing has flagged as unsaved yet counts too.
+        app.cfg.cleared_transactions.push("from the desktop".into());
+        app.look_for_external_change();
+        app.load_outside_change(false);
+        println!("Both changed: nothing is loaded, Reload / Keep mine is shown");
+        assert!(app.external_change && app.has_unsaved_edits());
+        assert_eq!(app.cfg.cleared_transactions, ["from the desktop"]);
+        assert_eq!(marks(&app.config_path), ["from the phone"]);
+    }
+
+    #[test]
+    fn loading_waits_for_typing_and_open_questions_and_survives_a_half_written_file() {
+        let mut app = make_app(FinanceConfig::default());
+        app.save_config();
+        phone_clears(&app, "from the phone");
+        app.look_for_external_change();
+        app.tab = Tab::RulesAndGuides;
+        app.load_outside_change(true);
+        assert!(app.external_change, "waits while a box in Agenda is being typed in");
+        app.confirm_delete_transactions = true;
+        app.load_outside_change(false);
+        assert!(app.external_change, "waits while a question is open");
+        app.confirm_delete_transactions = false;
+
+        let whole = std::fs::read_to_string(&app.config_path).unwrap();
+        std::fs::write(&app.config_path, &whole[..whole.len() / 2]).unwrap();
+        app.load_outside_change(false);
+        assert!(app.external_change && app.cfg.cleared_transactions.is_empty());
+        app.cfg.cleared_transactions.push("not now".into());
+        app.save_config();
+        assert_eq!(std::fs::read_to_string(&app.config_path).unwrap().len(), whole.len() / 2);
+        app.cfg.cleared_transactions.clear();
+        std::fs::write(&app.config_path, &whole).unwrap();
+        app.outside_load_failed = None;
+        app.load_outside_change(false);
+        assert_eq!(app.cfg.cleared_transactions, ["from the phone"]);
+        println!("Waits while typing or answering; a half-written file is left alone, then loaded when whole");
+    }
+
+    #[test]
+    fn the_windows_own_saves_never_ask() {
+        let mut app = make_app(FinanceConfig::default());
+        for i in 0..5 {
+            app.cfg.cleared_transactions.push(format!("mark {i}"));
+            app.save_config();
+            assert!(!app.external_change);
+        }
+        assert_eq!(marks(&app.config_path).len(), 5);
+        println!("5 saves in a row from the same window: no Reload / Keep mine, all 5 marks saved");
     }
 }
