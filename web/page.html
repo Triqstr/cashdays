@@ -203,6 +203,8 @@ async function steady(h, fn) {
     }
   }
 }
+// Which data this is: the folder it was opened from, or the file.
+const where = () => handle && handle.kind === "directory" ? handle.name || "the folder" : name;
 const fileOf = h => steady(h, f => f.getFile());
 const read = () => steady(handle, async f => (await f.getFile()).text());
 const write = t => steady(handle, async f => { const w = await f.createWritable(); await w.write(t); await w.close(); });
@@ -308,7 +310,7 @@ function draw() {
   const focus = document.activeElement && document.activeElement.dataset.key;
   shown = now;
   $("days").value = r.days_ahead; $("past").checked = view.past; $("hide").checked = !!view.hide; $("range").value = view.range || "";
-  $("info").textContent = name;
+  $("info").textContent = where();
   for (const e of document.querySelectorAll(".forB")) e.hidden = tab !== "B";
   for (const e of document.querySelectorAll(".forT")) e.hidden = tab !== "T";
   $("find").hidden = tab === "B";
@@ -589,7 +591,7 @@ async function open(file, h) {
     if (handle) put("file", handle).catch(() => {});
     accounts();
     $("msg").textContent = ""; $("mend").hidden = true; $("start").hidden = true; $("app").hidden = false;
-    say(handle ? "Opened " + clock() : "View only in this browser"); draw();
+    say(handle ? "Opened " + where() + ", " + clock() : "View only in this browser"); draw();
   } catch (e) {
     fail(e);
     // Cut off in the middle of a save: offer the text that was being saved.

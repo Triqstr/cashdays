@@ -555,12 +555,13 @@ fn change_rule(
     }
 
     let alone = new.iter().map(|r| only(cfg, kind, r)).collect::<Result<Vec<_>, String>>()?;
-    // When the day of the month moved, the mark goes to the nearest new date, but a past one
-    // never to a date that hasn't come yet.
-    let reach = match kind {
-        "weekly_incomes" => 3,
-        "biweekly_incomes" | "biweekly_payments" => 6,
-        _ => 14,
+    // When the day moved, the mark goes to the new date in the same month (the same week or two,
+    // for weekly and biweekly rules), but a past one never to a date that hasn't come yet. The
+    // same as the desktop's marks.rs.
+    let (reach, by_month) = match kind {
+        "weekly_incomes" => (3, false),
+        "biweekly_incomes" | "biweekly_payments" => (6, false),
+        _ => (30, true),
     };
     for (_, key) in &cleared {
         let left = marks(cfg, key).saturating_sub(1);
@@ -570,6 +571,7 @@ fn change_rule(
     for (day, _) in cleared {
         let found = (0..=reach)
             .flat_map(|n| [day.add_days(n), day.add_days(-n)])
+            .filter(|d| !by_month || (d.year, d.month) == (day.year, day.month))
             .filter(|d| !used.contains(d) && (day > today || *d <= today))
             .find_map(|d| alone.iter().find_map(|a| only_key(a, d)).map(|k| (d, k)));
         if let Some((d, key)) = found {
@@ -966,6 +968,9 @@ mod tests {
         // Moved to a day that hasn't come yet this month: December's isn't called received.
         let v = edit(pay("Pension", 200_000, 17), false);
         assert_eq!(v["cleared_transactions"], json!(["2026-11-17|main|[Monthly Income] Pension|200000"]));
+        // Far enough that another month's date is nearer: it still stays in its own month.
+        let v = edit(pay("Pension", 200_000, 20), false);
+        assert_eq!(v["cleared_transactions"], json!(["2026-11-20|main|[Monthly Income] Pension|200000"]));
     }
 
     #[test]
