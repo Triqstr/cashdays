@@ -39,6 +39,21 @@ nav{display:flex}nav button{flex:1;justify-content:center;min-height:46px;border
 nav button[aria-current]{border-top-color:var(--key);color:var(--key);font-weight:600}
 #find{flex:1;min-width:9em;min-height:40px;padding:4px 8px;background:var(--bg);border:1px solid var(--line);border-radius:6px}
 #range{flex:none;border:1px solid var(--line);border-radius:6px;font-weight:400}
+.o{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;width:100%;min-height:46px;padding:4px 10px;border:0;border-bottom:1px solid var(--line);border-radius:0;color:var(--ink);text-align:left}
+.o .d{font-size:.86em;color:var(--soft)}.o .d.sun{color:var(--sun)}.o.done .n{text-decoration:line-through;color:var(--soft)}
+button.main{background:var(--key);color:var(--bg);font-weight:600}button.del{border-color:var(--out);color:var(--out)}
+dialog{font-size:min(var(--size),21px);width:min(34em,100vw - 20px);max-height:calc(100dvh - 20px);overflow:auto;margin:10px auto auto;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--bar);color:var(--ink)}
+dialog::backdrop{background:#000a}
+dialog h1{font-size:1.2em;margin:0 0 8px}dialog p{margin:6px 0}dialog p:empty{display:none}
+dialog form>label{display:grid;grid-template-columns:5em minmax(0,1fr);align-items:center;gap:8px;margin:8px 0}
+dialog input:not([type=radio]),dialog select{width:100%;min-width:0;min-height:44px;padding:6px 10px;background:var(--bg);border:1px solid var(--line);border-radius:6px;font-weight:400}
+.two{display:flex;gap:8px}.two label{flex:1;position:relative}.two input{position:absolute;opacity:0}
+.two span{display:flex;min-height:44px;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:6px}
+.two #fOut:checked+span{background:var(--out);color:var(--bg);font-weight:600}.two #fIn:checked+span{background:var(--in);color:var(--bg);font-weight:600}
+.two input:focus-visible+span{outline:3px solid var(--key);outline-offset:1px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}#fDelete{margin-left:auto}#fMsg{color:var(--out);font-weight:600}#fNote{color:var(--soft)}
+.bill .acts{margin-top:6px}.bill button{min-height:38px;border-color:currentColor;color:inherit}
+nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
 .in{color:var(--in)}.out,.b.out{color:var(--out)}.w{color:var(--soft);font-style:italic}
 #start{max-width:34em;margin:0 auto;padding:20px 14px}#start h1{font-size:1.5em;margin:0 0 6px}#start p{margin:8px 0}
 .link{min-height:0;padding:0;border:0;text-decoration:underline;display:inline}
@@ -65,7 +80,7 @@ nav button[aria-current]{border-top-color:var(--key);color:var(--key);font-weigh
       <label class="forB"><input type="checkbox" id="past"> Show past dates</label>
       <label class="forT">Dates <select id="range"><option value="">Last 7 days on</option><option value="month">This month</option><option value="all">All</option></select></label>
       <label class="forT"><input type="checkbox" id="hide"> Hide cleared</label>
-      <input class="forT" type="search" id="find" placeholder="Search" aria-label="Search transactions">
+      <input type="search" id="find" placeholder="Search" aria-label="Search">
       <span><button id="small" aria-label="Smaller text">A-</button> <button id="big" aria-label="Larger text">A+</button></span>
       <button class="choose">Choose the folder</button>
       <span id="info"></span>
@@ -75,9 +90,26 @@ nav button[aria-current]{border-top-color:var(--key);color:var(--key);font-weigh
   <div id="rows"></div>
   <footer>
     <div id="status" role="status"><span id="said"></span><button id="retry" hidden>Try again</button></div>
-    <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button></nav>
+    <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button><button id="tabO">One-offs</button></nav>
   </footer>
 </main>
+<dialog id="form" aria-labelledby="fTitle">
+  <form method="dialog" autocomplete="off">
+    <h1 id="fTitle"></h1>
+    <div class="two">
+      <label><input type="radio" name="kind" id="fOut"><span>Withdrawal</span></label>
+      <label><input type="radio" name="kind" id="fIn"><span>Deposit</span></label>
+    </div>
+    <label>Amount <input type="text" id="fAmount" inputmode="decimal" placeholder="0.00"></label>
+    <label>Name <input type="text" id="fName" maxlength="80" autocapitalize="sentences"></label>
+    <label>Date <input type="date" id="fDate" required></label>
+    <label>Account <select id="fAcct"></select></label>
+    <p id="fNote"></p>
+    <p id="fMsg" role="alert"></p>
+    <div class="acts"><button id="fSave" class="main">Save</button><button type="button" id="fCancel">Cancel</button><button type="button" id="fDelete" class="del">Delete</button></div>
+    <div id="fSure" class="acts"><span>Delete this one-off?</span><button type="button" id="fYes" class="del">Yes, delete it</button><button type="button" id="fNo">No</button></div>
+  </form>
+</dialog>
 <script>
 "use strict";
 const WASM = "@@WASM@@";
@@ -107,15 +139,15 @@ const MONTH = ["January", "February", "March", "April", "May", "June", "July", "
 
 
 // ─── The data file ───
-// `text` is what the file held when it was last read or saved. `waiting` holds taps that
-// aren't in the file yet: key -> cleared or not.
+// `text` is what the file held when it was last read or saved. `waiting` holds what
+// was done here and isn't in the file yet, in order.
 let handle = null, lost = false, busy = false, writable = false, shown = "", tab = "B", fresh = new Set();
-const waiting = new Map(), top_ = { B: 0, T: 0 };
-const say = (t, bad) => { $("said").textContent = t; $("status").className = bad ? "bad" : ""; $("retry").hidden = !bad || !waiting.size; foot(); };
+const waiting = [], top_ = { B: 0, T: 0, O: 0 };
+let tried = null, triedCount = 0;
+const say = (t, bad) => { $("said").textContent = t; $("status").className = bad ? "bad" : ""; $("retry").hidden = !bad || !waiting.length; foot(); };
 const clock = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const foot = () => document.body.style.setProperty("--foot", document.querySelector("footer").offsetHeight + "px");
-const list = m => [...m].map(([key, on]) => ({ key, on }));
-const apply = (t, m) => ask({ op: "clear", text: t, today: today(), changes: list(m) });
+const apply = (t, changes) => ask({ op: "change", text: t, today: today(), changes });
 const good = t => { try { ask({ op: "accounts", text: t, today: today() }); return true; } catch (e) { return false; } };
 // `handle` is the folder (or a single file). Syncthing replaces the file instead of changing it,
 // so a file opened earlier can stop existing: in a folder it is looked up by name every time.
@@ -160,53 +192,71 @@ function box(mode, fn) {
 const put = (k, v) => box("readwrite", s => s.put(v, k)), got = k => box("readonly", s => s.get(k));
 
 async function save() {
-  if (busy || !handle || !waiting.size) return;
+  if (busy || !handle || !waiting.length) return;
   busy = true;
   try {
-    while (waiting.size) {
+    while (waiting.length) {
       say("Saving…");
       // Start from what the file holds now, so a change made on the desktop is never lost.
       const disk = await read();
       if (!good(disk)) throw new Error("the file can't be read right now");
-      const batch = new Map(waiting), r = apply(disk, batch), news = disk !== text;
+      // The last try may have been saved after all, with only the check after it failing. Doing
+      // the same again would add a one-off twice.
+      if (tried !== null && disk === tried) {
+        waiting.splice(0, triedCount); text = disk; tried = null; say("Saved on this phone, " + clock()); continue;
+      }
+      const batch = waiting.slice(), news = disk !== text;
+      let r, no = "";
+      try { r = apply(disk, batch); }
+      catch (e) {   // One can't be done any more, like adding to a deleted account: do the others.
+        no = e.message; const fine = [];
+        for (const c of batch) try { apply(disk, [...fine, c]); fine.push(c); } catch (x) {}
+        r = apply(disk, fine);
+      }
       if (r.text !== disk) {
         await put("copy", { text: r.text, name, at: Date.now() });
+        tried = r.text; triedCount = batch.length;
         await write(r.text);
         if (await read() !== r.text) throw new Error("the saved file didn't match");
         text = r.text;
       } else text = disk;
-      for (const [k, on] of batch) if (waiting.get(k) === on) waiting.delete(k);
-      if (news || r.missing.length) draw();
-      say(r.missing.length ? "Not marked: the desktop changed that item. The list is up to date now."
-        : "Saved on this phone, " + clock() + (news ? ", with changes from the desktop" : ""), r.missing.length > 0);
+      waiting.splice(0, batch.length); tried = null;
+      if (news || r.missing || no) draw();
+      say(no ? "Not saved: " + no : r.missing ? "Not changed: the desktop changed or deleted that item. The list is up to date now."
+        : "Saved on this phone, " + clock() + (news ? ", with changes from the desktop" : ""), !!no || r.missing > 0);
     }
-  } catch (e) { say("Not saved yet: " + e.message + ". Your taps are kept while this page is open.", true); }
+  } catch (e) { say("Not saved yet: " + e.message + ". Your changes are kept while this page is open.", true); }
   finally { busy = false; }
 }
-async function tap(key, on) {
-  if (!handle) { draw(); say("This browser can only show the file, not change it. Use Chrome.", true); return; }
-  if (!writable) {
-    let p; try { p = await handle.requestPermission({ mode: "readwrite" }); } catch (e) { p = e.message; }
-    if (p !== "granted") { draw(); say("Not marked. Chrome needs your OK to change the file. Tap it again and allow.", true); return; }
-    writable = true;
-  }
-  waiting.set(key, on); if (on) fresh.add(key); draw(); await save();
+// Chrome asks once before the page may change the file. Must be called from a tap.
+async function allowed() {
+  if (!handle) { say("This browser can only show the file, not change it. Use Chrome.", true); return false; }
+  if (writable) return true;
+  let p; try { p = await handle.requestPermission({ mode: "readwrite" }); } catch (e) { p = e.message; }
+  writable = p === "granted";
+  if (!writable) say("Not changed. Chrome needs your OK to change the file. Try again and allow.", true);
+  return writable;
 }
+async function make(change) {
+  if (!await allowed()) { draw(); return; }
+  waiting.push(change); draw(); await save();
+}
+const tap = (key, on) => { if (on) fresh.add(key); return make({ do: "mark", key, on }); };
 // Picks up what Syncthing brings from the desktop while the page is open.
 async function look() {
   if (document.hidden || text === null) return;
   if (shown !== today()) again();
   if (busy || !handle) return;
-  if (waiting.size) { save(); return; }
+  if (waiting.length) { save(); return; }
   busy = true;
-  try { const t = await read(); if (lost) { lost = false; say("Found the file again, " + clock()); } if (t !== text && !waiting.size && good(t)) { text = t; await clashes(); accounts(); draw(); say("Updated with changes from the desktop, " + clock()); } }
+  try { const t = await read(); if (lost) { lost = false; say("Found the file again, " + clock()); } if (t !== text && !waiting.length && good(t)) { text = t; await clashes(); accounts(); draw(); say("Updated with changes from the desktop, " + clock()); } }
   catch (e) { say("Can't open the file: " + e.message + ". Trying again every few seconds.", true); lost = true; }
   finally { busy = false; }
-  if (waiting.size) save();
+  if (waiting.length) save();
 }
 
 // ─── What is on screen ───
-const now_ = () => waiting.size ? apply(text, waiting).text : text;
+const now_ = () => waiting.length ? apply(text, waiting).text : text;
 function heading(out, state, date) {
   const [y, m, d] = date.split("-").map(Number), wd = new Date(y, m - 1, d).getDay();
   if (state.month !== y + "-" + m) { state.month = y + "-" + m; out.append(el("h2", "", MONTH[m - 1] + " " + y)); }
@@ -220,14 +270,20 @@ function draw() {
   $("info").textContent = name;
   for (const e of document.querySelectorAll(".forB")) e.hidden = tab !== "B";
   for (const e of document.querySelectorAll(".forT")) e.hidden = tab !== "T";
-  for (const t of "BT") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
+  $("find").hidden = tab === "B";
+  for (const t of "BTO") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
   const notes = [];
-  if (r.reminder) notes.push(el("div", "note bill", "Bill reminder: " + r.reminder));
+  if (r.reminder) {
+    const bar = el("div", "note bill", "Bill reminder: " + r.reminder), acts = el("div", "acts"), see = el("button", "", "Transactions"), no = el("button", "", "Dismiss");
+    see.id = "billsSee"; see.hidden = tab === "T"; see.onclick = () => $("tabT").click();
+    no.id = "billsNo"; no.onclick = () => make({ do: "dismiss", keys: r.bills });
+    acts.append(see, no); bar.append(acts); notes.push(bar);
+  }
   if (r.low && tab === "B") notes.push(el("div", "note low", "Projected to drop below $" + money(r.threshold) + " on " + r.low));
   if (clash) notes.push(el("div", "note low", "Syncthing kept a second copy of your data because both devices changed it at once. Look for sync-conflict in the folder."));
   for (const w of r.warnings) notes.push(el("div", "note low", w));
   const out = document.createDocumentFragment();
-  if (tab === "B") balances(r, now, out); else transactions(req, id === "", out, notes);
+  if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else oneOffs(req, id === "", out);
   $("notes").replaceChildren(...notes);
   $("rows").replaceChildren(out);
   if (focus) for (const e of $("rows").querySelectorAll("input")) if (e.dataset.key === focus) e.focus({ preventScroll: true });
@@ -266,6 +322,75 @@ function transactions(req, all, out, notes) {
   }
   if (!rows.length) out.append(el("div", "note", "No transactions to show."));
 }
+function oneOffs(req, all, out) {
+  const r = ask({ op: "oneoffs", ...req, search: $("find").value });
+  const add = el("button", "main", "+ Add a one-off"); add.id = "add"; add.onclick = () => form(null, r.anchor);
+  const bar = el("div", "note"); bar.append(add); out.append(bar);
+  const year = new Date().getFullYear();
+  for (const o of r.rows) {
+    const line = el("button", "o" + (o.cleared ? " done" : "")), when = el("div", "d");
+    if (o.date) {
+      const [y, m, d] = o.date.split("-").map(Number), wd = new Date(y, m - 1, d).getDay();
+      when.textContent = DAY[wd] + ", " + MONTH[m - 1].slice(0, 3) + " " + d + (y === year ? "" : " " + y);
+      if (wd === 0) when.className = "d sun";
+    } else { when.textContent = "Bad date"; when.className = "d low"; }
+    const mid = el("div", "i"); mid.append(el("div", "n", o.item.name + (all ? " [" + o.account + "]" : "")), when);
+    line.append(mid, el("div", "a " + (o.item.amount < 0 ? "out" : "in"), (o.item.amount > 0 ? "+" : "") + money(o.item.amount)));
+    line.onclick = () => form(o.item, r.anchor);
+    out.append(line);
+  }
+  if (!r.rows.length) out.append(el("div", "note", $("find").value.trim() ? "Nothing matches your search." : "No one-offs in this account."));
+}
+
+// ─── Adding or editing a one-off ───
+let old = null, anchor = null, saving = false;
+function form(item, from) {
+  old = item; anchor = from;
+  $("fTitle").textContent = item ? "Edit one-off" : "Add a one-off";
+  $(item && item.amount > 0 ? "fIn" : "fOut").checked = true;
+  $("fAmount").value = item ? money(Math.abs(item.amount)) : "";
+  $("fName").value = item ? item.name : "";
+  $("fDate").value = item ? (/^\d{4}-\d\d-\d\d$/.test(item.date) ? item.date : item.date.split("-").map(x => two(x)).join("-")) : today();
+  $("fAcct").replaceChildren(...[...$("acct").options].filter(o => o.value).map(o => new Option(o.text, o.value)));
+  $("fAcct").value = item ? item.account_id : $("acct").value || $("fAcct").options[0].value;
+  $("fDelete").hidden = !item; $("fSure").hidden = true; $("fMsg").textContent = ""; dateNote();
+  $("form").showModal(); $("form").scrollTop = 0;
+  if (!item) $("fAmount").focus();
+}
+// Dollars and cents as typed, in cents. The plus or minus doesn't count: Deposit or
+// Withdrawal decides. No rounding through decimals.
+function cents(t) {
+  const m = t.replace(/[\s$,+-]/g, "").match(/^(\d{0,9})(?:\.(\d{0,2}))?$/);
+  return !m || !(m[1] || m[2]) ? null : Number(m[1] || 0) * 100 + Number((m[2] || "").padEnd(2, "0"));
+}
+function dateNote() {
+  const early = anchor && $("fDate").value && $("fDate").value < anchor;
+  $("fNote").textContent = early ? "This is before your Anchor Date (" + anchor + "), so it won't count in your balances."
+    : $("fIn").checked && $("fDate").value && $("fDate").value <= today() && !old ? "It counts once you mark it cleared on Transactions." : "";
+}
+$("form").addEventListener("input", () => { $("fMsg").textContent = ""; });
+for (const id of ["fDate", "fIn", "fOut"]) $(id).addEventListener("input", dateNote);
+$("fSave").onclick = async e => {
+  e.preventDefault(); if (saving) return;
+  const amount = cents($("fAmount").value);
+  if (amount === null) { $("fMsg").textContent = $("fAmount").value.trim() ? "That isn't an amount. Type it like 45.50." : "Enter an amount."; $("fAmount").focus(); return; }
+  const item = { account_id: $("fAcct").value, name: $("fName").value, amount: $("fIn").checked ? amount : -amount, date: $("fDate").value };
+  const change = old ? { do: "edit", old, item } : { do: "add", item };
+  // The engine checks it before the form closes.
+  try { apply(now_(), [change]); } catch (x) { $("fMsg").textContent = x.message; return; }
+  saving = true;
+  try { if (await allowed()) { $("form").close(); await make(change); } else $("fMsg").textContent = "Not saved. " + $("said").textContent; }
+  finally { saving = false; }
+};
+$("fCancel").onclick = () => $("form").close();
+$("fDelete").onclick = () => { $("fSure").hidden = false; $("fDelete").hidden = true; $("fYes").focus(); $("fSure").scrollIntoView({ block: "end" }); };
+$("fNo").onclick = () => { $("fSure").hidden = true; $("fDelete").hidden = false; };
+$("fYes").onclick = async () => {
+  if (saving) return; saving = true;
+  try { if (await allowed()) { $("form").close(); await make({ do: "delete", old }); } else $("fMsg").textContent = "Not deleted. " + $("said").textContent; }
+  finally { saving = false; }
+};
+
 function accounts() {
   const was = $("acct").value, had = $("acct").options.length > 0, a = ask({ op: "accounts", text, today: today() });
   $("acct").replaceChildren(...a.map(x => new Option(x.name, x.id)), new Option("All accounts", ""));
@@ -281,7 +406,7 @@ async function open(file, h) {
     const t = await file.text();
     ask({ op: "accounts", text: t, today: today() });
     ask({ op: "balances", text: t, today: today(), days: 1 });
-    text = t; name = file.name; handle = h || null; waiting.clear(); fresh.clear();
+    text = t; name = file.name; handle = h || null; waiting.length = 0; tried = null; fresh.clear();
     lost = false; await clashes();
     if (handle) put("file", handle).catch(() => {});
     accounts();
@@ -309,7 +434,7 @@ $("pick").onchange = () => { const p = $("pick"), f = p.files[0]; p.value = ""; 
 const problem = t => { if (text === null) fail(new Error(t)); else say(t, true); };
 async function choose(one) {
   one = one || !("showDirectoryPicker" in window);
-  if (waiting.size) { say("Wait until your last tap is saved.", true); return; }
+  if (waiting.length) { say("Wait until your last change is saved.", true); return; }
   if (!("showOpenFilePicker" in window)) { $("pick").click(); return; }
   let h, f;
   try {
@@ -337,13 +462,13 @@ $("hide").onchange = () => { view.hide = $("hide").checked; fresh.clear(); keep(
 $("range").onchange = () => { view.range = $("range").value; keep(); again(); };
 $("find").oninput = again;
 $("retry").onclick = save;
-for (const t of "BT") $("tab" + t).onclick = () => { if (t === tab) return; top_[tab] = scrollY; tab = t; again(); scrollTo(0, top_[t]); };
+for (const t of "BTO") $("tab" + t).onclick = () => { if (t === tab) return; top_[tab] = scrollY; tab = t; again(); scrollTo(0, top_[t]); };
 const size = n => { view.size = Math.max(12, Math.min(30, n)); document.documentElement.style.setProperty("--size", view.size + "px"); keep(); foot(); };
 $("small").onclick = () => size(view.size - 1); $("big").onclick = () => size(view.size + 1); size(view.size);
 setInterval(look, 5000);
 document.addEventListener("visibilitychange", look);
 addEventListener("resize", foot);
-addEventListener("beforeunload", e => { if (waiting.size) e.preventDefault(); });
+addEventListener("beforeunload", e => { if (waiting.length) e.preventDefault(); });
 (async () => {
   let h = null; try { h = await got("file"); } catch (e) {}
   if (!h || !h.kind) return;

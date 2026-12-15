@@ -9,7 +9,7 @@ use finance_cal::calendar::{CivilDate, days_in_month};
 use finance_cal::ledger::{project_account_balances, project_total_balances};
 use finance_cal::money::Cents;
 use finance_cal::rules::{
-    self, AccountInfo, FinanceConfig, ScheduledItem, account_name, counted_items_for_account,
+    self, AccountInfo, FinanceConfig, OneOffItem, ScheduledItem, account_name, counted_items_for_account,
     keyed_items_on_date_lenient, parse_config_text, transfers_on_date,
 };
 use serde::{Deserialize, Serialize};
@@ -32,15 +32,25 @@ struct Request {
     range: Option<String>,
     /// Transactions: only those with this in their name.
     search: Option<String>,
-    /// Clear: what to mark cleared (`on`) or not cleared.
+    /// Change: what to do, in order.
     #[serde(default)]
     changes: Vec<Change>,
 }
 
+/// One thing done on the phone. Changes are kept apart like this, instead of saving a whole
+/// file, so they can be made to whatever the file holds by then.
 #[derive(Deserialize)]
-struct Change {
-    key: String,
-    on: bool,
+#[serde(tag = "do", rename_all = "lowercase")]
+enum Change {
+    /// Mark a transaction cleared or not.
+    Mark { key: String, on: bool },
+    /// Add a one-off.
+    Add { item: OneOffItem },
+    /// Change a one-off. `old` is how it was, to find it: one-offs have no number of their own.
+    Edit { old: OneOffItem, item: OneOffItem },
+    Delete { old: OneOffItem },
+    /// Dismiss the bill reminders with these keys: the ones that were on screen.
+    Dismiss { keys: Vec<String> },
 }
 
 #[derive(Serialize)]
@@ -123,7 +133,8 @@ fn answer(request: &str) -> Result<Value, String> {
         )),
         "balances" => balances(&req, &cfg, today),
         "transactions" => transactions(&req, &cfg, today),
-        "clear" => clear(&req, cfg),
+        "oneoffs" => Ok(one_offs(&req, &cfg)),
+        "change" => change(&req, cfg, today),
         other => Err(format!("Unknown request: {other}")),
     }
 }
@@ -170,34 +181,183 @@ fn transactions(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<
     Ok(json!({ "rows": rows }))
 }
 
-/// The file's text with some transactions marked cleared or not cleared, and nothing else
-/// changed, written the way the desktop writes it. A transaction that is no longer in the file
-/// (the desktop edited or deleted it) is left alone and listed in `missing`.
-fn clear(req: &Request, mut cfg: FinanceConfig) -> Result<Value, String> {
-    let mut missing = Vec::new();
+/// The clear key of a one-off, without the "#2" that a second identical one gets. None when
+/// its date or account is not valid: then it isn't on the Transactions list at all.
+fn key_of(cfg: &FinanceConfig, item: &OneOffItem) -> Option<String> {
+    let date = CivilDate::parse_ymd(&item.date).ok()?;
+    let alone = FinanceConfig {
+        accounts: cfg.accounts.clone(),
+        one_off_items: vec![item.clone()],
+        ..Default::default()
+    };
+    // The starter rules of a new file are not wanted here, only this one item.
+    let (_, key) = keyed_items_on_date_lenient(&alone, date)
+        .0
+        .into_iter()
+        .find(|(t, _)| t.item.label.starts_with("[One-Off "))?;
+    Some(key)
+}
+
+/// "key", "key#2", "key#3", ...: the keys of identical one-offs on one day, in order.
+fn nth_key(key: &str, n: usize) -> String {
+    if n == 0 { key.to_string() } else { format!("{key}#{}", n + 1) }
+}
+
+/// How many of the one-offs with this key are marked cleared.
+fn marks(cfg: &FinanceConfig, key: &str) -> usize {
+    let is_one = |k: &String| {
+        k == key
+            || k.strip_prefix(key)
+                .and_then(|rest| rest.strip_prefix('#'))
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+    };
+    cfg.cleared_transactions.iter().filter(|k| is_one(k)).count()
+}
+
+/// Marks the first `n` of the identical one-offs with this key cleared, and no others.
+fn set_marks(cfg: &mut FinanceConfig, key: &str, n: usize) {
+    let had = marks(cfg, key);
+    let all: Vec<String> = (0..had.max(n) + cfg.one_off_items.len()).map(|i| nth_key(key, i)).collect();
+    cfg.cleared_transactions.retain(|k| !all.contains(k));
+    cfg.cleared_transactions.extend(all.into_iter().take(n));
+}
+
+/// Takes a one-off out, with its cleared mark if it has one. Gives its place in the list and
+/// whether it was cleared, or None when it isn't there any more. Identical ones can't be told
+/// apart, so a cleared one is taken only when all of them are.
+fn take_one_off(cfg: &mut FinanceConfig, old: &OneOffItem) -> Option<(usize, bool)> {
+    let at = cfg.one_off_items.iter().rposition(|i| i == old)?;
+    let mut cleared = false;
+    if let Some(key) = key_of(cfg, old) {
+        let same = cfg.one_off_items.iter().filter(|i| key_of(cfg, i).as_ref() == Some(&key)).count();
+        let marked = marks(cfg, &key).min(same);
+        cleared = marked == same;
+        set_marks(cfg, &key, marked - usize::from(cleared));
+    }
+    cfg.one_off_items.remove(at);
+    Some((at, cleared))
+}
+
+/// What is wrong with a one-off, if anything.
+fn check(cfg: &FinanceConfig, item: &OneOffItem) -> Result<(), String> {
+    if item.amount == 0 {
+        return Err("Enter an amount.".to_string());
+    }
+    if item.amount.abs() > 99_999_999_999 {
+        return Err("That amount is too large.".to_string());
+    }
+    CivilDate::parse_ymd(&item.date).map_err(|_| "Choose a date.".to_string())?;
+    if !cfg.accounts.iter().any(|a| a.id == item.account_id) {
+        return Err("That account isn't in your data any more.".to_string());
+    }
+    Ok(())
+}
+
+fn tidy(item: &OneOffItem) -> OneOffItem {
+    let mut item = item.clone();
+    item.name = item.name.trim().to_string();
+    if item.name.is_empty() {
+        item.name = if item.amount > 0 { "Deposit" } else { "Withdrawal" }.to_string();
+    }
+    item
+}
+
+/// The file's text with the phone's changes made to it and nothing else changed, written the
+/// way the desktop writes it. Something the desktop has changed or deleted since is left alone
+/// and counted in `missing`.
+fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Value, String> {
+    let mut missing = 0;
     for c in &req.changes {
-        let marked = cfg.cleared_transactions.contains(&c.key);
-        if !c.on {
-            cfg.cleared_transactions.retain(|k| *k != c.key);
-        } else if !marked {
-            // A key starts with the date of the transaction.
-            let there = c
-                .key
-                .split('|')
-                .next()
-                .and_then(|d| CivilDate::parse_ymd(d).ok())
-                .is_some_and(|d| {
-                    keyed_items_on_date_lenient(&cfg, d).0.iter().any(|(_, k)| *k == c.key)
-                });
-            if there {
-                cfg.cleared_transactions.push(c.key.clone());
-            } else {
-                missing.push(&c.key);
+        match c {
+            Change::Mark { key, on: false } => cfg.cleared_transactions.retain(|k| k != key),
+            Change::Mark { key, on: true } => {
+                if cfg.cleared_transactions.contains(key) {
+                    continue;
+                }
+                // A key starts with the date of the transaction.
+                let there = key
+                    .split('|')
+                    .next()
+                    .and_then(|d| CivilDate::parse_ymd(d).ok())
+                    .is_some_and(|d| {
+                        keyed_items_on_date_lenient(&cfg, d).0.iter().any(|(_, k)| k == key)
+                    });
+                if there {
+                    cfg.cleared_transactions.push(key.clone());
+                } else {
+                    missing += 1;
+                }
+            }
+            Change::Add { item } => {
+                check(&cfg, item)?;
+                let item = tidy(item);
+                // A mark left over from an identical one deleted on the desktop would make the
+                // new one start out cleared.
+                if let Some(key) = key_of(&cfg, &item) {
+                    let same = cfg.one_off_items.iter().filter(|i| key_of(&cfg, i).as_ref() == Some(&key)).count();
+                    let marked = marks(&cfg, &key).min(same);
+                    set_marks(&mut cfg, &key, marked);
+                }
+                cfg.one_off_items.push(item);
+            }
+            Change::Edit { old, item } => {
+                check(&cfg, item)?;
+                let item = tidy(item);
+                let Some((at, cleared)) = take_one_off(&mut cfg, old) else {
+                    missing += 1;
+                    continue;
+                };
+                // It stays cleared, so fixing a typo doesn't put a deposit back to waiting.
+                let key = key_of(&cfg, &item);
+                let same = cfg.one_off_items.iter().filter(|i| key.is_some() && key_of(&cfg, i) == key).count();
+                cfg.one_off_items.insert(at, item);
+                if let Some(key) = key {
+                    let marked = marks(&cfg, &key).min(same);
+                    set_marks(&mut cfg, &key, marked + usize::from(cleared));
+                }
+            }
+            Change::Dismiss { keys } => {
+                // A bill that came due on the desktop in the meantime still gets its reminder.
+                let mut seen = finance_cal::reminders::due_bills(&cfg, today);
+                seen.retain(|b| keys.contains(&b.key));
+                finance_cal::reminders::dismiss_all(&mut cfg, &seen, today);
+            }
+            Change::Delete { old } => {
+                if take_one_off(&mut cfg, old).is_none() {
+                    missing += 1;
+                }
             }
         }
     }
     let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     Ok(json!({ "text": text, "missing": missing }))
+}
+
+/// The one-offs, newest first like the desktop's Agenda.
+fn one_offs(req: &Request, cfg: &FinanceConfig) -> Value {
+    let search = req.search.as_deref().unwrap_or("").trim().to_lowercase();
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut rows = Vec::new();
+    for item in &cfg.one_off_items {
+        let key = key_of(cfg, item).map(|k| {
+            let n = seen.entry(k.clone()).or_insert(0);
+            *n += 1;
+            nth_key(&k, *n - 1)
+        });
+        if req.account.as_ref().is_some_and(|id| *id != item.account_id)
+            || !item.name.to_lowercase().contains(&search)
+        {
+            continue;
+        }
+        rows.push(json!({
+            "item": item,
+            "account": account_name(cfg, &item.account_id),
+            "cleared": key.is_some_and(|k| cfg.cleared_transactions.contains(&k)),
+            "date": CivilDate::parse_ymd(&item.date).ok().map(|d| d.fmt_ymd()),
+        }));
+    }
+    rows.reverse();
+    json!({ "rows": rows, "anchor": cfg.anchor_date })
 }
 
 fn balances(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Value, String> {
@@ -264,13 +424,19 @@ fn balances(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Valu
         .iter()
         .find(|(d, b)| *d >= today && *b < cfg.low_balance_threshold)
         .map(|(d, _)| d.fmt_ymd());
-    let bills = finance_cal::reminders::due_bills(cfg, today);
+    // The same switch as the desktop's, in Settings.
+    let bills = if cfg.bill_banner_enabled {
+        finance_cal::reminders::due_bills(cfg, today)
+    } else {
+        Vec::new()
+    };
     Ok(json!({
         "days_ahead": ahead,
         "threshold": cfg.low_balance_threshold,
         "low": low,
         "reminder": (!bills.is_empty())
             .then(|| finance_cal::reminders::summary_line(&bills, today)),
+        "bills": bills.iter().map(|b| &b.key).collect::<Vec<_>>(),
         "warnings": rules::config_warnings(cfg).iter().map(|w| w.to_string()).collect::<Vec<_>>(),
         "rows": rows,
     }))
@@ -316,5 +482,108 @@ pub unsafe extern "C" fn release(ptr: *mut u8) {
     unsafe {
         let len = u32::from_le_bytes(*(ptr as *const [u8; 4])) as usize + 4;
         drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(name: &str, amount: Cents, date: &str) -> OneOffItem {
+        OneOffItem { account_id: "main".into(), name: name.into(), amount, date: date.into() }
+    }
+
+    /// A file with these one-offs, the ones marked true cleared.
+    fn file(items: &[(OneOffItem, bool)]) -> String {
+        let mut cfg = FinanceConfig { one_off_items: items.iter().map(|i| i.0.clone()).collect(), ..Default::default() };
+        cfg.ensure_accounts();
+        let mut seen: Vec<String> = Vec::new();
+        for (item, cleared) in items {
+            let key = key_of(&cfg, item).unwrap();
+            let n = seen.iter().filter(|k| **k == key).count();
+            if *cleared { cfg.cleared_transactions.push(nth_key(&key, n)); }
+            seen.push(key);
+        }
+        serde_json::to_string(&cfg).unwrap()
+    }
+
+    fn ask(op: &str, text: &str, changes: Value) -> Value {
+        serde_json::from_str(&run(&json!({"op": op, "text": text, "today": "2026-12-15", "changes": changes}).to_string())).unwrap()
+    }
+
+    /// (name, cents, cleared), oldest first.
+    fn after(text: &str, changes: Value) -> Vec<(String, i64, bool)> {
+        let new = ask("change", text, changes);
+        assert_eq!(new["ok"], true, "{new}");
+        let text = new["result"]["text"].as_str().unwrap().to_string();
+        let mut rows: Vec<_> = ask("oneoffs", &text, json!([]))["result"]["rows"].as_array().unwrap().iter()
+            .map(|r| (r["item"]["name"].as_str().unwrap().to_string(), r["item"]["amount"].as_i64().unwrap(), r["cleared"].as_bool().unwrap()))
+            .collect();
+        rows.reverse();
+        rows
+    }
+
+    fn row(name: &str, amount: i64, cleared: bool) -> (String, i64, bool) { (name.into(), amount, cleared) }
+
+    #[test]
+    fn keys_are_the_ones_the_desktop_uses() {
+        let mut cfg = FinanceConfig::default();
+        cfg.ensure_accounts();
+        for item in [one("Gift", 500, "2026-12-5"), one("Tires", -9000, "2026-12-20")] {
+            cfg.one_off_items = vec![item.clone(), item.clone()];
+            let d = CivilDate::parse_ymd(&item.date).unwrap();
+            let want: Vec<String> = keyed_items_on_date_lenient(&cfg, d).0.into_iter().map(|(_, k)| k).filter(|k| k.contains("[One-Off")).collect();
+            let key = key_of(&cfg, &item).unwrap();
+            assert_eq!(want, [nth_key(&key, 0), nth_key(&key, 1)]);
+        }
+    }
+
+    #[test]
+    fn an_edit_keeps_its_place_and_its_mark() {
+        let (a, b, c) = (one("A", -100, "2026-12-10"), one("B", 200, "2026-12-11"), one("C", -300, "2026-12-12"));
+        let text = file(&[(a, false), (b.clone(), true), (c, true)]);
+        let new = one("B fixed", 250, "2026-12-13");
+        assert_eq!(after(&text, json!([{"do": "edit", "old": b, "item": new}])), [row("A", -100, false), row("B fixed", 250, true), row("C", -300, true)]);
+    }
+
+    #[test]
+    fn identical_ones_keep_the_right_number_of_marks() {
+        let x = one("Gas", -4000, "2026-12-10");
+        let text = file(&[(x.clone(), true), (x.clone(), false), (x.clone(), false)]);
+        assert_eq!(after(&text, json!([{"do": "delete", "old": x}])), [row("Gas", -4000, true), row("Gas", -4000, false)]);
+        let text = file(&[(x.clone(), true), (x.clone(), true)]);
+        assert_eq!(after(&text, json!([{"do": "delete", "old": x}])), [row("Gas", -4000, true)]);
+        // Editing one into a copy of another that is cleared.
+        let y = one("Oil", -1, "2026-12-01");
+        let text = file(&[(x.clone(), true), (y.clone(), false)]);
+        assert_eq!(after(&text, json!([{"do": "edit", "old": y, "item": x}])), [row("Gas", -4000, true), row("Gas", -4000, false)]);
+    }
+
+    #[test]
+    fn deleting_takes_the_mark_too_and_a_new_copy_starts_uncleared() {
+        let x = one("Check", 7000, "2026-12-14");
+        let text = file(&[(x.clone(), true)]);
+        let got = after(&text, json!([{"do": "delete", "old": x}, {"do": "add", "item": x}]));
+        assert_eq!(got, [row("Check", 7000, false)]);
+        // The desktop leaves the mark behind when it deletes one.
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        v["one_off_items"] = json!([]);
+        assert_eq!(after(&v.to_string(), json!([{"do": "add", "item": x}])), [row("Check", 7000, false)]);
+    }
+
+    #[test]
+    fn bad_entries_are_refused_and_missing_ones_counted() {
+        let x = one("X", 100, "2026-12-14");
+        let text = file(&[(x.clone(), false)]);
+        for (item, want) in [
+            (one("Z", 0, "2026-12-14"), "Enter an amount."),
+            (one("Z", 5, "2026-02-30"), "Choose a date."),
+            (OneOffItem { account_id: "gone".into(), ..x.clone() }, "That account isn't in your data any more."),
+        ] {
+            assert_eq!(ask("change", &text, json!([{"do": "add", "item": item}]))["error"], want);
+        }
+        let got = ask("change", &text, json!([{"do": "delete", "old": one("Y", 1, "2026-12-14")}, {"do": "edit", "old": one("Y", 1, "2026-12-14"), "item": x}]));
+        assert_eq!(got["result"]["missing"], 2);
+        assert_eq!(after(&text, json!([{"do": "add", "item": one("  ", -5, "2026-12-14")}]))[1].0, "Withdrawal");
     }
 }
