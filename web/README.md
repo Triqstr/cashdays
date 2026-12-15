@@ -1,0 +1,12 @@
+# Cashdays for the phone
+
+A web page with the Cashdays engine inside it. Balances come from the same Rust code as the
+desktop app. So far: Daily Balances, and Transactions with tap-to-clear. Use a copy of your data.
+
+- `index.html`: the finished page, one file. This is what goes on the web. Don't edit it.
+- `page.html`: the page's source. `src/lib.rs`: the small layer between the page and the engine.
+- `build.sh`: puts the two together into `index.html`.
+- `tests/same_as_desktop.mjs`: compares balances with the desktop program, day by day.
+- `tests/page_test.py`: tries the page in Chrome at phone size.
+
+Building the desktop app or the Flatpak doesn't use this folder. Never put a real data file here.

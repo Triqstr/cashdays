@@ -1,0 +1,187 @@
+"""Opens web/index.html in Chrome at phone size and tries it. Run from the main folder:
+python3 web/tests/page_test.py DATA_FILE [SCREENSHOT_FOLDER]"""
+import asyncio, functools, http.server, json, os, pathlib, subprocess, sys, tempfile, threading
+from playwright.async_api import async_playwright
+WEB = pathlib.Path(__file__).resolve().parent.parent
+EXE = os.environ.get("CASHDAYS")  # the desktop program, to compare with
+if EXE: EXE = str(pathlib.Path(EXE).resolve())
+DATA = sys.argv[1]; SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(WEB)))
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+bad = 0
+def ok(name, passed, extra=""):
+    global bad; bad += not passed; print("PASS " if passed else "FAIL ", name, "" if passed else extra)
+async def main():
+    tmp = pathlib.Path(tempfile.mkdtemp()); (tmp / "other.json").write_text('{"appointments":[]}'); (tmp / "broken.json").write_text('{"accounts": [')
+    newer = json.load(open(DATA)); newer["version"] = 99; (tmp / "newer.json").write_text(json.dumps(newer))
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome")
+        c = await b.new_context(viewport={"width": 390, "height": 800}, has_touch=True, is_mobile=True, color_scheme="dark", timezone_id="America/Chicago", device_scale_factor=2)
+        g = await c.new_page(); errs, sent = [], []
+        g.on("pageerror", lambda e: errs.append(str(e))); g.on("console", lambda m: errs.append(m.text) if m.type == "error" and "favicon" not in m.location.get("url", "") else None)
+        await g.clock.set_fixed_time("2026-12-15T09:00:00-06:00")
+        await g.goto(f"http://127.0.0.1:{srv.server_port}/index.html")
+        g.on("request", lambda r: sent.append(r.url))
+        pick = lambda f: g.locator("#pick").set_input_files(str(f))
+        for f, want in (("other.json", "isn't a Cashdays"), ("broken.json", "damaged"), ("newer.json", "newer")):
+            await pick(tmp / f); await g.wait_for_timeout(300)
+            m = await g.inner_text("#msg"); ok(f"{f}: refused with a message", want in m and not await g.is_visible("#app"), m)
+        if SHOTS: await g.screenshot(path=SHOTS + "/start.png")
+        # The button must use Chrome's file picker, not the file box that offers the camera.
+        await g.evaluate("""text => { window.asked = 0; delete window.showDirectoryPicker; window.showOpenFilePicker = async () => { asked++;
+            if (asked === 1) throw new DOMException("cancelled", "AbortError");
+            return [{ name: "finance_config.json", getFile: async () => new File([text], "finance_config.json") }]; }; }""", open(DATA).read())
+        boxes = []; g.on("filechooser", lambda f: boxes.append(1))
+        await g.click("#start .choose"); await g.wait_for_timeout(200)
+        ok("backing out of the picker changes nothing", await g.is_visible("#start") and not await g.is_visible("#app"))
+        await g.click("#start .choose"); await g.wait_for_selector(".r")
+        ok("the button opens Chrome's file picker, not camera or photos", await g.evaluate("asked") == 2 and not boxes)
+        ok("opens on the first account", await g.eval_on_selector("#acct", "e=>e.selectedOptions[0].text") == "Main")
+        rows = await g.eval_on_selector_all(".r", "r=>r.map(e=>e.innerText.replace(/\\s+/g,' '))")
+        print("\n".join("        " + r for r in rows[:6]))
+        ok("starts at today", rows[0].startswith("Tue 15"), rows[0])
+        ok("no sideways scrolling", await g.evaluate("document.documentElement.scrollWidth<=innerWidth"))
+        ok("bill reminder shown", await g.locator(".bill").count() == 1)
+        if SHOTS: await g.screenshot(path=SHOTS + "/dark.png")
+        await g.click("#more"); await g.check("#past")
+        ok("past dates can be shown", (await g.inner_text(".r >> nth=0")).startswith("Tue 1"))
+        ok("a deposit not cleared says so", "waiting to clear" in await g.inner_text("#rows"))
+        await g.fill("#days", "5"); await g.press("#days", "Enter"); await g.wait_for_timeout(100)
+        last = await g.eval_on_selector_all(".r", "r=>r.at(-1).dataset.date"); ok("Days ahead works", last <= "2026-12-20", last)
+        await g.fill("#days", "3650"); t = await g.evaluate("()=>{const t=performance.now();document.getElementById('days').onchange();return performance.now()-t}")
+        ok(f"10 years ahead is drawn in {t:.0f} ms", t < 4000)
+        await g.fill("#days", "200"); await g.press("#days", "Enter"); await g.uncheck("#past")
+        for _ in range(15): await g.click("#big")
+        ok("largest text still fits the screen", await g.evaluate("document.documentElement.scrollWidth<=innerWidth"))
+        if SHOTS: await g.screenshot(path=SHOTS + "/big.png")
+        for _ in range(15): await g.click("#small")
+        await g.click("#more"); await g.select_option("#acct", label="Savings"); s = await g.inner_text(".r >> nth=0")
+        ok("another account", "Transfer from Main" in s, s)
+        await g.select_option("#acct", ""); s = await g.inner_text(".r >> nth=0")
+        ok("all accounts: a transfer doesn't change the total", "Transfer Main to Savings" in s, s)
+        await g.click("#more"); await g.click("#opts .choose"); await g.wait_for_timeout(200)
+        ok("Open another file works and stays on the same account", await g.evaluate("asked") == 3 and await g.input_value("#acct") == "")
+        await g.click("#more")
+        await g.emulate_media(color_scheme="light"); await g.select_option("#acct", label="Main")
+        if SHOTS: await g.screenshot(path=SHOTS + "/light.png")
+        await g.clock.set_fixed_time("2026-12-16T00:05:00-06:00"); await g.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        ok("moves to the new day after midnight", (await g.inner_text(".now")).startswith("Wed 16"))
+        kept = await g.evaluate("JSON.stringify(localStorage)"); ok("keeps only text size and view choices", "Mortgage" not in kept and "accounts" not in kept, kept)
+        ok("sends nothing", not sent, str(sent)); ok("no page errors", not errs, str(errs))
+        await saving(b); await b.close()
+
+def same(old, new):
+    """Equal, except that Cashdays may fill in a field that was left out, with its blank value."""
+    if isinstance(old, dict):
+        return isinstance(new, dict) and all(k in new and same(v, new[k]) for k, v in old.items()) and all(new[k] in (None, [], 0, False) for k in new.keys() - old.keys())
+    if isinstance(old, list): return isinstance(new, list) and len(old) == len(new) and all(map(same, old, new))
+    return abs(old - new) < 1e-6 if isinstance(old, float) else old == new
+
+async def saving(b):
+    """Transactions and saving, with a real (private) browser file standing in for the synced one."""
+    print("\nTransactions and saving")
+    c = await b.new_context(viewport={"width": 390, "height": 800}, has_touch=True, is_mobile=True, color_scheme="dark", timezone_id="America/Chicago", device_scale_factor=2)
+    await c.add_init_script("""
+      const dir = () => navigator.storage.getDirectory(), NAME = "finance_config.json";
+      window.showOpenFilePicker = async () => [await (await dir()).getFileHandle(NAME, { create: true })];
+      window.diskSet = async t => { const w = await (await (await dir()).getFileHandle(NAME, { create: true })).createWritable(); await w.write(t); await w.close(); };
+      window.disk = async () => (await (await (await dir()).getFileHandle(NAME)).getFile()).text();
+      window.showDirectoryPicker = async () => dir();
+      // As Syncthing does it: a new file takes the place of the old one, with no file in between.
+      window.swap = async (t, gap = 0) => { const d = await dir(); await d.removeEntry(NAME); await new Promise(r => setTimeout(r, gap)); if (t !== null) await diskSet(t); };
+      window.stranger = async n => { await (await dir()).getFileHandle(n, { create: true }); };
+      const real = FileSystemFileHandle.prototype.createWritable; window.writes = 0; window.breakSaves = false;
+      FileSystemFileHandle.prototype.createWritable = function (...a) { if (window.breakSaves) throw new DOMException("storage is full", "QuotaExceededError"); window.writes++; return real.apply(this, a); };""")
+    g = await c.new_page(); errs = []; g.on("pageerror", lambda e: errs.append(str(e)))
+    await g.clock.set_fixed_time("2026-12-15T09:00:00-06:00")
+    await g.goto(f"http://127.0.0.1:{srv.server_port}/index.html")
+    start = json.load(open(DATA)); put = lambda d: g.evaluate("t => diskSet(t)", d if isinstance(d, str) else json.dumps(d, indent=2))
+    disk = lambda: g.evaluate("disk()"); wait = g.wait_for_timeout; said = lambda: g.inner_text("#said")
+    row = lambda name, n=0: g.locator(".t", has_text=name).nth(n)
+    ticked = lambda name, n=0: row(name, n).locator("input").is_checked()
+    today_balance = lambda: g.inner_text(".now .b")
+    async def tab(t): await g.click("#tab" + t); await wait(60)
+    await put(start); await g.evaluate("writes = 0"); await g.click("#start .choose"); await g.wait_for_selector(".r")
+    before = await today_balance(); await tab("T")
+    if SHOTS: await g.screenshot(path=SHOTS + "/trans.png")
+    ok("starts 7 days back, like the desktop", (await g.inner_text(".t >> nth=0")).split("\n")[0].strip() == "Thu 10", await g.inner_text(".t >> nth=0"))
+    ok("only looking writes nothing", await g.evaluate("writes") == 0)
+    await row("Rebate check").click(); await wait(300); d = json.loads(await disk())
+    key = "2026-12-14|main|[One-Off Deposit] Rebate check|4000"
+    ok("a tap saves the right mark", d["cleared_transactions"] == start["cleared_transactions"] + [key], str(d["cleared_transactions"]))
+    ok("nothing else in the file changes", same({**start, "cleared_transactions": 0}, {**d, "cleared_transactions": 0}))
+    ok("says it was saved", (await said()).startswith("Saved on this phone"), await said())
+    await tab("B"); after = await today_balance()
+    ok(f"the waiting deposit now counts: {before} to {after}", round(float(after) - float(before), 2) == 40)
+    if EXE:
+        with tempfile.TemporaryDirectory() as t:
+            f = pathlib.Path(t) / "cashdays"; f.mkdir(); (f / "finance_config.json").write_text(await disk())
+            out = subprocess.run([EXE, "balance", "--today", "2026-12-15", "--days", "14"], cwd=f, env={"XDG_DATA_HOME": t}, capture_output=True, text=True).stdout
+            line = next(l for l in out.splitlines() if l.startswith("2026-12-15"))
+        all_ = (await g.select_option("#acct", ""), await today_balance())[1]; await g.select_option("#acct", label="Main")
+        ok(f"the desktop program opens the saved file and shows the same total, {all_}", line.split("|")[3].strip() == all_, line)
+    await tab("T"); await row("Rebate check").click(); await wait(300)
+    ok("tapping again takes the mark off", json.loads(await disk())["cleared_transactions"] == start["cleared_transactions"])
+    n = await g.locator(".t").count(); n = min(n, 12)
+    for i in range(n): await g.locator(".t").nth(i).click(delay=0)
+    await wait(1200); d = json.loads(await disk())
+    ok(f"{n} quick taps are all saved", len(d["cleared_transactions"]) == len(start["cleared_transactions"]) + n, str(len(d["cleared_transactions"])))
+    # The desktop changes the file just before a tap.
+    await put(start); await wait(5600); other = json.loads(json.dumps(start))
+    other["one_off_items"].append(dict(account_id="main", name="Added on desktop", amount=-1234, date="2026-12-17")); await put(other)
+    await row("Electric").click(); await wait(400); d = json.loads(await disk())
+    ok("a desktop change and a tap at the same time are both kept", any(o["name"] == "Added on desktop" for o in d["one_off_items"]) and any("Electric" in k for k in d["cleared_transactions"]))
+    ok("the desktop's change shows up", await row("Added on desktop").count() == 1 and "changes from the desktop" in await said(), await said())
+    other["one_off_items"].pop(); other["one_off_items"] = [o for o in other["one_off_items"] if o["name"] != "Refund"]; await put(other)
+    await row("Refund").click(); await wait(400); d = json.loads(await disk())
+    ok("an item the desktop deleted isn't marked, and it says so", not any("Refund" in k for k in d["cleared_transactions"]) and "Not marked" in await said(), await said())
+    await put(start); await wait(5600)
+    ok("desktop changes appear by themselves", await row("Refund").count() == 1 and "Updated" in await said(), await said())
+    # Syncthing replacing the file instead of changing it.
+    other = json.loads(json.dumps(start)); other["one_off_items"].append(dict(account_id="main", name="Swapped in", amount=-500, date="2026-12-19"))
+    await g.evaluate("t => swap(t, 900)", json.dumps(other, indent=2)); await wait(6500)
+    ok("a file replaced by Syncthing is picked up", await row("Swapped in").count() == 1, await said())
+    await g.evaluate("t => { swap(t, 900); }", json.dumps(start, indent=2)); await row("Electric").click(); await wait(2500); d = json.loads(await disk())
+    ok("a tap while it is being replaced is saved in the new file", any("Electric" in k for k in d["cleared_transactions"]) and same(start["one_off_items"], d["one_off_items"]), await said())
+    await g.evaluate("swap(null)"); await wait(8500)
+    ok("a missing file: says so, and doesn't make a new one", "isn't in the folder" in await said() and await g.evaluate("disk().then(() => 0, e => e.name)") == "NotFoundError", await said())
+    await put(start); await wait(6000)
+    ok("carries on when the file is back", not await ticked("Electric") and "isn't" not in await said(), await said())
+    await g.evaluate("stranger('finance_config.sync-conflict-20261215-093000-ABC.json')"); await put(other); await wait(5600)
+    ok("points out a Syncthing conflict copy", "second copy" in await g.inner_text("#notes")); await put(start); await wait(5600)
+    # Saves that fail.
+    await g.evaluate("breakSaves = true"); await row("Mortgage").click(); await wait(300)
+    ok("a failed save says so and keeps the tap", "Not saved" in await said() and await ticked("Mortgage") and await disk() == json.dumps(start, indent=2), await said())
+    if SHOTS: await g.screenshot(path=SHOTS + "/fail.png")
+    await g.evaluate("breakSaves = false"); await g.click("#retry"); await wait(300)
+    ok("Try again saves it", any("Mortgage" in k for k in json.loads(await disk())["cleared_transactions"]), await said())
+    whole = await disk(); await put(whole[:400]); await row("Phone").click(); await wait(300)
+    ok("never saves over a file it can't read", await disk() == whole[:400] and "Not saved" in await said(), await said())
+    await put(whole); await wait(5600)
+    ok("and saves the tap once the file is readable", any("Phone" in k for k in json.loads(await disk())["cleared_transactions"]), await said())
+    whole = await disk(); await put(""); g.on("dialog", lambda d: d.accept()); await g.reload(); await wait(500)
+    if await g.is_visible("#reopen"): await g.click("#reopen"); await wait(400)
+    ok("a file cut short by a save: offers the safety copy", await g.is_visible("#restore"), await g.inner_text("#msg"))
+    await g.click("#restore"); await wait(400)
+    ok("and puts it back whole", await disk() == whole and await g.is_visible("#app"))
+    await g.reload(); await wait(500)
+    if await g.is_visible("#reopen"): await g.click("#reopen"); await wait(400)
+    ok("remembers which file to open", await g.is_visible("#app"))
+    # Finding things.
+    await tab("T"); await g.click("#more"); await g.check("#hide"); seen = await g.locator(".t").count()
+    ok("Hide cleared hides them", await g.locator(".t.done").count() == 0 and seen > 0)
+    await row("Electric").click(); await wait(300)
+    ok("a row cleared just now stays until Hide cleared is changed", await g.locator(".t.done").count() == 1)
+    await g.uncheck("#hide"); await g.fill("#find", "phone"); await wait(100)
+    names = await g.locator(".t .n").all_inner_texts()
+    ok("search, with totals", names and set(names) == {"Phone"} and f"{len(names)} match" in await g.inner_text("#notes"), str(names))
+    await g.fill("#find", ""); await g.select_option("#range", "all"); ok("All goes back to the Anchor Date", (await g.inner_text(".t >> nth=0 >> .d")) == "Tue 1")
+    await g.select_option("#range", "month"); last = await g.locator("h2").all_inner_texts(); ok("This month", last == ["December 2026"], str(last))
+    h = await g.eval_on_selector_all(".t", "r=>Math.min(...r.map(e=>e.offsetHeight))"); ok(f"rows are {h} px high: tight, but easy to tap", 36 <= h <= 44)
+    for _ in range(15): await g.click("#big")
+    ok("largest text still fits", await g.evaluate("document.documentElement.scrollWidth<=innerWidth"))
+    ok("no page errors while saving", not errs, str(errs))
+
+asyncio.run(main()); print("failures:", bad); sys.exit(bad > 0)

@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'">
+<title>Cashdays</title>
+<style>
+:root{color-scheme:light dark;--bg:#1b1b1b;--bar:#262626;--line:#3a3a3a;--ink:#e9eef1;--soft:#a9b8c2;--key:#8cc8f5;--now:#17405a;--in:#8fdc9b;--out:#ff9c94;--sun:#d9b3ff;--warn:#7a2327;--warnink:#fff;--size:15px}
+@media(prefers-color-scheme:light){:root{--bg:#cde3ec;--bar:#b9d3d5;--line:#9fbcc0;--ink:#14252b;--soft:#3d545b;--key:#0c4a66;--now:#f4fafc;--in:#0c5a2a;--out:#9c1c16;--sun:#5b2390;--warn:#ffc9c6;--warnink:#3b0806}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:var(--size)/1.3 system-ui,sans-serif}
+button,select,input{font:inherit;color:inherit}
+button{min-height:40px;padding:6px 12px;border:1px solid var(--key);border-radius:6px;background:none;color:var(--key);cursor:pointer;display:inline-flex;align-items:center}
+:focus-visible{outline:3px solid var(--key);outline-offset:1px}
+header{position:sticky;top:0;z-index:1;background:var(--bar);border-bottom:1px solid var(--line)}
+.top{display:flex;align-items:center;gap:8px;padding:5px 10px}
+select{flex:1;min-width:0;min-height:40px;border:0;background:var(--bar);color:var(--ink);font-weight:600}
+#opts{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:6px 10px 10px;border-top:1px solid var(--line)}
+#opts label{display:flex;align-items:center;gap:6px;min-height:40px}
+#opts input[type=number]{width:5.2em;min-height:40px;padding:4px 6px;background:var(--bg);border:1px solid var(--line);border-radius:6px}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--key)}
+.note{padding:6px 10px;border-bottom:1px solid var(--line)}
+.bill{background:var(--warn);color:var(--warnink)}
+.low{color:var(--out);font-weight:600}
+h2{font-size:.86em;font-weight:600;margin:0;padding:4px 10px;background:var(--bar);color:var(--soft)}
+.r{display:grid;grid-template-columns:3.9em minmax(0,1fr) auto;gap:0 8px;padding:4px 10px;border-bottom:1px solid var(--line)}
+.r.now{background:var(--now)}.r.now .d,.b{font-weight:600}
+.d{white-space:nowrap}.sun{color:var(--sun)}.i{overflow-wrap:anywhere}.b{text-align:right}
+.b,.a{font-variant-numeric:tabular-nums;white-space:nowrap}
+.t{display:grid;grid-template-columns:22px 3.9em minmax(0,1fr) auto;gap:0 8px;align-items:center;min-height:38px;padding:3px 10px;border-bottom:1px solid var(--line);cursor:pointer}
+.t.now{background:var(--now)}.t.done .n{text-decoration:line-through;color:var(--soft)}
+.t:focus-within{outline:2px solid var(--key);outline-offset:-2px}
+body{padding-bottom:calc(var(--foot,90px) + 8px)}
+footer{position:fixed;left:0;right:0;bottom:0;background:var(--bar);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+#status{display:flex;align-items:center;gap:8px;padding:4px 10px;font-size:.9em;color:var(--soft);overflow-wrap:anywhere}
+#status.bad{color:var(--out);font-weight:600}
+nav{display:flex}nav button{flex:1;justify-content:center;min-height:46px;border:0;border-top:3px solid transparent;border-radius:0;color:var(--soft)}
+nav button[aria-current]{border-top-color:var(--key);color:var(--key);font-weight:600}
+#find{flex:1;min-width:9em;min-height:40px;padding:4px 8px;background:var(--bg);border:1px solid var(--line);border-radius:6px}
+#range{flex:none;border:1px solid var(--line);border-radius:6px;font-weight:400}
+.in{color:var(--in)}.out,.b.out{color:var(--out)}.w{color:var(--soft);font-style:italic}
+#start{max-width:34em;margin:0 auto;padding:20px 14px}#start h1{font-size:1.5em;margin:0 0 6px}#start p{margin:8px 0}
+.link{min-height:0;padding:0;border:0;text-decoration:underline;display:inline}
+#msg{color:var(--out);font-weight:600}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<section id="start">
+  <h1>Cashdays</h1>
+  <p id="again" hidden><button id="reopen">Open my file</button></p>
+  <p id="mend" hidden><button id="restore">Put back the last good copy</button></p>
+  <p><button class="choose">Choose the folder with your data</button></p>
+  <p>Pick the synced folder that holds finance_config.json. You can also <button class="single link">choose a single file</button>, but syncing can break that.</p>
+  <p id="msg" role="alert"></p>
+  <p>Your data stays on this device. The page doesn't send it anywhere. It keeps one safety copy of your last save here in the browser, in case a save is ever cut short.</p>
+</section>
+<input type="file" id="pick" accept=".json,application/json" hidden>
+<main id="app" hidden>
+  <header>
+    <div class="top"><select id="acct" aria-label="Account"></select><button id="more" aria-expanded="false" aria-controls="opts">Options</button></div>
+    <div id="opts" hidden>
+      <label>Days ahead <input type="number" id="days" min="1" max="3650" inputmode="numeric"></label>
+      <label class="forB"><input type="checkbox" id="past"> Show past dates</label>
+      <label class="forT">Dates <select id="range"><option value="">Last 7 days on</option><option value="month">This month</option><option value="all">All</option></select></label>
+      <label class="forT"><input type="checkbox" id="hide"> Hide cleared</label>
+      <input class="forT" type="search" id="find" placeholder="Search" aria-label="Search transactions">
+      <span><button id="small" aria-label="Smaller text">A-</button> <button id="big" aria-label="Larger text">A+</button></span>
+      <button class="choose">Choose the folder</button>
+      <span id="info"></span>
+    </div>
+  </header>
+  <div id="notes"></div>
+  <div id="rows"></div>
+  <footer>
+    <div id="status" role="status"><span id="said"></span><button id="retry" hidden>Try again</button></div>
+    <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button></nav>
+  </footer>
+</main>
+<script>
+"use strict";
+const WASM = "@@WASM@@";
+const $ = id => document.getElementById(id), KEY = "cashdays.web.view";
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+let wasm, text = null, name = "", view = { size: 15, past: false };
+try { Object.assign(view, JSON.parse(localStorage.getItem(KEY) || "{}")); } catch (e) {}
+const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(view)); } catch (e) {} };
+
+const ready = WebAssembly.instantiate(Uint8Array.from(atob(WASM), c => c.charCodeAt(0)), {}).then(m => { wasm = m.instance.exports; });
+// Asks the Rust engine. All the numbers come from it; this page only shows them.
+function ask(req) {
+  const bytes = new TextEncoder().encode(JSON.stringify(req)), at = wasm.buffer(bytes.length);
+  new Uint8Array(wasm.memory.buffer, at, bytes.length).set(bytes);
+  const out = wasm.engine(at, bytes.length);
+  const len = new DataView(wasm.memory.buffer).getUint32(out, true);
+  const ans = JSON.parse(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, out + 4, len)));
+  wasm.release(out);
+  if (!ans.ok) throw new Error(ans.error);
+  return ans.result;
+}
+const two = n => String(n).padStart(2, "0");
+const today = () => { const d = new Date(); return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()); };
+const money = c => { const a = Math.abs(c); return (c < 0 ? "-" : "") + Math.floor(a / 100) + "." + two(a % 100); };
+const DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+
+// ─── The data file ───
+// `text` is what the file held when it was last read or saved. `waiting` holds taps that
+// aren't in the file yet: key -> cleared or not.
+let handle = null, lost = false, busy = false, writable = false, shown = "", tab = "B", fresh = new Set();
+const waiting = new Map(), top_ = { B: 0, T: 0 };
+const say = (t, bad) => { $("said").textContent = t; $("status").className = bad ? "bad" : ""; $("retry").hidden = !bad || !waiting.size; foot(); };
+const clock = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const foot = () => document.body.style.setProperty("--foot", document.querySelector("footer").offsetHeight + "px");
+const list = m => [...m].map(([key, on]) => ({ key, on }));
+const apply = (t, m) => ask({ op: "clear", text: t, today: today(), changes: list(m) });
+const good = t => { try { ask({ op: "accounts", text: t, today: today() }); return true; } catch (e) { return false; } };
+// `handle` is the folder (or a single file). Syncthing replaces the file instead of changing it,
+// so a file opened earlier can stop existing: in a folder it is looked up by name every time.
+const NAME = "finance_config.json", pause = ms => new Promise(ok => setTimeout(ok, ms));
+const locate = async h => h.kind === "directory" ? h.getFileHandle(NAME) : h;
+// For the moment while it is being replaced there is no file, so try a few times.
+async function steady(h, fn) {
+  for (let n = 0; ; n++) {
+    try { return await fn(await locate(h)); }
+    catch (e) {
+      if (!["NotFoundError", "NotReadableError", "InvalidStateError"].includes(e.name)) throw e;
+      if (n === 5) throw new Error(h.kind === "directory" ? "finance_config.json isn't in the folder right now"
+        : "the file was replaced by a newer one. Under Options, choose the folder instead");
+      await pause(400);
+    }
+  }
+}
+const fileOf = h => steady(h, f => f.getFile());
+const read = () => steady(handle, async f => (await f.getFile()).text());
+const write = t => steady(handle, async f => { const w = await f.createWritable(); await w.write(t); await w.close(); });
+// Syncthing keeps a second copy when both devices change the file at the same moment.
+let clash = false;
+async function clashes() {
+  clash = false;
+  if (handle && handle.kind === "directory") try { for await (const k of handle.keys()) if (k.startsWith("finance_config.sync-conflict-")) clash = true; } catch (e) {}
+}
+
+// The browser remembers which file was opened, and the last text saved.
+function box(mode, fn) {
+  return new Promise((ok, bad) => {
+    const q = indexedDB.open("cashdaysWeb", 1);
+    q.onupgradeneeded = () => q.result.createObjectStore("s");
+    q.onerror = () => bad(q.error);
+    q.onsuccess = () => {
+      const tx = q.result.transaction("s", mode); let a;
+      try { a = fn(tx.objectStore("s")); } catch (e) { q.result.close(); bad(e); return; }
+      tx.oncomplete = () => { q.result.close(); ok(a.result); };
+      tx.onerror = tx.onabort = () => { q.result.close(); bad(tx.error); };
+    };
+  });
+}
+const put = (k, v) => box("readwrite", s => s.put(v, k)), got = k => box("readonly", s => s.get(k));
+
+async function save() {
+  if (busy || !handle || !waiting.size) return;
+  busy = true;
+  try {
+    while (waiting.size) {
+      say("Saving…");
+      // Start from what the file holds now, so a change made on the desktop is never lost.
+      const disk = await read();
+      if (!good(disk)) throw new Error("the file can't be read right now");
+      const batch = new Map(waiting), r = apply(disk, batch), news = disk !== text;
+      if (r.text !== disk) {
+        await put("copy", { text: r.text, name, at: Date.now() });
+        await write(r.text);
+        if (await read() !== r.text) throw new Error("the saved file didn't match");
+        text = r.text;
+      } else text = disk;
+      for (const [k, on] of batch) if (waiting.get(k) === on) waiting.delete(k);
+      if (news || r.missing.length) draw();
+      say(r.missing.length ? "Not marked: the desktop changed that item. The list is up to date now."
+        : "Saved on this phone, " + clock() + (news ? ", with changes from the desktop" : ""), r.missing.length > 0);
+    }
+  } catch (e) { say("Not saved yet: " + e.message + ". Your taps are kept while this page is open.", true); }
+  finally { busy = false; }
+}
+async function tap(key, on) {
+  if (!handle) { draw(); say("This browser can only show the file, not change it. Use Chrome.", true); return; }
+  if (!writable) {
+    let p; try { p = await handle.requestPermission({ mode: "readwrite" }); } catch (e) { p = e.message; }
+    if (p !== "granted") { draw(); say("Not marked. Chrome needs your OK to change the file. Tap it again and allow.", true); return; }
+    writable = true;
+  }
+  waiting.set(key, on); if (on) fresh.add(key); draw(); await save();
+}
+// Picks up what Syncthing brings from the desktop while the page is open.
+async function look() {
+  if (document.hidden || text === null) return;
+  if (shown !== today()) again();
+  if (busy || !handle) return;
+  if (waiting.size) { save(); return; }
+  busy = true;
+  try { const t = await read(); if (lost) { lost = false; say("Found the file again, " + clock()); } if (t !== text && !waiting.size && good(t)) { text = t; await clashes(); accounts(); draw(); say("Updated with changes from the desktop, " + clock()); } }
+  catch (e) { say("Can't open the file: " + e.message + ". Trying again every few seconds.", true); lost = true; }
+  finally { busy = false; }
+  if (waiting.size) save();
+}
+
+// ─── What is on screen ───
+const now_ = () => waiting.size ? apply(text, waiting).text : text;
+function heading(out, state, date) {
+  const [y, m, d] = date.split("-").map(Number), wd = new Date(y, m - 1, d).getDay();
+  if (state.month !== y + "-" + m) { state.month = y + "-" + m; out.append(el("h2", "", MONTH[m - 1] + " " + y)); }
+  return el("div", "d" + (wd === 0 ? " sun" : ""), DAY[wd] + " " + d);
+}
+function draw() {
+  const now = today(), id = $("acct").value, req = { text: now_(), today: now, account: id || null, days: view.days || null };
+  const r = ask({ op: "balances", ...req }), focus = document.activeElement && document.activeElement.dataset.key;
+  shown = now;
+  $("days").value = r.days_ahead; $("past").checked = view.past; $("hide").checked = !!view.hide; $("range").value = view.range || "";
+  $("info").textContent = name;
+  for (const e of document.querySelectorAll(".forB")) e.hidden = tab !== "B";
+  for (const e of document.querySelectorAll(".forT")) e.hidden = tab !== "T";
+  for (const t of "BT") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
+  const notes = [];
+  if (r.reminder) notes.push(el("div", "note bill", "Bill reminder: " + r.reminder));
+  if (r.low && tab === "B") notes.push(el("div", "note low", "Projected to drop below $" + money(r.threshold) + " on " + r.low));
+  if (clash) notes.push(el("div", "note low", "Syncthing kept a second copy of your data because both devices changed it at once. Look for sync-conflict in the folder."));
+  for (const w of r.warnings) notes.push(el("div", "note low", w));
+  const out = document.createDocumentFragment();
+  if (tab === "B") balances(r, now, out); else transactions(req, id === "", out, notes);
+  $("notes").replaceChildren(...notes);
+  $("rows").replaceChildren(out);
+  if (focus) for (const e of $("rows").querySelectorAll("input")) if (e.dataset.key === focus) e.focus({ preventScroll: true });
+}
+function balances(r, now, out) {
+  const state = {};
+  for (const row of r.rows) {
+    if (!row.today && !row.items.length) continue;
+    if (!view.past && row.date < now) continue;
+    const day = heading(out, state, row.date), line = el("div", "r" + (row.today ? " now" : "")), items = el("div", "i");
+    line.dataset.date = row.date;
+    row.items.forEach((it, n) => {
+      if (n) items.append(", ");
+      items.append(it.name + "\u00a0", el("span", "a " + (it.neutral || it.waiting ? "" : it.amount < 0 ? "out" : "in"), (it.amount > 0 && !it.neutral ? "+" : "") + money(it.amount)));
+      if (it.waiting) items.append(el("span", "w", " waiting to clear"));
+    });
+    if (!row.items.length) items.append(el("span", "w", "Today"));
+    line.append(day, items, el("div", "b" + (row.balance < r.threshold ? " out" : ""), money(row.balance)));
+    out.append(line);
+  }
+}
+function transactions(req, all, out, notes) {
+  const find = $("find").value.trim();
+  const rows = ask({ op: "transactions", ...req, range: view.range || null, search: find }).rows.filter(t => !view.hide || !t.cleared || fresh.has(t.key));
+  if (find) {
+    const sum = f => rows.reduce((n, t) => n + (f(t.amount) ? t.amount : 0), 0);
+    notes.push(el("div", "note", rows.length + " match" + (rows.length === 1 ? "" : "es") + ". Withdrawals " + money(sum(a => a < 0)) + ", deposits +" + money(sum(a => a > 0)) + ", net " + money(sum(() => true))));
+  }
+  const state = {};
+  for (const t of rows) {
+    const day = heading(out, state, t.date), line = el("label", "t" + (t.today ? " now" : "") + (t.cleared ? " done" : "")), c = el("input");
+    c.type = "checkbox"; c.checked = t.cleared; c.dataset.key = t.key; c.setAttribute("aria-label", t.name + ", " + t.date + ", cleared");
+    c.onchange = () => tap(t.key, c.checked);
+    line.append(c, day, el("div", "i n", t.name + (all ? " [" + t.account + "]" : "")), el("div", "a " + (t.amount < 0 ? "out" : "in"), (t.amount > 0 ? "+" : "") + money(t.amount)));
+    out.append(line);
+  }
+  if (!rows.length) out.append(el("div", "note", "No transactions to show."));
+}
+function accounts() {
+  const was = $("acct").value, had = $("acct").options.length > 0, a = ask({ op: "accounts", text, today: today() });
+  $("acct").replaceChildren(...a.map(x => new Option(x.name, x.id)), new Option("All accounts", ""));
+  $("acct").value = had && (was === "" || a.some(x => x.id === was)) ? was : a[0].id;
+}
+function fail(e) { $("msg").textContent = e.message; $("app").hidden = true; $("start").hidden = false; text = null; scrollTo(0, 0); }
+const again = () => { try { draw(); } catch (e) { fail(e); } };
+
+// ─── Opening ───
+async function open(file, h) {
+  try {
+    await ready;
+    const t = await file.text();
+    ask({ op: "accounts", text: t, today: today() });
+    ask({ op: "balances", text: t, today: today(), days: 1 });
+    text = t; name = file.name; handle = h || null; waiting.clear(); fresh.clear();
+    lost = false; await clashes();
+    if (handle) put("file", handle).catch(() => {});
+    accounts();
+    $("msg").textContent = ""; $("mend").hidden = true; $("start").hidden = true; $("app").hidden = false;
+    say(handle ? "Opened " + clock() : "View only in this browser"); draw();
+  } catch (e) {
+    fail(e);
+    // Cut off in the middle of a save: offer the text that was being saved.
+    const c = await got("copy").catch(() => null);
+    $("mend").hidden = !(h && c && c.name === file.name);
+    if (!$("mend").hidden) { handle = h; $("restore").textContent = "Put back the copy from " + new Date(c.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); }
+  }
+}
+$("restore").onclick = async () => {
+  try {
+    const h = handle, c = await got("copy");
+    if (await h.requestPermission({ mode: "readwrite" }) !== "granted") return;
+    if (good(await read())) { await open(await fileOf(h), h); return; }   // fine by now
+    await write(c.text); writable = true; await open(await fileOf(h), h);
+  } catch (e) { fail(e); }
+};
+$("pick").onchange = () => { const p = $("pick"), f = p.files[0]; p.value = ""; if (f) open(f, null); };
+// Chrome's file picker goes straight to the files. The plain file box is only for browsers
+// without it: on Android that one can offer the camera and photos instead.
+const problem = t => { if (text === null) fail(new Error(t)); else say(t, true); };
+async function choose(one) {
+  one = one || !("showDirectoryPicker" in window);
+  if (waiting.size) { say("Wait until your last tap is saved.", true); return; }
+  if (!("showOpenFilePicker" in window)) { $("pick").click(); return; }
+  let h, f;
+  try {
+    if (one) [h] = await showOpenFilePicker({ id: "cashdays" });
+    else h = await showDirectoryPicker({ id: "cashdays", mode: "readwrite" });
+  } catch (e) { if (e.name !== "AbortError") problem("Opening didn't work: " + e.message); return; }
+  try { f = await fileOf(h); } catch (e) { problem("Opening didn't work: " + e.message + "."); return; }
+  writable = h.kind === "directory"; await open(f, h);
+}
+for (const b of document.querySelectorAll(".choose")) b.onclick = () => choose(false);
+for (const b of document.querySelectorAll(".single")) b.onclick = () => choose(true);
+$("reopen").onclick = async () => {
+  try {
+    const h = await got("file");
+    if (await h.requestPermission({ mode: "readwrite" }) !== "granted") { $("msg").textContent = "Chrome needs your OK to open the file."; return; }
+    writable = true; await open(await fileOf(h), h);
+  } catch (e) { fail(new Error("Opening the file didn't work: " + e.message + " Choose it again below.")); }
+};
+
+$("acct").onchange = again;
+$("more").onclick = () => { const o = $("opts"); o.hidden = !o.hidden; $("more").setAttribute("aria-expanded", !o.hidden); };
+$("days").onchange = () => { const n = Math.round(Number($("days").value)); view.days = n >= 1 ? Math.min(n, 3650) : undefined; keep(); again(); };
+$("past").onchange = () => { view.past = $("past").checked; keep(); again(); };
+$("hide").onchange = () => { view.hide = $("hide").checked; fresh.clear(); keep(); again(); };
+$("range").onchange = () => { view.range = $("range").value; keep(); again(); };
+$("find").oninput = again;
+$("retry").onclick = save;
+for (const t of "BT") $("tab" + t).onclick = () => { if (t === tab) return; top_[tab] = scrollY; tab = t; again(); scrollTo(0, top_[t]); };
+const size = n => { view.size = Math.max(12, Math.min(30, n)); document.documentElement.style.setProperty("--size", view.size + "px"); keep(); foot(); };
+$("small").onclick = () => size(view.size - 1); $("big").onclick = () => size(view.size + 1); size(view.size);
+setInterval(look, 5000);
+document.addEventListener("visibilitychange", look);
+addEventListener("resize", foot);
+addEventListener("beforeunload", e => { if (waiting.size) e.preventDefault(); });
+(async () => {
+  let h = null; try { h = await got("file"); } catch (e) {}
+  if (!h || !h.kind) return;
+  $("reopen").textContent = h.kind === "directory" ? "Open my data in " + (h.name || "the folder") : "Open " + h.name; $("again").hidden = false;
+  try { if (await h.queryPermission({ mode: "readwrite" }) === "granted") { writable = true; await open(await fileOf(h), h); } } catch (e) {}
+})();
+ready.catch(() => { $("msg").textContent = "This browser can't run the Cashdays engine. Use an up-to-date Chrome."; });
+</script>
+</body></html>
