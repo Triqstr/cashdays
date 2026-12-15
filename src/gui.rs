@@ -457,6 +457,8 @@ pub struct FinanceGuiApp {
     saved_cfg: FinanceConfig,
     /// When loading a change from outside last failed, so it isn't tried on every frame.
     outside_load_failed: Option<std::time::Instant>,
+    /// Moves cleared marks along while a bill, paycheck or one-off is edited.
+    mark_keeper: crate::marks::MarkKeeper,
     /// The data file on disk was saved by a newer Cashdays (or its version can't be read).
     /// While set, nothing is written to the file and the file is not reloaded.
     file_problem: Option<ConfigError>,
@@ -666,6 +668,7 @@ impl FinanceGuiApp {
             external_change: false,
             saved_cfg: saved_cfg_at_start,
             outside_load_failed: None,
+            mark_keeper: Default::default(),
             file_problem: None,
             last_disk_check: std::time::Instant::now(),
             top_bar_right_w: 0.0,
@@ -2741,6 +2744,8 @@ impl FinanceGuiApp {
             Tab::Features => self.draw_features_tab(ui),
         }
         if self.cfg != before {
+            // An edited bill or paycheck keeps its cleared marks.
+            self.mark_keeper.follow(&before, &mut self.cfg, self.today);
             self.needs_save = true;
         }
     }
@@ -8110,5 +8115,84 @@ mod outside_change_tests {
         }
         assert_eq!(marks(&app.config_path).len(), 5);
         println!("5 saves in a row from the same window: no Reload / Keep mine, all 5 marks saved");
+    }
+}
+
+/// Editing a paycheck in the Agenda keeps the past ones cleared, typed the way a person does.
+#[cfg(test)]
+mod edited_rule_tests {
+    use super::v017_tests::{click, find, frame, make_app, quiet_ctx};
+    use super::*;
+
+    const TAB: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    /// Clicks a box, selects what is in it and types, one letter per frame. After every letter
+    /// `check` looks at the app.
+    fn retype(
+        ctx: &egui::Context,
+        app: &mut FinanceGuiApp,
+        at: egui::Pos2,
+        text: &str,
+        check: impl Fn(&FinanceGuiApp, &str),
+    ) {
+        click(ctx, app, at, TAB);
+        frame(ctx, app, vec![], TAB);
+        frame(ctx, app, vec![key(egui::Key::A, egui::Modifiers::COMMAND)], TAB);
+        for (i, c) in text.char_indices() {
+            frame(ctx, app, vec![egui::Event::Text(c.to_string())], TAB);
+            check(app, &text[..i + c.len_utf8()]);
+        }
+        frame(ctx, app, vec![key(egui::Key::Enter, egui::Modifiers::NONE)], TAB);
+        frame(ctx, app, vec![], TAB);
+    }
+
+    #[test]
+    fn retyping_a_paychecks_name_and_amount_never_drops_it_from_the_balance() {
+        // Today is Dec 7. Main has $1,000 from Dec 1, and a $1,850 pension cleared on Dec 3.
+        let mut cfg = FinanceConfig::default();
+        cfg.monthly_incomes = vec![MonthlyIncomeRule {
+            account_id: "main".into(),
+            name: "Pension".into(),
+            amount: 185_000,
+            day_of_month: 3,
+            from_date: None,
+            to_date: None,
+        }];
+        cfg.fixed_payments.clear();
+        cfg.biweekly_incomes.clear();
+        cfg.one_off_items.clear();
+        cfg.transfers.clear();
+        cfg.accounts[0].starting_balance = 100_000;
+        cfg.anchor_date = Some("2026-12-01".into());
+        cfg.deposits_wait_since = Some("2026-12-01".into());
+        cfg.cleared_transactions = vec!["2026-12-03|main|[Monthly Income] Pension|185000".into()];
+        let mut app = make_app(cfg);
+        app.tab = Tab::RulesAndGuides;
+        let balance = |app: &FinanceGuiApp| app.balances_today(&app.cfg).unwrap()[0];
+        assert_eq!(balance(&app), 285_000);
+
+        let ctx = quiet_ctx();
+        let texts = frame(&ctx, &mut app, vec![], TAB);
+        click(&ctx, &mut app, find(&texts, "Monthly Income").center(), TAB);
+        for _ in 0..30 {
+            frame(&ctx, &mut app, vec![], TAB);
+        }
+        let texts = frame(&ctx, &mut app, vec![], TAB);
+        retype(&ctx, &mut app, find(&texts, "Pension").center(), "Teacher pension", |app, typed| {
+            assert_eq!(balance(app), 285_000, "after typing {typed:?}");
+        });
+        assert_eq!(app.cfg.monthly_incomes[0].name, "Teacher pension");
+        println!("Name retyped letter by letter: today's balance stayed at $2850.00");
+
+        let texts = frame(&ctx, &mut app, vec![], TAB);
+        retype(&ctx, &mut app, find(&texts, "$1850.00").center(), "1900", |_, _| {});
+        assert_eq!(app.cfg.monthly_incomes[0].amount, 190_000);
+        assert_eq!(balance(&app), 290_000, "the Dec 3 one still counts, at the new amount");
+        assert_eq!(app.cfg.cleared_transactions, ["2026-12-03|main|[Monthly Income] Teacher pension|190000"]);
+        println!("Amount changed to $1900.00: still cleared, today's balance is $2900.00");
     }
 }

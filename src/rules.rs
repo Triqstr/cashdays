@@ -1119,6 +1119,10 @@ pub fn remove_account(
     cfg.transfers
         .retain(|t| t.from_account != acc_id && t.to_account != acc_id);
     cfg.accounts.retain(|a| a.id != acc_id);
+    if let Some(to) = &target {
+        // Their cleared marks go along, or past paychecks would go back to waiting.
+        crate::marks::move_account(cfg, acc_id, to);
+    }
     Ok(RemovalReport {
         rules_affected: affected,
         transfers_deleted,
