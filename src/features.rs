@@ -43,7 +43,32 @@ pub const NEW_FEATURES: &[Feature] = &[
     CALENDAR_JOURNAL,
     BACKUPS,
     DEPOSITS_WAIT,
+    ONE_OFF_DIRECTION,
+    DELETE_ALL,
+    SCROLL_BARS,
 ];
+
+const ONE_OFF_DIRECTION: Feature = Feature {
+    name: "Deposit or Withdrawal on every one-off",
+    place: "Agenda > One-Off Deposits & Withdrawals",
+    text: "Each one-off has a Deposit / Withdrawal choice, and amounts are typed without a sign. \
+           Changing the amount can no longer turn a withdrawal into a deposit by accident.",
+};
+
+const DELETE_ALL: Feature = Feature {
+    name: "Delete All Transactions",
+    place: "Bottom of the Agenda",
+    text: "Deletes every one-off and every transfer, and keeps your accounts, Social Security and \
+           all income and payment rules. It asks first, shows each account's balance before and \
+           after, and makes a backup in Settings > Backups.",
+};
+
+const SCROLL_BARS: Feature = Feature {
+    name: "Scroll bars that are easy to see",
+    place: "Every tab",
+    text: "Scroll bars are wide, stand out in both the dark and the light theme, and stay \
+           visible whenever there is more to scroll to.",
+};
 
 const DEPOSITS_WAIT: Feature = Feature {
     name: "Deposits wait until cleared",
@@ -80,7 +105,8 @@ const CALENDAR_JOURNAL: Feature = Feature {
     text: "Tick Journal view and the month fills the page as a journal: each date with its bills \
            and deposits for all accounts listed under it, showing the description, the amount and \
            the account. Transfers are listed too, with both accounts, such as Main to Savings. Ticking it also switches Daily Balances to All accounts, so both show \
-           the same bills. Cashdays always starts with the grid. \
+           the same bills. Under each date, End of day shows the balance of every account with \
+           something that day, from the Anchor Date on. Cashdays always starts with the grid. \
            Long text wraps, and the page scrolls when the month doesn't fit. Show empty dates \
            also lists the days with nothing scheduled; today is always listed. < Prev, Next > \
            and Today change the month, and clicking a date opens it on the Transactions tab. \
@@ -323,6 +349,8 @@ pub const SECTIONS: &[Section] = &[
             },
             STARTING_LOCK,
             NEWEST_FIRST,
+            ONE_OFF_DIRECTION,
+            DELETE_ALL,
             Feature {
                 name: "Income rules",
                 place: "Agenda",
@@ -390,9 +418,8 @@ pub const SECTIONS: &[Section] = &[
                 name: "Yearly tidy-up of old One-Offs",
                 place: "Bottom of the Agenda",
                 text: "Clear One-Off Entries Before Anchor Date removes only entries older than \
-                       the Anchor Date, which no longer affect any balance. Clear All One-Off \
-                       Deposits & Withdrawals removes every one. Both ask before deleting. See \
-                       Quick References for the safe order of steps.",
+                       the Anchor Date, which no longer affect any balance. It asks \
+                       before deleting. See Quick References for the safe order of steps.",
             },
             Feature {
                 name: "Quick References",
@@ -442,6 +469,7 @@ pub const SECTIONS: &[Section] = &[
         features: &[
             SAVED_RIGHT_AWAY,
             BACKUPS,
+            SCROLL_BARS,
             Feature {
                 name: "Where your data is",
                 place: "Bottom line of the window",

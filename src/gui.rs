@@ -161,6 +161,23 @@ fn day_cell(ui: &mut egui::Ui, date: CivilDate, width: f32, height: f32) {
     }
 }
 
+/// "1 transfer", "2 transfers".
+fn count_of(n: usize, thing: &str) -> String {
+    format!("{n} {thing}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Scroll bars that are easy to see and grab: wide, beside the content instead of over it, and
+/// shown whenever there is more to scroll to (egui's own are thin and fade away). The handle
+/// uses the strong foreground color of the theme: light gray on dark, dark gray on light.
+fn scroll_bars() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        bar_width: 14.0,
+        handle_min_length: 36.0,
+        foreground_color: true,
+        ..egui::style::ScrollStyle::solid()
+    }
+}
+
 /// How far to scroll the Transactions list in one frame while drag-selecting, for a pointer
 /// at height `y`. Inside the list, away from the edges: 0. Within two rows of the top edge,
 /// or above it: a positive step (scroll up); within two rows of the bottom edge, or below
@@ -244,7 +261,38 @@ enum Tab {
     Features,
 }
 
+/// One line under a date in the calendar journal.
+struct JournalRow {
+    text: String,
+    amount: String,
+    account: String,
+    kind: JournalKind,
+}
+
+enum JournalKind {
+    Deposit,
+    /// A bill or a transfer.
+    Other,
+    /// An account's end-of-day balance; `low` when it is under "Warn below".
+    Balance { low: bool },
+}
+
+/// Dates with the balance of each account, in the order of `FinanceConfig::accounts`.
+type MonthBalances = Vec<(CivilDate, Vec<Cents>)>;
+
+/// The last month `journal_balances` worked out, and what it was worked out from.
+struct JournalCache {
+    year: i32,
+    month: u32,
+    today: CivilDate,
+    cfg: FinanceConfig,
+    result: Result<MonthBalances, String>,
+}
+
 pub struct FinanceGuiApp {
+    journal_cache: Option<JournalCache>,
+    /// Said again after the save that follows a change, so "Saved ..." doesn't hide it.
+    done_msg: Option<String>,
     tray: std::sync::Arc<crate::desktop_reminders::TrayShared>,
     /// Set when the user really wants to quit (Quit button / tray Quit).
     allow_close: bool,
@@ -271,6 +319,9 @@ pub struct FinanceGuiApp {
     tx_drag_anchor: Option<usize>,
     /// Shared vertical scroll offset for the two halves of the all-accounts table.
     multi_scroll_y: f32,
+    /// Height of the scrolling part of the right half. The left half is kept the same height, so
+    /// both reach the last row together when the right half has a sideways scroll bar.
+    multi_view_h: f32,
     /// Horizontal scroll offset shared by the (frozen) header and the data of the right half.
     multi_scroll_x: f32,
     /// Content width of the right half's data, so the header can be padded to match.
@@ -300,8 +351,8 @@ pub struct FinanceGuiApp {
     anchor_unlocked: bool,
     /// Settings: the Anchor Date's Edit button was clicked, waiting for the popup.
     confirm_unlock_anchor: bool,
-    /// Shows the "clear all one-off entries" confirmation popup.
-    confirm_clear_oneoffs: bool,
+    /// Shows the "Delete all transactions?" confirmation popup.
+    confirm_delete_transactions: bool,
     /// Shows the "clear one-off entries dated before the anchor date" confirmation popup.
     confirm_clear_past_oneoffs: bool,
 
@@ -502,6 +553,9 @@ impl FinanceGuiApp {
             tx_selected: std::collections::HashSet::new(),
             tx_drag_anchor: None,
             multi_scroll_y: 0.0,
+            multi_view_h: f32::INFINITY,
+            journal_cache: None,
+            done_msg: None,
             multi_scroll_x: 0.0,
             multi_content_w: 0.0,
             tx_hide_cleared: false,
@@ -516,7 +570,7 @@ impl FinanceGuiApp {
             confirm_unlock_balance: None,
             anchor_unlocked: false,
             confirm_unlock_anchor: false,
-            confirm_clear_oneoffs: false,
+            confirm_delete_transactions: false,
             confirm_clear_past_oneoffs: false,
 
             new_account_name: String::new(),
@@ -701,6 +755,7 @@ impl FinanceGuiApp {
             v.selection.bg_fill = accent;
         }
         style.visuals.override_text_color = Some(egui::Color32::from_rgb(c[0], c[1], c[2]));
+        style.spacing.scroll = scroll_bars();
         ctx.set_style(style);
     }
 
@@ -1268,7 +1323,10 @@ impl FinanceGuiApp {
         match (self.balance_filter_account_id.clone(), rows_data, single_data) {
             (None, Ok(rows), _) => {
                 let below: Vec<&AccountDailyRow> =
-                    rows.iter().filter(|r| r.total_balance < threshold).collect();
+                    rows
+                    .iter()
+                    .filter(|r| r.date >= self.today && r.total_balance < threshold)
+                    .collect();
                 if !below.is_empty() {
                     let first = below.first().unwrap();
                     ui.colored_label(
@@ -1285,7 +1343,10 @@ impl FinanceGuiApp {
             }
             (Some(_), _, Ok(rows)) => {
                 let below: Vec<&AccountDayEntry> =
-                    rows.iter().filter(|r| r.ending_balance < threshold).collect();
+                    rows
+                    .iter()
+                    .filter(|r| r.date >= self.today && r.ending_balance < threshold)
+                    .collect();
                 if !below.is_empty() {
                     let first = below.first().unwrap();
                     ui.colored_label(
@@ -1361,6 +1422,8 @@ impl FinanceGuiApp {
         let right_w = (ui.available_width() - left_w - 12.0).max(160.0);
         let want_y = self.multi_scroll_y;
         let want_x = self.multi_scroll_x;
+        let view_h = self.multi_view_h;
+        let mut new_view_h = view_h;
         let content_w = self.multi_content_w;
         let mut left_y = want_y;
         let mut right_y = want_y;
@@ -1402,6 +1465,7 @@ impl FinanceGuiApp {
 
                     let out = egui::ScrollArea::vertical()
                         .id_salt("multi_rows_left")
+                        .max_height(view_h)
                         .auto_shrink([false, false])
                         .scroll_bar_visibility(
                             egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
@@ -1534,6 +1598,7 @@ impl FinanceGuiApp {
                     right_y = out.state.offset.y;
                     right_x = out.state.offset.x;
                     new_content_w = out.content_size.x;
+                    new_view_h = out.inner_rect.height();
                 },
             );
         });
@@ -1548,6 +1613,11 @@ impl FinanceGuiApp {
         };
         if (new_y - want_y).abs() > 0.5 {
             self.multi_scroll_y = new_y;
+            ui.ctx().request_repaint();
+        }
+
+        if new_view_h != view_h {
+            self.multi_view_h = new_view_h;
             ui.ctx().request_repaint();
         }
 
@@ -1619,7 +1689,7 @@ impl FinanceGuiApp {
         });
         ui.separator();
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             for row in rows {
                 let has_events = !row.notes.is_empty();
                 if !self.cfg.show_every_day && !row.is_today && !has_events {
@@ -2331,8 +2401,48 @@ impl FinanceGuiApp {
         }
     }
 
+    /// Every account's balance at the end of each day of the month shown, from the Anchor Date
+    /// on. Worked out again only when the data, the day or the month changes, because a month
+    /// years ahead means adding up everything since the Anchor Date. `Err` is a note to show.
+    fn journal_balances(&mut self) -> Result<MonthBalances, String> {
+        let (year, month) = (self.cal_year, self.cal_month);
+        if let Some(c) = &self.journal_cache {
+            if c.year == year && c.month == month && c.today == self.today && c.cfg == self.cfg {
+                return c.result.clone();
+            }
+        }
+        let start = self.anchor_start();
+        let last = CivilDate::new(year, month, days_in_month(year, month))?;
+        let result = if (last.to_days() - self.today.to_days()) as i64 > DAYS_AHEAD_MAX {
+            Err("End-of-day balances are shown up to 10 years ahead.".to_string())
+        } else {
+            let days = (last.to_days() - start.to_days()) as i64;
+            project_total_balances(&self.cfg, self.today, start, days)
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter(|r| r.date.year == year && r.date.month == month)
+                        .map(|r| (r.date, r.account_balances))
+                        .collect()
+                })
+                .map_err(|_| {
+                    "A rule has a bad date, so end-of-day balances can't be shown until it's \
+                     fixed."
+                        .to_string()
+                })
+        };
+        self.journal_cache = Some(JournalCache {
+            year,
+            month,
+            today: self.today,
+            cfg: self.cfg.clone(),
+            result: result.clone(),
+        });
+        result
+    }
+
     /// The Perpetual Calendar as a journal: one month, each date followed by its bills,
-    /// deposits and transfers (description, amount, account), wrapped to the window and scrolled when it
+    /// deposits and transfers (description, amount, account) and the end-of-day balance of each
+    /// account they belong to, wrapped to the window and scrolled when it
     /// doesn't fit. Returns the date that was clicked, if any.
     fn draw_calendar_journal(&mut self, ui: &mut egui::Ui) -> Option<CivilDate> {
         const ROW_H: f32 = 20.0;
@@ -2347,27 +2457,39 @@ impl FinanceGuiApp {
                 format!("-{}", fmt_dollars(delta.abs()))
             }
         };
+        let journal_balances = self.journal_balances();
         let has_account = |id: &str| self.cfg.accounts.iter().any(|a| a.id == id);
 
-        // (date, [(description, amount text, is a deposit, account)]) for the dates to list.
-        let mut days: Vec<(CivilDate, Vec<(String, String, bool, String)>)> = Vec::new();
+        let balances = match journal_balances {
+            Ok(b) => b,
+            Err(note) => {
+                ui.label(egui::RichText::new(note).color(pal::muted()));
+                Vec::new()
+            }
+        };
+        let threshold = self.cfg.low_balance_threshold;
+
+        let mut days: Vec<(CivilDate, Vec<JournalRow>)> = Vec::new();
         for d in 1..=total_days {
             let Ok(dt) = CivilDate::new(self.cal_year, self.cal_month, d) else {
                 continue;
             };
-            let mut items: Vec<(String, String, bool, String)> =
-                all_items_on_date_lenient(&self.cfg, dt)
-                    .0
-                    .iter()
-                    .map(|t| {
-                        (
-                            clean_label(&t.item.label).to_string(),
-                            amount_text(t.item.delta),
-                            t.item.delta >= 0,
-                            account_name(&self.cfg, &t.account_id).to_string(),
-                        )
-                    })
-                    .collect();
+            // The accounts with something on this date, for the balances under it.
+            let mut touched: Vec<String> = Vec::new();
+            let mut items: Vec<JournalRow> = Vec::new();
+            for (t, key) in keyed_items_on_date_lenient(&self.cfg, dt).0 {
+                let mut text = clean_label(&t.item.label).to_string();
+                if crate::rules::deposit_is_waiting(&self.cfg, dt, today, t.item.delta, &key) {
+                    text.push_str(" (waiting to clear)");
+                }
+                items.push(JournalRow {
+                    text,
+                    amount: amount_text(t.item.delta),
+                    account: account_name(&self.cfg, &t.account_id).to_string(),
+                    kind: if t.item.delta >= 0 { JournalKind::Deposit } else { JournalKind::Other },
+                });
+                touched.push(t.account_id);
+            }
             // Transfers move money between two accounts, so the amount has no + or -, and the
             // account column names both: "Main to Savings". Like Daily Balances, a transfer
             // whose account no longer exists is left out.
@@ -2376,20 +2498,36 @@ impl FinanceGuiApp {
                     continue;
                 }
                 let name = t.name.trim();
-                items.push((
-                    if name.is_empty() {
+                items.push(JournalRow {
+                    text: if name.is_empty() {
                         "Transfer".to_string()
                     } else {
                         format!("Transfer: {name}")
                     },
-                    fmt_dollars(t.amount),
-                    false,
-                    format!(
+                    amount: fmt_dollars(t.amount),
+                    account: format!(
                         "{} to {}",
                         account_name(&self.cfg, &t.from_account),
                         account_name(&self.cfg, &t.to_account)
                     ),
-                ));
+                    kind: JournalKind::Other,
+                });
+                touched.push(t.from_account.clone());
+                touched.push(t.to_account.clone());
+            }
+            // Then how much each of those accounts has at the end of the day, the same numbers
+            // as Daily Balances. Dates before the Anchor Date have none.
+            if let Some((_, day)) = balances.iter().find(|(d, _)| *d == dt) {
+                for (acc, bal) in self.cfg.accounts.iter().zip(day) {
+                    if touched.contains(&acc.id) {
+                        items.push(JournalRow {
+                            text: "End of day".to_string(),
+                            amount: fmt_dollars(*bal),
+                            account: acc.name.clone(),
+                            kind: JournalKind::Balance { low: *bal < threshold },
+                        });
+                    }
+                }
             }
             // Today is always listed, like on Daily Balances.
             if items.is_empty() && !show_empty && dt != today {
@@ -2403,8 +2541,8 @@ impl FinanceGuiApp {
         let w_amount = ui.fonts(|f| {
             days.iter()
                 .flat_map(|(_, items)| items.iter())
-                .map(|(_, amount, _, _)| {
-                    f.layout_no_wrap(amount.clone(), font.clone(), egui::Color32::WHITE)
+                .map(|row| {
+                    f.layout_no_wrap(row.amount.clone(), font.clone(), egui::Color32::WHITE)
                         .size()
                         .x
                 })
@@ -2456,7 +2594,14 @@ impl FinanceGuiApp {
                             );
                         }
                         let gap = ui.spacing().item_spacing.x;
-                        for (i, (desc, amount, deposit, account)) in items.iter().enumerate() {
+                        for (i, row) in items.iter().enumerate() {
+                            let styled = |text: &str| {
+                                let text = egui::RichText::new(text);
+                                match row.kind {
+                                    JournalKind::Balance { .. } => text.strong(),
+                                    _ => text,
+                                }
+                            };
                             let avail = ui.available_width();
                             let w_account = (avail * 0.28).clamp(80.0, 260.0);
                             // Keep the three columns close together on a wide window, so
@@ -2470,7 +2615,7 @@ impl FinanceGuiApp {
                                         egui::Layout::top_down(egui::Align::Min),
                                         |ui| {
                                             ui.set_width(w_desc);
-                                            ui.add(egui::Label::new(desc.as_str()).wrap());
+                                            ui.add(egui::Label::new(styled(&row.text)).wrap());
                                         },
                                     );
                                     ui.allocate_ui_with_layout(
@@ -2478,11 +2623,13 @@ impl FinanceGuiApp {
                                         egui::Layout::top_down(egui::Align::Max),
                                         |ui| {
                                             ui.set_width(w_amount);
-                                            let text = egui::RichText::new(amount.as_str());
-                                            ui.label(if *deposit {
-                                                text.color(pal::green())
-                                            } else {
-                                                text
+                                            let text = styled(&row.amount);
+                                            ui.label(match row.kind {
+                                                JournalKind::Deposit => text.color(pal::green()),
+                                                JournalKind::Balance { low: true } => {
+                                                    text.color(pal::red())
+                                                }
+                                                _ => text,
                                             });
                                         },
                                     );
@@ -2491,7 +2638,7 @@ impl FinanceGuiApp {
                                         egui::Layout::top_down(egui::Align::Min),
                                         |ui| {
                                             ui.set_width(w_account);
-                                            ui.add(egui::Label::new(account.as_str()).wrap());
+                                            ui.add(egui::Label::new(styled(&row.account)).wrap());
                                         },
                                     );
                                 });
@@ -3128,7 +3275,7 @@ impl FinanceGuiApp {
         });
         ui.separator();
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             // ─── Anchor Date ──────────────────────────────────────────
             ui.collapsing("Anchor Date", |ui| {
                 ui.label("The Anchor Date is set in Settings > Daily Balances.");
@@ -3142,11 +3289,48 @@ impl FinanceGuiApp {
                 ui.label(
                     "Manage your financial accounts. Each account has its own starting balance.",
                 );
+                ui.horizontal(|ui| {
+                    ui.label("New:");
+                    ui.text_edit_singleline(&mut self.new_account_name);
+                    ui.label("Starting:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.new_account_starting)
+                            .speed(500.0)
+                            .custom_formatter(drag_fmt)
+                            .custom_parser(drag_parse),
+                    );
+                    if ui.button("+ Add Account").clicked() {
+                        let name = self.new_account_name.trim().to_string();
+                        if name.is_empty() {
+                            self.status_msg = "Account name required".to_string();
+                        } else if self
+                            .cfg
+                            .accounts
+                            .iter()
+                            .any(|a| a.name.eq_ignore_ascii_case(&name))
+                        {
+                            self.status_msg = "Account name already exists".to_string();
+                        } else {
+                            let id = make_account_id(&self.cfg.accounts, &name);
+                            self.cfg.accounts.push(AccountInfo {
+                                id: id.clone(),
+                                name: name.clone(),
+                                starting_balance: self.new_account_starting,
+                            });
+                            self.new_account_name.clear();
+                            self.new_account_starting = 0;
+                            self.status_msg = format!("Added account '{}'", name);
+                            self.needs_save = true;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.label("Newest accounts first.");
                 let mut remove_id: Option<String> = None;
                 let unlocked = self.unlocked_balance.clone();
                 let mut ask_unlock: Option<String> = None;
                 let mut relock = false;
-                for acc in self.cfg.accounts.iter_mut() {
+                for acc in self.cfg.accounts.iter_mut().rev() {
                     ui.push_id(("account", &acc.id), |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Name:");
@@ -3202,42 +3386,6 @@ impl FinanceGuiApp {
                     self.pending_remove_account = Some(id);
                 }
 
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("New:");
-                    ui.text_edit_singleline(&mut self.new_account_name);
-                    ui.label("Starting:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.new_account_starting)
-                            .speed(500.0)
-                            .custom_formatter(drag_fmt)
-                            .custom_parser(drag_parse),
-                    );
-                    if ui.button("+ Add Account").clicked() {
-                        let name = self.new_account_name.trim().to_string();
-                        if name.is_empty() {
-                            self.status_msg = "Account name required".to_string();
-                        } else if self
-                            .cfg
-                            .accounts
-                            .iter()
-                            .any(|a| a.name.eq_ignore_ascii_case(&name))
-                        {
-                            self.status_msg = "Account name already exists".to_string();
-                        } else {
-                            let id = make_account_id(&self.cfg.accounts, &name);
-                            self.cfg.accounts.push(AccountInfo {
-                                id: id.clone(),
-                                name: name.clone(),
-                                starting_balance: self.new_account_starting,
-                            });
-                            self.new_account_name.clear();
-                            self.new_account_starting = 0;
-                            self.status_msg = format!("Added account '{}'", name);
-                            self.needs_save = true;
-                        }
-                    }
-                });
             });
 
             // ─── Transfers ────────────────────────────────────────────
@@ -3361,7 +3509,11 @@ impl FinanceGuiApp {
 
             // ─── One-Off ──────────────────────────────────────────────
             ui.collapsing("One-Off Deposits & Withdrawals", |ui| {
-                ui.label("A single deposit (+) or withdrawal (-) on a specific YYYY-MM-DD date.");
+                ui.label("A single deposit or withdrawal on a specific YYYY-MM-DD date.");
+                ui.label(
+                    "Type amounts without a plus or minus sign. Deposit or Withdrawal decides \
+                     which way the money goes.",
+                );
                 ui.horizontal(|ui| {
                     ui.label("Item:");
                     ui.text_edit_singleline(&mut self.new_oneoff_name);
@@ -3396,6 +3548,9 @@ impl FinanceGuiApp {
                         let d = self.new_oneoff_date.trim().to_string();
                         if CivilDate::parse_ymd(&d).is_err() {
                             self.status_msg = "Invalid date".to_string();
+                        } else if self.new_oneoff_amount == 0 {
+                            self.status_msg =
+                                "Enter an amount for the withdrawal first".to_string();
                         } else {
                             let name = if self.new_oneoff_name.trim().is_empty() {
                                 "Withdrawal".to_string()
@@ -3418,12 +3573,7 @@ impl FinanceGuiApp {
                 for (idx, item) in self.cfg.one_off_items.iter_mut().enumerate().rev() {
                     ui.push_id(("oneoff", idx), |ui| {
                         ui.horizontal(|ui| {
-                            let kind = if item.amount >= 0 {
-                                "Deposit"
-                            } else {
-                                "Withdrawal"
-                            };
-                            ui.label(format!("[{kind}]"));
+                            Self::oneoff_kind_dropdown(ui, idx, &mut item.amount);
                             Self::account_dropdown(
                                 ui,
                                 ("oneoff_acc", idx),
@@ -3432,12 +3582,7 @@ impl FinanceGuiApp {
                                 &mut self.needs_save,
                             );
                             ui.text_edit_singleline(&mut item.name);
-                            ui.add(
-                                egui::DragValue::new(&mut item.amount)
-                                    .speed(500.0)
-                                    .custom_formatter(drag_fmt)
-                                    .custom_parser(drag_parse),
-                            );
+                            Self::oneoff_amount_box(ui, &mut item.amount);
                             ui.label("Date:");
                             ui.text_edit_singleline(&mut item.date);
                             Self::date_note(ui, &item.date, true);
@@ -4408,7 +4553,7 @@ impl FinanceGuiApp {
                 ui.label("• Low-balance warning: set \"Warn below\" in Settings.");
                 ui.label("• Click a date in Daily Balances to highlight it and every row after.");
                 ui.label("• Click a day on the Perpetual Calendar to see that day's bills and deposits on the Transactions tab.");
-                ui.label("• Perpetual Calendar > Journal view lists each date with its bills; Show empty dates adds the empty days.");
+                ui.label("• Perpetual Calendar > Journal view lists each date with its bills; Show empty dates adds the empty days. Under each date, End of day is the balance of every account with something that day.");
                 ui.label("• Hide Net on Daily Balances leaves out the Net column.");
                 ui.label("• Deposits wait until cleared: once a deposit's date comes, it counts only after you mark it cleared on the Transactions tab (then it counts on its own date). Until then Daily Balances lists it as \"waiting to clear\". Bills always count.");
                 ui.label("• In each Agenda section the New box is at the top and the newest rules are listed first.");
@@ -4493,7 +4638,7 @@ impl FinanceGuiApp {
                 ui.label("Daily Balances start from each account's starting balance on the Anchor Date and add everything after it, including One-Offs. Deleting a One-Off dated after the anchor changes your balances.");
                 ui.label("To tidy up once a year: 1) set each account's starting balance to your real bank balance, 2) in Settings, move the Anchor Date to that same date, 3) click \"Clear One-Off Entries Before Anchor Date\" at the bottom of Agenda. It removes only entries dated before the anchor, which no longer affect anything. Upcoming entries are kept.");
                 ui.label("Do steps 1 and 2 first. Clearing old One-Offs before re-basing will throw your balances off by their total.");
-                ui.label("\"Clear All One-Off Deposits & Withdrawals\" removes everything, including upcoming entries. Use it only when nothing upcoming is in the list.");
+                ui.label("\"Delete All Transactions\" removes every one-off and every transfer, including upcoming ones. It keeps your accounts, Social Security and all income and payment rules, shows each balance before and after, and makes a backup first. Do steps 1 and 2 first here too.");
             });
 
             // ─── Danger zone ──────────────────────────────────────────
@@ -4535,21 +4680,28 @@ impl FinanceGuiApp {
                 };
             });
             ui.add_space(4.0);
+            let n_transfers = self.cfg.transfers.len();
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
-                        n_oneoffs > 0,
+                        n_oneoffs + n_transfers > 0,
                         egui::Button::new(
-                            egui::RichText::new("Clear All One-Off Deposits & Withdrawals")
-                                .color(pal::red()),
+                            egui::RichText::new("Delete All Transactions").color(pal::red()),
                         ),
                     )
-                    .on_hover_text("Permanently delete every one-off entry you have added")
+                    .on_hover_text(
+                        "Deletes every one-off and every transfer. Accounts and all repeating \
+                         income and payment rules are kept.",
+                    )
                     .clicked()
                 {
-                    self.confirm_clear_oneoffs = true;
+                    self.confirm_delete_transactions = true;
                 }
-                ui.label(format!("({n_oneoffs} entries)"));
+                ui.label(format!(
+                    "({}, {})",
+                    count_of(n_oneoffs, "one-off"),
+                    count_of(n_transfers, "transfer")
+                ));
             });
             ui.add_space(8.0);
         });
@@ -4668,53 +4820,175 @@ impl FinanceGuiApp {
             }
         }
 
-        if self.confirm_clear_oneoffs {
-            let n = self.cfg.one_off_items.len();
-            let mut close = false;
-            let mut wipe = false;
-            egui::Window::new("Clear all one-off entries?")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ui.ctx(), |ui| {
-                    ui.colored_label(
-                        pal::red(),
-                        format!(
-                            "⚠ This will permanently delete all {n} one-off deposits and \
-                             withdrawals. This cannot be undone."
-                        ),
-                    );
-                    ui.label("Recurring rules, transfers, and accounts are not affected.");
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button(
-                                egui::RichText::new("Yes, delete them all")
-                                    .color(pal::red()),
-                            )
-                            .clicked()
-                        {
-                            wipe = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
-                    });
+        if self.confirm_delete_transactions {
+            self.draw_delete_transactions_dialog(ui.ctx());
+        }
+    }
+
+    /// Each account's balance at the end of today, in the order of `cfg.accounts`, or None when
+    /// a bad date keeps the balances from being worked out.
+    fn balances_today(&self, cfg: &FinanceConfig) -> Option<Vec<Cents>> {
+        let start = self.anchor_start();
+        let days = (self.today.to_days() - start.to_days()) as i64;
+        if days < 0 {
+            return Some(cfg.accounts.iter().map(|a| a.starting_balance).collect());
+        }
+        project_total_balances(cfg, self.today, start, days)
+            .ok()?
+            .pop()
+            .map(|row| row.account_balances)
+    }
+
+    /// Asks before "Delete All Transactions", showing what it does to each balance.
+    fn draw_delete_transactions_dialog(&mut self, ctx: &egui::Context) {
+        let mut after_cfg = self.cfg.clone();
+        let (oneoffs, transfers) = crate::rules::delete_all_transactions(&mut after_cfg);
+        let before = self.balances_today(&self.cfg);
+        let after = self.balances_today(&after_cfg);
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut wipe = false;
+        egui::Window::new("Delete all transactions?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.colored_label(
+                    pal::red(),
+                    format!(
+                        "⚠ This deletes {} (deposits and withdrawals) and {}, past and upcoming.",
+                        count_of(oneoffs, "one-off"),
+                        count_of(transfers, "transfer")
+                    ),
+                );
+                ui.label(
+                    "Kept: your accounts, Social Security, and every income and payment rule, \
+                     with their cleared marks.",
+                );
+                ui.add_space(8.0);
+                if let (Some(before), Some(after)) = (&before, &after) {
+                    egui::Grid::new("delete_transactions_balances")
+                        .num_columns(3)
+                        .spacing([24.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.strong("Balance today");
+                            ui.strong("Now");
+                            ui.strong("After deleting");
+                            ui.end_row();
+                            for (i, acc) in self.cfg.accounts.iter().enumerate() {
+                                ui.label(&acc.name);
+                                ui.label(fmt_dollars(before[i]));
+                                let text = egui::RichText::new(fmt_dollars(after[i]));
+                                ui.label(if after[i] != before[i] {
+                                    text.color(pal::red()).strong()
+                                } else {
+                                    text
+                                });
+                                ui.end_row();
+                            }
+                        });
+                    if before != after {
+                        ui.add_space(4.0);
+                        ui.label(
+                            "Balances change because everything since the Anchor Date counts. To \
+                             keep them right, see Quick References > Yearly cleanup first.",
+                        );
+                    }
+                } else {
+                    ui.label("A rule has a bad date, so the balances can't be shown here.");
+                }
+                ui.add_space(4.0);
+                ui.label("A backup of your data is kept first (Settings > Backups).");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(egui::RichText::new("Yes, delete them all").color(pal::red()))
+                        .clicked()
+                    {
+                        wipe = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
                 });
-            if wipe {
-                let n = self.cfg.one_off_items.len();
-                self.cfg.one_off_items.clear();
-                // Also drop their "cleared" check marks so no stale keys linger.
-                self.cfg
-                    .cleared_transactions
-                    .retain(|k| !k.contains("|[One-Off Deposit] ") && !k.contains("|[One-Off Withdrawal] "));
-                self.status_msg = format!("Deleted {n} one-off entries");
-                self.save_config();
-                close = true;
+            });
+        if wipe {
+            self.delete_all_transactions();
+            close = true;
+        }
+        if close {
+            self.confirm_delete_transactions = false;
+        }
+    }
+
+    /// Backs up, then deletes every one-off and transfer. Nothing is deleted when the data
+    /// can't be saved or backed up.
+    fn delete_all_transactions(&mut self) {
+        // Write what is on screen first, so the backup has it.
+        self.save_config();
+        if self.needs_save || self.external_change || self.file_problem.is_some() {
+            self.status_msg = format!("Nothing was deleted. {}", self.status_msg);
+            return;
+        }
+        let backup = match crate::backup::create_backup(
+            &self.config_path,
+            &crate::backup::now_stamp(),
+            Some("before-delete-all"),
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.status_msg = format!("Nothing was deleted, because the backup failed. {e}");
+                return;
             }
-            if close {
-                self.confirm_clear_oneoffs = false;
-            }
+        };
+        self.backups = None;
+        let (oneoffs, transfers) = crate::rules::delete_all_transactions(&mut self.cfg);
+        self.save_config();
+        if !self.needs_save {
+            let name = backup.file_name().unwrap_or_default().to_string_lossy().to_string();
+            self.status_msg = format!(
+                "Deleted {} and {}. Backup: {name}",
+                count_of(oneoffs, "one-off"),
+                count_of(transfers, "transfer")
+            );
+            self.done_msg = Some(self.status_msg.clone());
+        }
+    }
+
+    /// "Deposit" or "Withdrawal" for a one-off already in the list. This is the only thing that
+    /// decides which way its money goes; the amount box beside it can't change that.
+    fn oneoff_kind_dropdown(ui: &mut egui::Ui, idx: usize, amount: &mut Cents) {
+        let mut withdrawal = *amount < 0;
+        egui::ComboBox::from_id_salt(("oneoff_kind", idx))
+            .selected_text(if withdrawal { "Withdrawal" } else { "Deposit" })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut withdrawal, false, "Deposit");
+                ui.selectable_value(&mut withdrawal, true, "Withdrawal");
+            });
+        if withdrawal != (*amount < 0) {
+            // The direction is stored as the sign, and zero has none, so a zero amount becomes
+            // one cent when it is made a withdrawal.
+            *amount = if withdrawal { -amount.abs().max(1) } else { amount.abs() };
+        }
+    }
+
+    /// Amount box for a one-off already in the list. It shows and takes the plain amount, and
+    /// keeps the item a deposit or a withdrawal whatever is typed, with or without a minus sign.
+    fn oneoff_amount_box(ui: &mut egui::Ui, amount: &mut Cents) {
+        let mut plain = amount.abs();
+        let changed = ui
+            .add(
+                egui::DragValue::new(&mut plain)
+                    .speed(500.0)
+                    // Never down to zero: typing "0.50" passes through 0, which has no sign.
+                    .range(1..=Cents::MAX)
+                    .clamp_existing_to_range(false)
+                    .custom_formatter(drag_fmt)
+                    .custom_parser(|text| drag_parse(text).map(f64::abs)),
+            )
+            .on_hover_text("Just the amount. Deposit or Withdrawal decides the direction.")
+            .changed();
+        if changed {
+            *amount = if *amount < 0 { -plain } else { plain };
         }
     }
 
@@ -5090,7 +5364,11 @@ impl eframe::App for FinanceGuiApp {
         egui::CentralPanel::default().show(ctx, |ui| self.draw_tab(ui));
 
         if self.needs_save && !ctx.input(|i| i.pointer.any_down()) {
+            let done = self.done_msg.take();
             self.save_config();
+            if let (Some(msg), false) = (done, self.needs_save) {
+                self.status_msg = msg;
+            }
         }
     }
 }
@@ -5257,11 +5535,11 @@ mod v017_tests {
     const W: f32 = 1400.0;
     const H: f32 = 4000.0;
 
-    fn today() -> CivilDate {
+    pub(super) fn today() -> CivilDate {
         CivilDate::new(2026, 12, 7).unwrap()
     }
 
-    fn make_app(cfg: FinanceConfig) -> FinanceGuiApp {
+    pub(super) fn make_app(cfg: FinanceConfig) -> FinanceGuiApp {
         let dir = std::env::temp_dir().join(format!(
             "cashdays_v017_{}_{}",
             std::process::id(),
@@ -5273,7 +5551,7 @@ mod v017_tests {
     }
 
     /// One frame of one tab. Returns every piece of text drawn and where (its rectangle).
-    fn frame(
+    pub(super) fn frame(
         ctx: &egui::Context,
         app: &mut FinanceGuiApp,
         events: Vec<egui::Event>,
@@ -5294,7 +5572,7 @@ mod v017_tests {
     }
 
     /// Like `frame`, with a chosen window width and height.
-    fn frame_wh(
+    pub(super) fn frame_wh(
         ctx: &egui::Context,
         app: &mut FinanceGuiApp,
         events: Vec<egui::Event>,
@@ -5332,7 +5610,7 @@ mod v017_tests {
         texts
     }
 
-    fn find(texts: &[(String, egui::Rect)], text: &str) -> egui::Rect {
+    pub(super) fn find(texts: &[(String, egui::Rect)], text: &str) -> egui::Rect {
         texts
             .iter()
             .find(|(t, _)| t == text)
@@ -5341,7 +5619,7 @@ mod v017_tests {
     }
 
     /// Moves the mouse to `pos`, presses and releases the left button (three frames).
-    fn click(
+    pub(super) fn click(
         ctx: &egui::Context,
         app: &mut FinanceGuiApp,
         pos: egui::Pos2,
@@ -5369,7 +5647,7 @@ mod v017_tests {
         frame_w(ctx, app, vec![button(false)], draw, width);
     }
 
-    fn quiet_ctx() -> egui::Context {
+    pub(super) fn quiet_ctx() -> egui::Context {
         let ctx = egui::Context::default();
         ctx.style_mut(|s| s.animation_time = 0.0);
         ctx
@@ -6314,7 +6592,7 @@ mod v017_tests {
         assert_eq!(tos, 2);
     }
 
-    fn has(texts: &[(String, egui::Rect)], text: &str) -> bool {
+    pub(super) fn has(texts: &[(String, egui::Rect)], text: &str) -> bool {
         texts.iter().any(|(t, _)| t == text)
     }
 
@@ -7152,5 +7430,488 @@ mod tray_window_tests {
         });
         println!("Shown again on Wayland:   {}", describe(&cmds));
         assert!(cmds.is_empty());
+    }
+}
+
+/// Tests for the six fixes made before v0.1.7: one-off direction, the low-balance warning,
+/// Delete All Transactions, accounts newest first, scroll bars, and journal balances.
+#[cfg(test)]
+mod six_fixes_tests {
+    use super::v017_tests::{click, find, frame, frame_wh, has, make_app, quiet_ctx, today};
+    use super::*;
+
+    type Draw = fn(&mut FinanceGuiApp, &mut egui::Ui);
+    const AGENDA: Draw = FinanceGuiApp::draw_rules_and_guides_tab;
+
+    fn oneoff(name: &str, amount: Cents, date: &str) -> OneOffItem {
+        OneOffItem { account_id: "main".into(), name: name.into(), amount, date: date.into() }
+    }
+
+    /// Main $1,000 and Savings $500 from Dec 1. Today is Dec 7.
+    fn two_accounts() -> FinanceConfig {
+        let mut cfg = FinanceConfig::default();
+        cfg.monthly_incomes.clear();
+        cfg.fixed_payments.clear();
+        cfg.biweekly_incomes.clear();
+        cfg.one_off_items.clear();
+        cfg.transfers.clear();
+        cfg.low_balance_threshold = 0;
+        cfg.anchor_date = Some("2026-12-01".into());
+        cfg.accounts[0].starting_balance = 100_000;
+        cfg.accounts.push(AccountInfo {
+            id: "savings".into(),
+            name: "Savings".into(),
+            starting_balance: 50_000,
+        });
+        cfg
+    }
+
+    /// Clicks an amount box, selects what is in it and types `text` one key at a time.
+    fn type_amount(ctx: &egui::Context, app: &mut FinanceGuiApp, pos: egui::Pos2, text: &str) {
+        click(ctx, app, pos, AGENDA);
+        frame(ctx, app, vec![], AGENDA);
+        frame(
+            ctx,
+            app,
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            AGENDA,
+        );
+        for c in text.chars() {
+            frame(ctx, app, vec![egui::Event::Text(c.to_string())], AGENDA);
+        }
+        frame(
+            ctx,
+            app,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            AGENDA,
+        );
+        frame(ctx, app, vec![], AGENDA);
+    }
+
+    fn open(ctx: &egui::Context, app: &mut FinanceGuiApp, section: &str) -> Vec<(String, egui::Rect)> {
+        let texts = frame(ctx, app, vec![], AGENDA);
+        click(ctx, app, find(&texts, section).center(), AGENDA);
+        for _ in 0..30 {
+            frame(ctx, app, vec![], AGENDA);
+        }
+        frame(ctx, app, vec![], AGENDA)
+    }
+
+    #[test]
+    fn fix_1_typing_an_amount_never_turns_a_withdrawal_into_a_deposit() {
+        for (start, typed, want) in [
+            (-5_000, "60", -6_000),
+            (-5_000, "-60", -6_000),
+            (-5_000, "0.50", -50),
+            (-5_000, "1,234.56", -123_456),
+            (5_000, "60", 6_000),
+            (5_000, "-60", 6_000),
+        ] {
+            let ctx = quiet_ctx();
+            let mut cfg = two_accounts();
+            cfg.one_off_items.push(oneoff("Plumber", start, "2026-12-09"));
+            let mut app = make_app(cfg);
+            let texts = open(&ctx, &mut app, "One-Off Deposits & Withdrawals");
+            // The plain amount is shown, with the direction as a choice beside it.
+            let kind = if start < 0 { "Withdrawal" } else { "Deposit" };
+            assert!(has(&texts, kind), "{kind} shown");
+            type_amount(&ctx, &mut app, find(&texts, "$50.00").center(), typed);
+            let got = app.cfg.one_off_items[0].amount;
+            println!("{kind:<10} $50.00, typed {typed:>8}  ->  stored {}", fmt_signed(got));
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn fix_1_the_choice_changes_the_direction() {
+        let ctx = quiet_ctx();
+        let mut cfg = two_accounts();
+        cfg.one_off_items.push(oneoff("Refund", 5_000, "2026-12-09"));
+        let mut app = make_app(cfg);
+        let texts = open(&ctx, &mut app, "One-Off Deposits & Withdrawals");
+        click(&ctx, &mut app, find(&texts, "Deposit").center(), AGENDA);
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        click(&ctx, &mut app, find(&texts, "Withdrawal").center(), AGENDA);
+        println!("Deposit $50.00, picked Withdrawal  ->  {}", fmt_signed(app.cfg.one_off_items[0].amount));
+        assert_eq!(app.cfg.one_off_items[0].amount, -5_000);
+
+        // Adding a withdrawal of nothing is refused: it would have no direction.
+        app.new_oneoff_amount = 0;
+        app.new_oneoff_date = "2026-12-12".into();
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        click(&ctx, &mut app, find(&texts, "- Withdrawal").center(), AGENDA);
+        println!("Adding a $0.00 withdrawal: \"{}\"", app.status_msg);
+        assert_eq!(app.cfg.one_off_items.len(), 1);
+    }
+
+    #[test]
+    fn fix_2_the_low_balance_warning_ignores_past_dates() {
+        let warning = |app: &mut FinanceGuiApp| -> Option<String> {
+            let ctx = quiet_ctx();
+            frame(&ctx, app, vec![], FinanceGuiApp::draw_balances_tab)
+                .into_iter()
+                .map(|(t, _)| t)
+                .find(|t| t.contains("rojected to drop below"))
+        };
+        // Below $200 on Dec 3 to Dec 4 only, which is over by today, Dec 7.
+        let mut past = two_accounts();
+        past.low_balance_threshold = 20_000;
+        past.one_off_items.push(oneoff("Repair", -90_000, "2026-12-03"));
+        past.one_off_items.push(oneoff("Refund", 90_000, "2026-12-05"));
+        // The same, and low again on Dec 20.
+        let mut future = past.clone();
+        future.one_off_items.push(oneoff("Tires", -95_000, "2026-12-20"));
+        // Low since Dec 3 and still low today.
+        let mut now = two_accounts();
+        now.low_balance_threshold = 20_000;
+        now.one_off_items.push(oneoff("Repair", -90_000, "2026-12-03"));
+        for (what, cfg, want) in [
+            ("Low Dec 3-4 only", past, None),
+            ("Low Dec 3-4 and Dec 20", future, Some("2026-12-20")),
+            ("Low from Dec 3 until now", now, Some("2026-12-07")),
+        ] {
+            let mut app = make_app(cfg);
+            let got = warning(&mut app);
+            println!("Today Dec 7. {what:<25} -> {}", got.as_deref().unwrap_or("no warning"));
+            match want {
+                Some(date) => assert!(got.unwrap().contains(date)),
+                None => assert_eq!(got, None),
+            }
+        }
+        // The all-accounts view too ($1,000 + $500, so $1,450 out leaves $50 on Dec 3).
+        let mut cfg = two_accounts();
+        cfg.low_balance_threshold = 20_000;
+        cfg.one_off_items.push(oneoff("Repair", -145_000, "2026-12-03"));
+        cfg.one_off_items.push(oneoff("Refund", 145_000, "2026-12-05"));
+        let mut app = make_app(cfg);
+        app.balance_filter_account_id = None;
+        assert_eq!(warning(&mut app), None);
+        println!("Today Dec 7. All accounts, low Dec 3-4   -> no warning");
+    }
+
+    #[test]
+    fn fix_3_delete_all_transactions_asks_backs_up_and_keeps_the_rules() {
+        let ctx = quiet_ctx();
+        let mut cfg = FinanceConfig::default();
+        cfg.anchor_date = Some("2026-12-01".into());
+        cfg.accounts[0].starting_balance = 100_000;
+        cfg.accounts.push(AccountInfo { id: "savings".into(), name: "Savings".into(), starting_balance: 50_000 });
+        cfg.one_off_items = vec![
+            oneoff("Repair", -20_000, "2026-12-03"),
+            oneoff("Gift", 5_000, "2026-12-20"),
+        ];
+        cfg.transfers = vec![TransferRule {
+            name: "Save".into(),
+            from_account: "main".into(),
+            to_account: "savings".into(),
+            amount: 10_000,
+            date: "2026-12-04".into(),
+        }];
+        cfg.social_security_incomes.push(SocialSecurityRule {
+            account_id: "main".into(),
+            name: "SSDI".into(),
+            amount: 250_000,
+            birth_day: 5,
+            from_date: None,
+            to_date: None,
+            payment_day_override: None,
+        });
+        // The Dec 1 paycheck counts only because it is marked cleared.
+        cfg.deposits_wait_since = Some("2026-12-01".into());
+        let mut want_rules = cfg.clone();
+        let d1 = CivilDate::new(2026, 12, 1).unwrap();
+        for (_, key) in keyed_items_on_date_lenient(&cfg, d1).0 {
+            cfg.cleared_transactions.push(key);
+        }
+        let d3 = CivilDate::new(2026, 12, 3).unwrap();
+        for (_, key) in keyed_items_on_date_lenient(&cfg, d3).0 {
+            cfg.cleared_transactions.push(key.clone());
+            cfg.dismissed_reminders.push(key);
+        }
+        let rule_keys: Vec<String> =
+            cfg.cleared_transactions.iter().filter(|k| !k.contains("[One-Off")).cloned().collect();
+        assert!(!rule_keys.is_empty());
+
+        let mut app = make_app(cfg.clone());
+        app.save_config();
+        let before = app.balances_today(&app.cfg).unwrap();
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        find(&texts, "(2 one-offs, 1 transfer)");
+        click(&ctx, &mut app, find(&texts, "Delete All Transactions").center(), AGENDA);
+        frame(&ctx, &mut app, vec![], AGENDA);
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        assert_eq!(app.cfg.one_off_items.len(), 2, "nothing is deleted before the answer");
+        let main_now = fmt_dollars(before[0]);
+        let main_after = fmt_dollars(before[0] + 30_000);
+        println!("Dialog: Main now {main_now}, after deleting {main_after}; Savings $600.00 -> $500.00");
+        for t in [main_now.as_str(), main_after.as_str(), "$600.00", "$500.00"] {
+            assert!(has(&texts, t), "{t} shown");
+        }
+
+        // Cancel leaves everything.
+        click(&ctx, &mut app, find(&texts, "Cancel").center(), AGENDA);
+        assert_eq!((app.cfg.one_off_items.len(), app.cfg.transfers.len()), (2, 1));
+        println!("Cancel: still 2 one-offs and 1 transfer");
+
+        // Yes deletes them, and only them.
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        click(&ctx, &mut app, find(&texts, "Delete All Transactions").center(), AGENDA);
+        frame(&ctx, &mut app, vec![], AGENDA);
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        click(&ctx, &mut app, find(&texts, "Yes, delete them all").center(), AGENDA);
+        println!("Yes: {}", app.status_msg);
+        assert_eq!(app.balances_today(&app.cfg).unwrap(), [before[0] + 30_000, 50_000]);
+        want_rules.one_off_items.clear();
+        want_rules.transfers.clear();
+        want_rules.cleared_transactions = rule_keys;
+        let mut got = app.cfg.clone();
+        got.version = want_rules.version;
+        got.reminders_since = want_rules.reminders_since.clone();
+        got.reminder_dismissed_year = want_rules.reminder_dismissed_year;
+        assert_eq!(got, want_rules, "accounts, rules, Social Security and their cleared marks stay");
+        println!("Kept: 2 accounts, every rule, Social Security, the paycheck's cleared mark");
+
+        let backups = crate::backup::list_backups(&app.config_path);
+        let kept = crate::backup::read_backup(&backups[0].path).unwrap();
+        assert_eq!((kept.one_off_items.len(), kept.transfers.len()), (2, 1));
+        println!("Backup {} still has all 3", backups[0].name);
+        let saved = std::fs::read_to_string(&app.config_path).unwrap();
+        assert!(!saved.contains("Repair"));
+    }
+
+    #[test]
+    fn fix_3_nothing_is_deleted_when_the_backup_fails_or_saving_is_blocked() {
+        let mut cfg = two_accounts();
+        cfg.one_off_items.push(oneoff("Repair", -20_000, "2026-12-03"));
+        // A file where the backups folder should be, so no backup can be made.
+        let mut app = make_app(cfg.clone());
+        app.save_config();
+        std::fs::write(crate::backup::backup_dir(&app.config_path), "in the way").unwrap();
+        app.delete_all_transactions();
+        println!("Backup impossible: {}", app.status_msg);
+        assert_eq!(app.cfg.one_off_items.len(), 1);
+        assert!(app.status_msg.starts_with("Nothing was deleted"));
+
+        let mut app = make_app(cfg);
+        app.save_config();
+        app.external_change = true;
+        app.delete_all_transactions();
+        println!("Changed by another window: {}", app.status_msg);
+        assert_eq!(app.cfg.one_off_items.len(), 1);
+        assert!(app.status_msg.starts_with("Nothing was deleted"));
+    }
+
+    #[test]
+    fn fix_4_the_newest_account_is_at_the_top_under_the_new_box() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(two_accounts());
+        open(&ctx, &mut app, "Accounts");
+        app.new_account_name = "Vacation".into();
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        click(&ctx, &mut app, find(&texts, "+ Add Account").center(), AGENDA);
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        let y = |t: &str| find(&texts, t).min.y;
+        println!(
+            "Top to bottom: Add box y={:.0}, Vacation y={:.0}, Savings y={:.0}, Main y={:.0}",
+            y("+ Add Account"), y("Vacation"), y("Savings"), y("Main")
+        );
+        assert!(y("+ Add Account") < y("Vacation") && y("Vacation") < y("Savings"));
+        // "Main" is also in the "Adding new rules to" box at the top, so take the last one.
+        let main = texts.iter().filter(|(t, _)| t == "Main").map(|(_, r)| r.min.y).fold(0.0, f32::max);
+        assert!(y("Savings") < main);
+        // The saved order, and with it the column order on Daily Balances, doesn't change.
+        let names: Vec<&str> = app.cfg.accounts.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Main", "Savings", "Vacation"]);
+    }
+
+    #[test]
+    fn fix_5_scroll_bars_stand_out_in_both_themes() {
+        // WCAG contrast ratio of two colors. 3 is the usual minimum for controls.
+        fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+            let lum = |c: egui::Color32| {
+                let f = |v: u8| {
+                    let v = v as f32 / 255.0;
+                    if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+                };
+                0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+            };
+            let (x, y) = (lum(a), lum(b));
+            (x.max(y) + 0.05) / (x.min(y) + 0.05)
+        }
+        for (name, theme) in [("Dark", ThemeChoice::Dark), ("Light", ThemeChoice::Light)] {
+            let mut cfg = two_accounts();
+            cfg.theme = theme;
+            let mut app = make_app(cfg);
+            let ctx = quiet_ctx();
+            for _ in 0..2 {
+                frame(&ctx, &mut app, vec![], |app, ui| app.apply_font_scale(ui.ctx()));
+            }
+            let style = ctx.style();
+            let (s, v) = (&style.spacing.scroll, &style.visuals);
+            let handle = v.widgets.inactive.fg_stroke.color;
+            let (on_page, on_strip) =
+                (contrast(handle, v.panel_fill), contrast(handle, v.extreme_bg_color));
+            println!(
+                "{name:<5}: {} px wide, always shown: {}, contrast {on_page:.1} to 1 (3 is the minimum)",
+                s.bar_width, !s.floating
+            );
+            assert!(!s.floating && s.foreground_color && s.bar_width >= 12.0);
+            assert!(on_page >= 4.5 && on_strip >= 4.5);
+        }
+    }
+
+    #[test]
+    fn fix_5_all_accounts_still_scrolls_to_the_last_row_on_both_sides() {
+        let mut cfg = two_accounts();
+        for i in 0..8 {
+            cfg.accounts.push(AccountInfo { id: format!("a{i}"), name: format!("Extra {i}"), starting_balance: 0 });
+        }
+        for d in 8..=31 {
+            cfg.one_off_items.push(oneoff("Daily", -100, &format!("2026-12-{d:02}")));
+        }
+        let mut app = make_app(cfg);
+        app.balance_filter_account_id = None;
+        let ctx = quiet_ctx();
+        ctx.style_mut(|s| s.spacing.scroll = scroll_bars());
+        let draw: Draw = FinanceGuiApp::draw_balances_tab;
+        for _ in 0..5 {
+            frame_wh(&ctx, &mut app, vec![], draw, 900.0, 400.0);
+        }
+        let over = egui::Event::PointerMoved(egui::pos2(700.0, 250.0));
+        for _ in 0..60 {
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -200.0),
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame_wh(&ctx, &mut app, vec![over.clone(), wheel], draw, 900.0, 400.0);
+        }
+        for _ in 0..20 {
+            frame_wh(&ctx, &mut app, vec![], draw, 900.0, 400.0);
+        }
+        let texts = frame_wh(&ctx, &mut app, vec![], draw, 900.0, 400.0);
+        let date = find(&texts, "2026-12-31").center().y;
+        // Main's own balance that day: $1,000 less 24 daily dollars.
+        let bal = find(&texts, "$976.00").center().y;
+        println!("Scrolled to the end: the Dec 31 date is at y={date:.0}, Main's balance at y={bal:.0}");
+        assert!((date - bal).abs() < 4.0, "both halves line up");
+        assert!(date < 400.0, "the last row can be seen");
+    }
+
+    #[test]
+    fn fix_6_the_journal_shows_the_end_of_day_balance_of_each_account_that_changed() {
+        let ctx = quiet_ctx();
+        let mut cfg = two_accounts();
+        cfg.deposits_wait_since = Some("2026-12-01".into());
+        cfg.one_off_items = vec![
+            oneoff("Mortgage", -60_000, "2026-12-15"),
+            oneoff("Check", 7_000, "2026-12-05"), // date has come, not cleared: waiting
+            oneoff("Rent", -30_000, "2026-12-20"),
+        ];
+        cfg.transfers = vec![TransferRule {
+            name: "Save".into(),
+            from_account: "main".into(),
+            to_account: "savings".into(),
+            amount: 20_000,
+            date: "2026-12-15".into(),
+        }];
+        cfg.low_balance_threshold = 5_000;
+        let mut app = make_app(cfg);
+        app.cfg.calendar_journal = true;
+        let draw: Draw = FinanceGuiApp::draw_calendar_tab;
+
+        // What the page shows, line by line.
+        let lines = |texts: &[(String, egui::Rect)]| -> Vec<String> {
+            let mut rows: Vec<(f32, Vec<(f32, String)>)> = Vec::new();
+            for (t, r) in texts {
+                let y = r.center().y;
+                match rows.iter_mut().find(|(ry, _)| (*ry - y).abs() < 4.0) {
+                    Some((_, v)) => v.push((r.min.x, t.clone())),
+                    None => rows.push((y, vec![(r.min.x, t.clone())])),
+                }
+            }
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            rows.into_iter()
+                .map(|(_, mut v)| {
+                    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    v.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join(" | ")
+                })
+                .collect()
+        };
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let page = lines(&texts);
+        page.iter().for_each(|l| println!("  {l}"));
+        for want in [
+            "Check (waiting to clear) | +$70.00 | Main",
+            "End of day | $1000.00 | Main", // Dec 5: the waiting deposit isn't counted
+            "End of day | $200.00 | Main",
+            "End of day | $700.00 | Savings",
+            "End of day | -$100.00 | Main",
+        ] {
+            assert!(page.iter().any(|l| l == want), "missing: {want}");
+        }
+        // Savings had nothing on Dec 20, so it isn't repeated there.
+        assert_eq!(page.iter().filter(|l| l.contains("End of day")).count(), 4);
+
+        // The same numbers as Daily Balances, for every day of the month.
+        let rows = project_total_balances(&app.cfg, app.today, app.anchor_start(), 30).unwrap();
+        let month = app.journal_balances().unwrap();
+        assert_eq!(month.len(), 31);
+        assert!(month.iter().zip(&rows).all(|((d, b), r)| *d == r.date && *b == r.account_balances));
+        println!("All 31 days match Daily Balances");
+
+        // Clearing the deposit counts it right away.
+        let key = keyed_items_on_date_lenient(&app.cfg, CivilDate::new(2026, 12, 5).unwrap()).0[0].1.clone();
+        app.cfg.cleared_transactions.push(key);
+        let page = lines(&frame(&ctx, &mut app, vec![], draw));
+        assert!(page.iter().any(|l| l == "End of day | $1070.00 | Main"));
+        assert!(!page.iter().any(|l| l.contains("waiting to clear")));
+        println!("Check marked cleared: Dec 5 ends at $1070.00");
+        let _ = today();
+    }
+
+    #[test]
+    fn fix_6_no_balances_before_the_anchor_date_or_with_a_bad_date() {
+        let ctx = quiet_ctx();
+        let draw: Draw = FinanceGuiApp::draw_calendar_tab;
+        let mut cfg = two_accounts();
+        cfg.anchor_date = Some("2026-12-10".into());
+        cfg.one_off_items = vec![
+            oneoff("Old", -1_000, "2026-12-05"),
+            oneoff("New", -1_000, "2026-12-12"),
+        ];
+        let mut app = make_app(cfg);
+        app.cfg.calendar_journal = true;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let n = texts.iter().filter(|(t, _)| t == "End of day").count();
+        println!("Anchor Date Dec 10: bills on Dec 5 and Dec 12, {n} balance shown");
+        assert_eq!(n, 1);
+        assert!(has(&texts, "$990.00") && has(&texts, "Old"));
+
+        app.cfg.one_off_items[0].date = "2026-13-45".into();
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let note = texts.iter().find(|(t, _)| t.contains("bad date")).expect("a note");
+        println!("Bad date: \"{}\"", note.0.replace('\n', " "));
+        assert!(has(&texts, "New"), "the journal itself still works");
+        assert!(!has(&texts, "End of day"));
+
+        // Far months stay quick and say why there are none.
+        app.cfg.one_off_items.clear();
+        app.cal_year = 2126;
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        assert!(texts.iter().any(|(t, _)| t.contains("up to 10 years ahead")));
+        println!("Year 2126: says balances are shown up to 10 years ahead");
     }
 }

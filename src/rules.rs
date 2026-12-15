@@ -909,6 +909,44 @@ pub fn counted_items_for_account(
     Ok((counted, waiting))
 }
 
+/// True for a deposit that is listed but doesn't count in the balances yet: its date has come
+/// and it hasn't been marked cleared. The same test as `counted_items_for_account`, for one item
+/// and its clear key.
+pub fn deposit_is_waiting(
+    cfg: &FinanceConfig,
+    date: CivilDate,
+    today: CivilDate,
+    delta: Cents,
+    key: &str,
+) -> bool {
+    let since = cfg
+        .deposits_wait_since
+        .as_deref()
+        .and_then(|s| CivilDate::parse_ymd(s).ok());
+    delta > 0
+        && date <= today
+        && since.is_some_and(|s| date >= s)
+        && !cfg.cleared_transactions.iter().any(|k| k == key)
+}
+
+/// Deletes every one-off and every transfer, with the one-offs' cleared marks and dismissed
+/// reminders. Accounts and repeating rules stay, and so do the rules' cleared marks: without
+/// those, past paychecks would go back to waiting and drop out of the balances. Returns how many
+/// one-offs and transfers were deleted.
+pub fn delete_all_transactions(cfg: &mut FinanceConfig) -> (usize, usize) {
+    let counts = (cfg.one_off_items.len(), cfg.transfers.len());
+    cfg.one_off_items.clear();
+    cfg.transfers.clear();
+    // A key is date|account|label|amount, and a one-off's label starts with its tag.
+    let rule_key = |k: &String| {
+        let label = k.splitn(3, '|').nth(2).unwrap_or("");
+        !label.starts_with("[One-Off Deposit] ") && !label.starts_with("[One-Off Withdrawal] ")
+    };
+    cfg.cleared_transactions.retain(rule_key);
+    cfg.dismissed_reminders.retain(rule_key);
+    counts
+}
+
 /// Every date problem in the whole config, listed once per rule (not once per day). This is
 /// what the window's warning bar shows. It covers all rule types, one-off items, transfers
 /// (whose dates are matched exactly, so a bad one would otherwise never fire and nobody
