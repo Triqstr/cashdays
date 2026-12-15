@@ -296,8 +296,10 @@ pub const SECTIONS: &[Section] = &[
                 name: "Add up selected rows",
                 place: "Transactions",
                 text: "Drag across rows, or click one, to see the income, expenses and net of \
-                       the selection. Ctrl+click adds or removes a single row. Clear empties \
-                       the selection.",
+                       the selection. Hold the mouse near the top or bottom of the list while \
+                       dragging and it scrolls, faster the closer you are to the edge, so you can \
+                       select more rows than fit on the screen. Ctrl+click adds or removes a \
+                       single row. Clear empties the selection.",
             },
         ],
     },

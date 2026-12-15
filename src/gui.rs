@@ -161,7 +161,25 @@ fn day_cell(ui: &mut egui::Ui, date: CivilDate, width: f32, height: f32) {
     }
 }
 
-/// A transaction-table cell that can be clicked/dragged to select its row.
+/// How far to scroll the Transactions list in one frame while drag-selecting, for a pointer
+/// at height `y`. Inside the list, away from the edges: 0. Within two rows of the top edge,
+/// or above it: a positive step (scroll up); within two rows of the bottom edge, or below
+/// it: a negative step (scroll down). It starts at 3 rows a second and speeds up the closer
+/// the pointer gets to the edge, reaching 25 rows a second at the edge and beyond, so a
+/// maximized window (where the pointer can't go past the edge) still scrolls quickly.
+fn tx_drag_scroll_step(y: f32, clip: egui::Rect, row_h: f32, dt: f32) -> f32 {
+    let zone = 2.0 * row_h;
+    let rows_per_sec = |depth: f32| 3.0 + 22.0 * (depth / zone).clamp(0.0, 1.0);
+    let frame = dt.clamp(1.0 / 240.0, 0.1);
+    if y < clip.min.y + zone {
+        rows_per_sec(clip.min.y + zone - y) * row_h * frame
+    } else if y > clip.max.y - zone {
+        -rows_per_sec(y - (clip.max.y - zone)) * row_h * frame
+    } else {
+        0.0
+    }
+}
+
 fn tx_cell(ui: &mut egui::Ui, text: egui::RichText, selected: bool) -> egui::Response {
     let text = if selected {
         text.background_color(pal::highlight())
@@ -1948,7 +1966,7 @@ impl FinanceGuiApp {
         ui.horizontal(|ui| {
             if sel_count == 0 {
                 ui.label(
-                    "Drag across rows (or click one) to sum amounts. Ctrl+click adds/removes a row.",
+                    "Drag across rows (or click one) to sum amounts; drag to the top or bottom edge to scroll. Ctrl+click adds/removes a row.",
                 );
             } else {
                 ui.strong(format!("Selected: {sel_count}"));
@@ -1980,6 +1998,9 @@ impl FinanceGuiApp {
         let mut row_rects: Vec<egui::Rect> = Vec::new();
         let mut drag_started_idx: Option<usize> = None;
         let mut clicked: Option<(usize, bool)> = None;
+        // The visible part of the table body, for scrolling while drag-selecting.
+        let mut body_clip: Option<egui::Rect> = None;
+        let dragging = self.tx_drag_anchor.is_some();
 
         // Header is part of the table but stays fixed; only the body scrolls.
         let row_h = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body)) + 6.0;
@@ -2100,6 +2121,27 @@ impl FinanceGuiApp {
                         }
                     }
                 }
+
+                // While drag-selecting, holding the mouse near (or past) the top or bottom
+                // edge of the list scrolls it, faster the further out the pointer is.
+                let ui = body.ui_mut();
+                let clip = ui.clip_rect();
+                body_clip = Some(clip);
+                if dragging {
+                    let (pos, down, dt) = ui.input(|i| {
+                        (i.pointer.interact_pos(), i.pointer.primary_down(), i.stable_dt)
+                    });
+                    if let (Some(pos), true) = (pos, down) {
+                        let step = tx_drag_scroll_step(pos.y, clip, row_h, dt);
+                        if step != 0.0 {
+                            ui.scroll_with_delta_animation(
+                                egui::vec2(0.0, step),
+                                egui::style::ScrollAnimation::none(),
+                            );
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
             });
 
         // ── Apply click / drag selection ──
@@ -2127,7 +2169,12 @@ impl FinanceGuiApp {
         let (pointer_pos, primary_down) =
             ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down()));
         if primary_down {
-            if let (Some(anchor), Some(pos)) = (self.tx_drag_anchor, pointer_pos) {
+            if let (Some(anchor), Some(mut pos)) = (self.tx_drag_anchor, pointer_pos) {
+                // Above or below the list, select up to the row at its edge (the list
+                // scrolls to bring more rows in), not rows that are still out of sight.
+                if let Some(clip) = body_clip {
+                    pos.y = pos.y.clamp(clip.min.y + 1.0, (clip.max.y - 1.0).max(clip.min.y + 1.0));
+                }
                 if anchor < row_keys.len() && !row_rects.is_empty() {
                     let cur = if pos.y < row_rects[0].min.y {
                         0
@@ -5967,6 +6014,111 @@ mod v017_tests {
         let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_settings_tab);
         assert!(!texts.iter().any(|(t, _)| t.contains("Deposits wait")));
         println!("Settings has no checkbox for it");
+    }
+
+    #[test]
+    fn drag_select_scrolls_near_the_edges() {
+        let clip = egui::Rect::from_min_max(egui::pos2(0.0, 100.0), egui::pos2(800.0, 500.0));
+        let row_h = 24.0;
+        let dt = 1.0 / 60.0;
+        let cases = [
+            ("middle of the list", 300.0),
+            ("two rows above the bottom", 452.0),
+            ("one row above the bottom", 476.0),
+            ("at the bottom edge", 499.0),
+            ("well below the list", 700.0),
+            ("just inside the top edge", 110.0),
+            ("well above the list", -100.0),
+        ];
+        for (what, y) in cases {
+            let step = tx_drag_scroll_step(y, clip, row_h, dt);
+            println!("Pointer {what:<28} (y={y:>6}): scroll {step:>6.1} points this frame");
+        }
+        assert_eq!(tx_drag_scroll_step(300.0, clip, row_h, dt), 0.0);
+        assert_eq!(tx_drag_scroll_step(300.0, clip, row_h, dt), 0.0);
+        assert!(tx_drag_scroll_step(476.0, clip, row_h, dt) < 0.0, "down");
+        assert!(tx_drag_scroll_step(110.0, clip, row_h, dt) > 0.0, "up");
+        assert!(
+            tx_drag_scroll_step(499.0, clip, row_h, dt).abs()
+                > tx_drag_scroll_step(476.0, clip, row_h, dt).abs(),
+            "faster closer to the edge"
+        );
+        assert!(tx_drag_scroll_step(5000.0, clip, row_h, dt).abs() <= 25.0 * row_h * dt + 0.01, "capped");
+    }
+
+    #[test]
+    fn drag_selecting_on_transactions_scrolls_and_sums_every_row() {
+        // 60 one-off purchases, more than fit in a 500-point-tall window.
+        let mut cfg = FinanceConfig::default();
+        cfg.one_off_items.clear();
+        cfg.monthly_incomes.clear();
+        cfg.biweekly_incomes.clear();
+        cfg.fixed_payments.clear();
+        for n in 0..60 {
+            cfg.one_off_items.push(OneOffItem {
+                account_id: "main".into(),
+                name: format!("Kids {n:02}"),
+                amount: -1_000,
+                date: format!("2026-12-{:02}", 1 + n / 2),
+            });
+        }
+        let mut app = make_app(cfg);
+        app.tab = Tab::Transactions;
+        app.tx_from_buf = "2026-12-01".into();
+        app.tx_to_buf = "2026-12-31".into();
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let (w, h) = (W, 500.0);
+        // The table settles its column widths over the first frames.
+        for _ in 0..3 {
+            frame_wh(&ctx, &mut app, vec![], draw, w, h);
+        }
+        let texts = frame_wh(&ctx, &mut app, vec![], draw, w, h);
+        let visible = texts.iter().filter(|(t, r)| t.starts_with("Kids ") && r.max.y <= h).count();
+        println!("Window {h} tall: {visible} of 60 purchases visible at once");
+        assert!(visible < 40, "the list doesn't fit, so it has to scroll");
+
+        // Press on the first purchase and drag down to below the bottom of the window.
+        let first = find(&texts, "Kids 00");
+        let start = first.center();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame_wh(&ctx, &mut app, vec![egui::Event::PointerMoved(start)], draw, w, h);
+        frame_wh(&ctx, &mut app, vec![button(start, true)], draw, w, h);
+        for step in 1..=4 {
+            let p = egui::pos2(start.x, start.y + 10.0 * step as f32);
+            frame_wh(&ctx, &mut app, vec![egui::Event::PointerMoved(p)], draw, w, h);
+        }
+        // At the very bottom of the window, as with a maximized window.
+        let below = egui::pos2(start.x, h - 1.0);
+        let mut texts =
+            frame_wh(&ctx, &mut app, vec![egui::Event::PointerMoved(below)], draw, w, h);
+        let mut frames = 0;
+        // Hold the button there: the list scrolls down by itself.
+        while !has(&texts, "Kids 59") && frames < 600 {
+            texts = frame_wh(&ctx, &mut app, vec![], draw, w, h);
+            frames += 1;
+        }
+        let selected = app.tx_selected.len();
+        println!(
+            "Held the mouse at the bottom edge: scrolled to the last purchase in {frames} frames \
+             (~{:.1} s); {selected} rows selected",
+            frames as f32 / 60.0
+        );
+        assert!(has(&texts, "Kids 59"), "scrolled to the end");
+        // Keep holding a moment so the last row is selected too.
+        for _ in 0..30 {
+            frame_wh(&ctx, &mut app, vec![], draw, w, h);
+        }
+        frame_wh(&ctx, &mut app, vec![button(below, false)], draw, w, h);
+        let texts = frame_wh(&ctx, &mut app, vec![], draw, w, h);
+        println!("Released: {} rows selected; sum shown: {}", app.tx_selected.len(), has(&texts, "Expenses: -$600.00"));
+        assert_eq!(app.tx_selected.len(), 60, "every purchase selected");
+        assert!(has(&texts, "Expenses: -$600.00"));
     }
 
     #[test]
