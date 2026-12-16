@@ -28,7 +28,7 @@ struct Request {
     /// Days past today; nothing for the number saved in the file.
     days: Option<i64>,
     /// Transactions: "month" for this month, "all" from the Anchor Date, otherwise from 7 days
-    /// ago like the desktop.
+    /// ago like the desktop. A date for that one day. Calendar: the month, like "2026-12".
     range: Option<String>,
     /// Transactions: only those with this in their name.
     search: Option<String>,
@@ -155,6 +155,7 @@ fn answer(request: &str) -> Result<Value, String> {
         "oneoffs" => Ok(one_offs(&req, &cfg)),
         "transfers" => Ok(transfer_list(&req, &cfg)),
         "holdings" => Ok(holdings(&cfg, today)),
+        "month" => month(&req, &cfg, today),
         "backup" => backup(&cfg, today),
         "rules" => rule_list(&req, &cfg, today),
         "preview" => preview(&req, cfg, today),
@@ -176,6 +177,11 @@ fn transactions(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<
             CivilDate::new(today.year, today.month, days_in_month(today.year, today.month))?,
         ),
         Some("all") => (anchor, today.add_days(ahead)),
+        // One day, opened from the Calendar.
+        Some(day) if day.contains('-') => {
+            let day = CivilDate::parse_ymd(day)?;
+            (day, day)
+        }
         _ => (today.add_days(-7), today.add_days(ahead)),
     };
     let search = req.search.as_deref().unwrap_or("").trim().to_lowercase();
@@ -405,6 +411,73 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
     }
     let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     Ok(json!({ "text": text, "missing": missing }))
+}
+
+// ─── Calendar ───
+
+/// One month, day by day, like the desktop's Journal view: the bills, deposits and transfers of
+/// each day, then the end-of-day balance of each account they belong to. With an account chosen,
+/// only what belongs to it.
+fn month(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Value, String> {
+    let first = CivilDate::parse_ymd(&format!("{}-01", req.range.as_deref().unwrap_or("")))?;
+    let last = CivilDate::new(first.year, first.month, days_in_month(first.year, first.month))?;
+    let wanted = |id: &str| req.account.as_ref().is_none_or(|a| a == id);
+    let has = |id: &str| cfg.accounts.iter().any(|a| a.id == id);
+
+    let start = cfg.anchor_date.as_deref().and_then(|s| CivilDate::parse_ymd(s).ok()).unwrap_or(today);
+    let far = i64::from(last.to_days() - today.to_days()) > rules::DAYS_AHEAD_MAX;
+    let balances = if far || last < start {
+        Vec::new()
+    } else {
+        let days = last.to_days() - start.to_days();
+        // A bad date stops the balances; the page says so already.
+        project_total_balances(cfg, today, start, days.into()).unwrap_or_default()
+    };
+
+    let mut days = Vec::new();
+    for n in 0..=(last.to_days() - first.to_days()) {
+        let date = first.add_days(n);
+        let mut items = Vec::new();
+        let mut touched: Vec<&str> = Vec::new();
+        let found = keyed_items_on_date_lenient(cfg, date).0;
+        for (t, key) in found.iter().filter(|(t, _)| wanted(&t.account_id)) {
+            items.push(json!({
+                "name": plain(&t.item.label),
+                "account": account_name(cfg, &t.account_id),
+                "amount": t.item.delta,
+                "waiting": rules::deposit_is_waiting(cfg, date, today, t.item.delta, key),
+            }));
+            touched.push(&t.account_id);
+        }
+        for t in transfers_on_date(cfg, date) {
+            if !has(&t.from_account) || !has(&t.to_account) || !(wanted(&t.from_account) || wanted(&t.to_account)) {
+                continue;
+            }
+            let name = if t.name.trim().is_empty() { "Transfer" } else { t.name.trim() };
+            let out = req.account.as_ref() == Some(&t.from_account);
+            items.push(json!({
+                "name": name,
+                "account": format!("{} to {}", account_name(cfg, &t.from_account), account_name(cfg, &t.to_account)),
+                "amount": if out { -t.amount } else { t.amount },
+                "transfer": true,
+            }));
+            touched.extend([t.from_account.as_str(), t.to_account.as_str()]);
+        }
+        let ends: Vec<Value> = balances
+            .iter()
+            .find(|r| r.date == date)
+            .map(|r| {
+                cfg.accounts
+                    .iter()
+                    .zip(&r.account_balances)
+                    .filter(|(a, _)| wanted(&a.id) && touched.contains(&a.id.as_str()))
+                    .map(|(a, b)| json!({ "account": a.name, "balance": b }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        days.push(json!({ "date": date.fmt_ymd(), "today": date == today, "items": items, "ends": ends }));
+    }
+    Ok(json!({ "days": days, "threshold": cfg.low_balance_threshold, "far": far }))
 }
 
 // ─── Backups ───
@@ -1275,5 +1348,29 @@ mod tests {
         for bad in ["{ not json", r#"{"appointments":[]}"#, r#"{"version":999,"accounts":[]}"#] {
             assert!(ask("backup", bad, json!([]))["error"].is_string(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_calendar_lists_a_month_with_end_of_day_balances() {
+        let text = home(json!([bill("Rent", 100, 5)]), json!([]), &[]);
+        let t = json!({"name": "Rainy day", "from_account": "main", "to_account": "save", "amount": 25_000, "date": "2026-12-10"});
+        let text = act(&text, json!({"do": "transfer", "old": null, "item": t})).unwrap()["text"].as_str().unwrap().to_string();
+        let month = |account: Value, range: &str| -> Value {
+            let req = json!({"op": "month", "text": text, "today": "2026-12-15", "account": account, "range": range});
+            serde_json::from_str::<Value>(&run(&req.to_string())).unwrap()["result"].clone()
+        };
+        let all = month(Value::Null, "2026-12");
+        assert_eq!(all["days"].as_array().unwrap().len(), 31);
+        let tenth = &all["days"][9];
+        assert_eq!((&tenth["items"][0]["account"], &tenth["items"][0]["amount"]), (&json!("Main to Savings"), &json!(25_000)));
+        assert_eq!(tenth["ends"].as_array().unwrap().len(), 2, "both accounts end the day with a balance");
+        assert_eq!(all["days"][10]["ends"], json!([]), "nothing happened, so no balance");
+        let main = month(json!("main"), "2026-12");
+        assert_eq!(main["days"][9]["items"][0]["amount"], -25_000, "out of the account chosen");
+        assert_eq!(main["days"][9]["ends"].as_array().unwrap().len(), 1);
+        assert_eq!(main["days"][4]["items"][0]["name"], "Rent");
+        assert_eq!(month(Value::Null, "2028-02")["days"].as_array().unwrap().len(), 29, "a leap year");
+        assert_eq!(month(Value::Null, "2040-01")["far"], true);
+        assert_eq!(month(Value::Null, "2020-01")["days"][0]["ends"], json!([]), "none before the Anchor Date");
     }
 }

@@ -61,6 +61,11 @@ dialog input:not([type=radio]),dialog select{width:100%;min-width:0;min-height:4
 .split .fold{flex:1;min-width:0;border:0;padding:4px 0;color:var(--soft);font-weight:600;text-align:left}.fold:disabled{cursor:default}.fold span{font-weight:400;margin-left:.35em}
 .fold::before{content:"";flex:none;width:0;height:0;margin:0 9px 0 3px;border:5px solid transparent;border-left:7px solid var(--key);border-right:0}.fold[aria-expanded=true]::before{margin:0 7px 0 1px;border:5px solid transparent;border-top:7px solid var(--key);border-bottom:0}.fold:disabled::before{visibility:hidden}
 #bList{margin-top:10px;border-top:1px solid var(--line)}#bList:empty{display:none}#bList .o{padding:4px 0}#bMsg{font-weight:600}#bMsg.bad{color:var(--out)}#bRows{margin:6px 0;padding-left:1.2em}#bNote{color:var(--soft)}
+.cal{font-size:min(var(--size),17px);display:flex;gap:8px;align-items:center;padding:5px 10px;background:var(--bar)}.cal input{flex:1;min-width:0;min-height:40px;padding:4px 8px;background:var(--bg);border:1px solid var(--line);border-radius:6px;font-weight:600}.cal button:disabled{opacity:.4}#calBack,#calNext{font-size:1.3em;line-height:1;padding:0 14px}
+.grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-bottom:1px solid var(--line);padding:2px 6px 6px;gap:2px}.w7{text-align:center;font-size:min(.86em,16px);color:var(--soft);overflow:hidden}.w7.sun{color:var(--sun)}
+.sq{flex-direction:column;justify-content:center;gap:2px;min-height:40px;min-width:0;padding:2px 0;border-color:transparent;color:var(--ink)}.sq.sun{color:var(--sun)}.sq.now{background:var(--now);border-color:var(--key);font-weight:600}
+.dots{display:flex;gap:3px;height:6px}.dot{width:6px;height:6px;border-radius:3px;background:var(--soft)}.dot.out{background:var(--out)}.dot.in{background:var(--in)}
+.j{display:grid;grid-template-columns:3.9em minmax(0,1fr);gap:0 8px;align-items:start;width:100%;min-height:0;padding:4px 10px;border:0;border-bottom:1px solid var(--line);border-radius:0;color:var(--ink);text-align:left}.j.now{background:var(--now)}.j.now .d{font-weight:600}.jl{display:flex;justify-content:space-between;gap:8px}.jl.end{font-weight:600}.pair{display:flex;gap:8px}
 .o.over .n,.o.over .a{color:var(--soft)}
 .tick{display:flex;align-items:center;gap:8px;min-height:44px}dialog .tick input{width:22px;min-height:22px;height:22px;flex:none}
 details{margin:8px 0}summary{min-height:40px;display:flex;align-items:center;color:var(--key);cursor:pointer}summary::before{content:"+";width:1.2em}details[open] summary::before{content:"\2212"}summary span{white-space:pre}
@@ -105,7 +110,7 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
   <div id="rows"></div>
   <footer>
     <div id="status" role="status"><span id="said"></span><button id="retry" hidden>Try again</button></div>
-    <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button><button id="tabA">Agenda</button></nav>
+    <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button><button id="tabC">Calendar</button><button id="tabA">Agenda</button></nav>
   </footer>
 </main>
 <dialog id="form" aria-labelledby="fTitle">
@@ -227,7 +232,7 @@ const MONTH = ["January", "February", "March", "April", "May", "June", "July", "
 // `text` is what the file held when it was last read or saved. `waiting` holds what
 // was done here and isn't in the file yet, in order.
 let handle = null, lost = false, busy = false, writable = false, shown = "", tab = "B", fresh = new Set();
-const waiting = [], top_ = { B: 0, T: 0, A: 0 };
+const waiting = [], top_ = { B: 0, T: 0, C: 0, A: 0 };
 let tried = null, triedCount = 0;
 const say = (t, bad) => { $("said").textContent = t; $("status").className = bad ? "bad" : ""; $("retry").hidden = !bad || !waiting.length; foot(); };
 const clock = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -361,8 +366,8 @@ function draw() {
   $("info").textContent = where();
   for (const e of document.querySelectorAll(".forB")) e.hidden = tab !== "B";
   for (const e of document.querySelectorAll(".forT")) e.hidden = tab !== "T";
-  $("find").hidden = tab === "B";
-  for (const t of "BTA") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
+  $("find").hidden = tab === "B" || tab === "C";
+  for (const t of "BTCA") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
   const notes = [];
   if (r.reminder) {
     const bar = el("div", "note bill", "Bill reminder: " + r.reminder), acts = el("div", "acts"), see = el("button", "", "Transactions"), no = el("button", "", "Dismiss");
@@ -375,7 +380,7 @@ function draw() {
   for (const w of r.warnings) notes.push(el("div", "note low", w));
   if (broken) notes.push(el("div", "note low", "The balances can't be worked out until this is fixed: " + broken));
   const out = document.createDocumentFragment();
-  if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else { oneOffs(req, id === "", out); agenda(req, id === "", out); others(req, out); }
+  if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else if (tab === "C") calendar(req, id === "", out); else { oneOffs(req, id === "", out); agenda(req, id === "", out); others(req, out); }
   $("notes").replaceChildren(...notes);
   $("rows").replaceChildren(out);
   if (focus) for (const e of $("rows").querySelectorAll("input")) if (e.dataset.key === focus) e.focus({ preventScroll: true });
@@ -399,7 +404,13 @@ function balances(r, now, out) {
 }
 function transactions(req, all, out, notes) {
   const find = $("find").value.trim();
-  const rows = ask({ op: "transactions", ...req, range: view.range || null, search: find }).rows.filter(t => !view.hide || !t.cleared || fresh.has(t.key));
+  // A day opened from the Calendar shows everything on it, whatever is chosen under Options.
+  const rows = ask({ op: "transactions", ...req, range: oneDay || view.range || null, search: find }).rows.filter(t => oneDay || !view.hide || !t.cleared || fresh.has(t.key));
+  if (oneDay) {
+    const bar = el("div", "note split", weekday(oneDay) + ", " + long(oneDay)), acts = el("span", "pair"), back = el("button", "", "Calendar"), every = el("button", "", "All dates");
+    back.id = "dayBack"; back.onclick = () => $("tabC").click(); every.id = "dayAll"; every.onclick = () => $("tabT").click();
+    acts.append(back, every); bar.append(acts); notes.push(bar);
+  }
   if (find) {
     const sum = f => rows.reduce((n, t) => n + (f(t.amount) ? t.amount : 0), 0);
     notes.push(el("div", "note", rows.length + " match" + (rows.length === 1 ? "" : "es") + ". Withdrawals " + money(sum(a => a < 0)) + ", deposits +" + money(sum(a => a > 0)) + ", net " + money(sum(() => true))));
@@ -412,7 +423,52 @@ function transactions(req, all, out, notes) {
     line.append(c, day, el("div", "i n", t.name + (all ? " [" + t.account + "]" : "")), el("div", "a " + (t.amount < 0 ? "out" : "in"), (t.amount > 0 ? "+" : "") + money(t.amount)));
     out.append(line);
   }
-  if (!rows.length) out.append(el("div", "note", "No transactions to show."));
+  if (!rows.length) out.append(el("div", "note", oneDay ? "No bills or deposits on this day. Transfers are under Agenda." : "No transactions to show."));
+}
+// ─── Calendar ───
+// The month as squares, then the days that have something, each with its end-of-day balance.
+let month = null, oneDay = null;
+function showDay(date) { top_[tab] = scrollY; oneDay = date; $("find").value = ""; tab = "T"; again(); scrollTo(0, 0); }
+function calendar(req, all, out) {
+  const current = today().slice(0, 7); month = month || current;
+  const r = ask({ op: "month", ...req, range: month }), [y, m] = month.split("-").map(Number);
+  const go = to => { month = to; again(); }, step = n => { const at = y * 12 + m - 1 + n; go(String(Math.floor(at / 12)).padStart(4, "0") + "-" + two(at % 12 + 1)); };
+  const bar = el("div", "cal"), button = (id, t, label, f) => { const b = el("button", "", t); b.id = id; b.setAttribute("aria-label", label); b.onclick = () => { f(); $(id).focus({ preventScroll: true }); }; return b; };
+  const pick = el("input"); pick.type = "month"; pick.id = "calMonth"; pick.value = month; pick.min = "1900-01"; pick.max = "9998-12"; pick.setAttribute("aria-label", "Month");
+  pick.onchange = () => { if (pick.value && pick.checkValidity()) go(pick.value); else pick.value = month; };
+  const back = button("calBack", "\u2039", "Month before", () => step(-1)), next = button("calNext", "\u203a", "Next month", () => step(1)), now = button("calNow", "Today", "This month", () => go(current));
+  back.disabled = month <= pick.min; next.disabled = month >= pick.max;
+  bar.append(back, pick, next, now); out.append(bar);
+  const grid = el("div", "grid");
+  DAY.forEach((d, n) => grid.append(el("span", "w7" + (n ? "" : " sun"), d)));
+  const first = new Date(2000, 0, 1); first.setFullYear(y, m - 1, 1);
+  r.days.forEach((d, n) => {
+    const b = el("button", "sq" + (d.today ? " now" : ""), String(n + 1)), dots = el("span", "dots");
+    if (!n) b.style.gridColumnStart = first.getDay() + 1;
+    if ((first.getDay() + n) % 7 === 0) b.classList.add("sun");
+    if (d.items.some(i => i.transfer ? !all && i.amount < 0 : i.amount < 0)) dots.append(el("i", "dot out"));
+    if (d.items.some(i => i.transfer ? !all && i.amount > 0 : i.amount > 0)) dots.append(el("i", "dot in"));
+    if (all && d.items.some(i => i.transfer)) dots.append(el("i", "dot"));
+    b.append(dots); b.dataset.day = d.date;
+    b.setAttribute("aria-label", long(d.date) + (d.today ? ", today" : "") + ", " + (d.items.length ? d.items.length + " item" + (d.items.length > 1 ? "s" : "") : "nothing"));
+    b.onclick = () => showDay(d.date); grid.append(b);
+  });
+  out.append(grid);
+  for (const d of r.days) {
+    if (!d.items.length && !d.today) continue;
+    const wd = (first.getDay() + Number(d.date.slice(8)) - 1) % 7, line = el("button", "j" + (d.today ? " now" : "")), list = el("div", "js");
+    const row = (name, cls, text, bold) => { const l = el("div", "jl" + (bold ? " end" : "")); l.append(el("span", "i", name), el("span", "a " + cls, text)); list.append(l); };
+    for (const i of d.items) {
+      const plain_ = i.transfer && all;
+      row((i.transfer ? "Transfer: " + i.name + " (" + i.account + ")" : i.name + (all ? " [" + i.account + "]" : "")) + (i.waiting ? " (waiting to clear)" : ""), plain_ || i.waiting ? "" : i.amount < 0 ? "out" : "in", (i.amount > 0 && !plain_ ? "+" : "") + money(i.amount));
+    }
+    if (!d.items.length) row("Today, nothing scheduled", "", "");
+    for (const e of d.ends) row("End of day" + (all ? ", " + e.account : ""), e.balance < r.threshold ? "out" : "", money(e.balance), true);
+    line.dataset.day = d.date; line.append(el("div", "d" + (wd ? "" : " sun"), DAY[wd] + " " + Number(d.date.slice(8))), list); line.onclick = () => showDay(d.date);
+    out.append(line);
+  }
+  if (!r.days.some(d => d.items.length || d.today)) out.append(el("div", "note", "Nothing this month."));
+  if (r.far) out.append(el("div", "note", "End-of-day balances are shown up to 10 years ahead."));
 }
 function oneOffs(req, all, out) {
   const r = ask({ op: "oneoffs", ...req, search: $("find").value });
@@ -916,7 +972,7 @@ $("hide").onchange = () => { view.hide = $("hide").checked; fresh.clear(); keep(
 $("range").onchange = () => { view.range = $("range").value; keep(); again(); };
 $("find").oninput = again;
 $("retry").onclick = save;
-for (const t of "BTA") $("tab" + t).onclick = () => { if (t === tab) return; top_[tab] = scrollY; tab = t; again(); scrollTo(0, top_[t]); };
+for (const t of "BTCA") $("tab" + t).onclick = () => { if (t === tab && !oneDay) return; oneDay = null; top_[tab] = scrollY; tab = t; again(); scrollTo(0, top_[t]); };
 const size = n => { view.size = Math.max(12, Math.min(30, n)); document.documentElement.style.setProperty("--size", view.size + "px"); keep(); foot(); };
 $("small").onclick = () => size(view.size - 1); $("big").onclick = () => size(view.size + 1); size(view.size);
 setInterval(look, 5000);
