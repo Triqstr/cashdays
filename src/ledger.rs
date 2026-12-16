@@ -556,4 +556,105 @@ mod tests {
         let main = cfg.accounts[0].clone();
         assert!(project_account_balances(&cfg, &main, d(2026, 12, 1), d(2026, 12, 1), 10).is_err());
     }
+
+    /// Main $1,000 from Dec 1. Pay of $500 and Rent of $300 are due Jan 3; Rent is there twice.
+    fn january() -> FinanceConfig {
+        crate::rules::parse_config_text(
+            r#"{"version": 2, "anchor_date": "2026-12-01", "deposits_wait_since": "2026-12-01",
+                "accounts": [{"id": "main", "name": "Main", "starting_balance": 100000}],
+                "monthly_incomes": [{"account_id": "main", "name": "Pay", "amount": 50000, "day_of_month": 3, "from_date": "2027-01-01"}],
+                "fixed_payments": [{"account_id": "main", "name": "Rent", "amount": 30000, "day_of_month": 3, "from_date": "2027-01-01"},
+                                   {"account_id": "main", "name": "Rent", "amount": 30000, "day_of_month": 3, "from_date": "2027-01-01"}]}"#,
+            "p",
+        )
+        .unwrap()
+        .cfg
+    }
+
+    #[test]
+    fn cleared_early_counts_on_the_day_it_was_cleared() {
+        const PAY: &str = "2027-01-03|main|[Monthly Income] Pay|50000";
+        const RENT: &str = "2027-01-03|main|[Fixed Payment] Rent|-30000";
+        let dec31 = d(2026, 12, 31);
+        // The balances of Dec 30 to Jan 4, as they are seen on `today`.
+        let show = |what: &str, cfg: &FinanceConfig, today: CivilDate| -> Vec<Cents> {
+            let rows = project_account_balances(cfg, &cfg.accounts[0], today, d(2026, 12, 1), 34).unwrap();
+            let totals = project_total_balances(cfg, today, d(2026, 12, 1), 34).unwrap();
+            println!("{what}");
+            for (r, t) in rows[29..].iter().zip(&totals[29..]) {
+                println!("  {}  {:>8}  {}", r.date.fmt_ymd(), fmt_cents(r.ending_balance), r.notes.join("; "));
+                assert_eq!(r.ending_balance, t.account_balances[0], "All accounts agrees");
+            }
+            rows[29..].iter().map(|r| r.ending_balance).collect()
+        };
+        let mut cfg = january();
+        let plain = [100_000, 100_000, 100_000, 100_000, 90_000, 90_000];
+        assert_eq!(show("Nothing cleared", &cfg, dec31), plain);
+
+        crate::rules::set_cleared(&mut cfg, PAY, true, dec31);
+        assert_eq!(show("Pay cleared early, on Dec 31", &cfg, dec31), [100_000, 150_000, 150_000, 150_000, 90_000, 90_000]);
+        assert_eq!(show("The same, seen on Jan 4", &cfg, d(2027, 1, 4)), [100_000, 150_000, 150_000, 150_000, 90_000, 90_000], "not twice, and not waiting");
+
+        crate::rules::set_cleared(&mut cfg, RENT, true, dec31);
+        assert_eq!(show("And one of the two Rents", &cfg, dec31), [100_000, 120_000, 120_000, 120_000, 90_000, 90_000], "only one moves");
+        let text = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(crate::rules::parse_config_text(&text, "p").unwrap().cfg, cfg, "saved and loaded again");
+
+        crate::rules::set_cleared(&mut cfg, PAY, false, dec31);
+        crate::rules::set_cleared(&mut cfg, RENT, false, dec31);
+        assert_eq!(show("Both unticked", &cfg, dec31), plain);
+        assert_eq!(cfg, january(), "as if it never happened");
+
+        // On its date or later: as always, on its own date.
+        for today in [d(2027, 1, 3), d(2027, 1, 4)] {
+            crate::rules::set_cleared(&mut cfg, PAY, true, today);
+            assert_eq!(show("Pay cleared on its date or after", &cfg, today), plain);
+            assert!(cfg.cleared_early.is_empty());
+            crate::rules::set_cleared(&mut cfg, PAY, false, today);
+        }
+        // A mark from before this feature has no day, and stays on its own date.
+        cfg.cleared_transactions.push(PAY.into());
+        assert_eq!(show("An older mark", &cfg, dec31), plain);
+
+        // The bill is gone, or is skipped: the early payment goes with it.
+        let mut cfg = january();
+        crate::rules::set_cleared(&mut cfg, RENT, true, dec31);
+        cfg.fixed_payments.clear();
+        assert_eq!(show("Rent deleted", &cfg, dec31), [100_000, 100_000, 100_000, 100_000, 150_000, 150_000]);
+    }
+
+    /// Whatever is cleared early, the balance before that day and from its own date on stays
+    /// the same, and in between it differs by just that amount.
+    #[test]
+    fn clearing_early_never_loses_or_doubles_money() {
+        let mut tried = 0;
+        for shift in 0..40 {
+            let mut cfg = FinanceConfig::default();
+            cfg.anchor_date = Some("2026-12-01".into());
+            cfg.biweekly_incomes[0].start_date = d(2026, 12, 1).add_days(shift % 14).fmt_ymd();
+            let twin = cfg.fixed_payments[0].clone();
+            cfg.fixed_payments.push(twin);
+            let today = d(2026, 12, 2).add_days(shift);
+            let start = d(2026, 12, 1);
+            let all = |c: &FinanceConfig| -> Vec<Cents> {
+                project_account_balances(c, &c.accounts[0], today, start, 120).unwrap().iter().map(|r| r.ending_balance).collect()
+            };
+            let before = all(&cfg);
+            for n in 1..60 {
+                let due = today.add_days(n);
+                for (t, key) in crate::rules::keyed_items_on_date(&cfg, due).unwrap() {
+                    let mut c = cfg.clone();
+                    crate::rules::set_cleared(&mut c, &key, true, today);
+                    for (i, (a, b)) in before.iter().zip(all(&c)).enumerate() {
+                        let day = start.add_days(i as i64);
+                        let moved = if day >= today && day < due { t.item.delta } else { 0 };
+                        assert_eq!(b - a, moved, "{key} cleared {}, on {}", today.fmt_ymd(), day.fmt_ymd());
+                    }
+                    tried += 1;
+                }
+            }
+        }
+        println!("{tried} bills and deposits cleared early, 121 days checked for each");
+        assert!(tried > 300);
+    }
 }

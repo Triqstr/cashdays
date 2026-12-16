@@ -2194,14 +2194,15 @@ impl FinanceGuiApp {
                         row.col(|ui| {
                             ui.push_id(("tx_clear", idx, &key), |ui| {
                                 if ui.checkbox(&mut is_cleared, "").changed() {
+                                    crate::rules::set_cleared(&mut self.cfg, &key, is_cleared, self.today);
                                     if is_cleared {
-                                        if !self.cfg.cleared_transactions.contains(&key) {
-                                            self.cfg.cleared_transactions.push(key.clone());
+                                        if crate::rules::early_day(&self.cfg, &key).is_some() {
+                                            self.status_msg = format!(
+                                                "Cleared before its date ({date_str}), so it counts from today. Untick it to put it back."
+                                            );
                                         }
                                         // Keep the row on screen until "Hide cleared" is toggled.
                                         self.tx_keep_visible.insert(key.clone());
-                                    } else {
-                                        self.cfg.cleared_transactions.retain(|k| k != &key);
                                     }
                                     self.needs_save = true;
                                 }
@@ -2222,6 +2223,13 @@ impl FinanceGuiApp {
                             let mut desc = egui::RichText::new(clean);
                             if is_cleared {
                                 desc = desc.strikethrough();
+                            }
+                            if let Some(day) = crate::rules::early_day(&self.cfg, &key) {
+                                // Not struck through, so it's easy to read.
+                                desc = egui::RichText::new(format!(
+                                    "{clean} (cleared early, counts {})",
+                                    day.fmt_ymd()
+                                ));
                             }
                             r_desc = Some(tx_cell(ui, desc, is_sel));
                         });
@@ -2547,9 +2555,9 @@ impl FinanceGuiApp {
             // The accounts with something on this date, for the balances under it.
             let mut touched: Vec<String> = Vec::new();
             let mut items: Vec<JournalRow> = Vec::new();
-            for (t, key) in keyed_items_on_date_lenient(&self.cfg, dt).0 {
+            for crate::rules::DayItem { tagged: t, key, due } in crate::rules::day_items(&self.cfg, dt) {
                 let mut text = clean_label(&t.item.label).to_string();
-                if crate::rules::deposit_is_waiting(&self.cfg, dt, today, t.item.delta, &key) {
+                if due.is_none() && crate::rules::deposit_is_waiting(&self.cfg, dt, today, t.item.delta, &key) {
                     text.push_str(" (waiting to clear)");
                 }
                 items.push(JournalRow {
@@ -4651,6 +4659,7 @@ impl FinanceGuiApp {
                 ui.label("• Click a day on the Perpetual Calendar to see that day's bills and deposits on the Transactions tab.");
                 ui.label("• Perpetual Calendar > Journal view lists each date with its bills; Show empty dates adds the empty days. Under each date, End of day is the balance of every account with something that day.");
                 ui.label("• Hide Net on Daily Balances leaves out the Net column.");
+                ui.label("• Paid early: if a deposit or a bill goes through before its date, mark it cleared on the Transactions tab that day. It then counts from that day instead. Clear the check mark to put it back.");
                 ui.label("• Deposits wait until cleared: once a deposit's date comes, it counts only after you mark it cleared on the Transactions tab (then it counts on its own date). Until then Daily Balances lists it as \"waiting to clear\". Bills always count.");
                 ui.label("• In each Agenda section the New box is at the top and the newest rules are listed first.");
                 ui.label("• The Features tab explains everything Cashdays can do, with the newest features at the top.");
@@ -4903,6 +4912,7 @@ impl FinanceGuiApp {
                                 .map_or(false, |d| d < a);
                             !(is_oneoff && old)
                         });
+                        crate::rules::prune_cleared_early(&mut self.cfg);
                         self.status_msg = format!(
                             "Deleted {removed} one-off entries dated before {}",
                             a.fmt_ymd()
@@ -7715,6 +7725,49 @@ mod six_fixes_tests {
             frame(ctx, app, vec![], AGENDA);
         }
         frame(ctx, app, vec![], AGENDA)
+    }
+
+    #[test]
+    fn ticking_a_bill_or_deposit_early_counts_it_today() {
+        // Today is Dec 7.
+        let mut cfg = two_accounts();
+        cfg.yearly_payments.clear();
+        cfg.deposits_wait_since = Some("2026-12-01".into());
+        cfg.one_off_items = vec![oneoff("Pay", 50_000, "2026-12-11"), oneoff("Rent", -30_000, "2026-12-12")];
+        let mut app = make_app(cfg);
+        app.cal_year = 2026;
+        app.cal_month = 12;
+        let ctx = quiet_ctx();
+        let tx: Draw = FinanceGuiApp::draw_transactions_tab;
+        let on = |app: &FinanceGuiApp, day: u32| {
+            let rows = project_total_balances(&app.cfg, app.today, app.anchor_start(), 30).unwrap();
+            rows[day as usize - 1].account_balances[0]
+        };
+        let tick = |app: &mut FinanceGuiApp, date: &str| {
+            let row = find(&frame(&ctx, app, vec![], tx), date);
+            let boxes = find(&frame(&ctx, app, vec![], tx), "Cleared");
+            click(&ctx, app, egui::pos2(boxes.min.x + 8.0, row.center().y), tx);
+            let texts = frame(&ctx, app, vec![], tx);
+            println!("ticked {date}: {}", app.status_msg);
+            texts.into_iter().map(|(t, _)| t).collect::<Vec<_>>()
+        };
+        assert_eq!((on(&app, 7), on(&app, 11), on(&app, 12)), (100_000, 150_000, 120_000));
+        let texts = tick(&mut app, "2026-12-11");
+        assert!(texts.iter().any(|t| t == "Pay (cleared early, counts 2026-12-07)"), "{texts:?}");
+        assert!(app.status_msg.contains("it counts from today"));
+        assert_eq!((on(&app, 6), on(&app, 7), on(&app, 11), on(&app, 12)), (100_000, 150_000, 150_000, 120_000));
+        tick(&mut app, "2026-12-12");
+        assert_eq!((on(&app, 7), on(&app, 11), on(&app, 12)), (120_000, 120_000, 120_000), "a bill the same way");
+
+        app.cfg.calendar_journal = true;
+        let texts: Vec<String> = frame_wh(&ctx, &mut app, vec![], FinanceGuiApp::draw_calendar_tab, 1200.0, 2000.0).into_iter().map(|(t, _)| t).collect();
+        assert!(texts.iter().any(|t| t == "Pay (early, due 2026-12-11)"), "{texts:?}");
+        assert_eq!(texts.iter().filter(|t| t.starts_with("Pay")).count(), 1, "on one day only");
+
+        tick(&mut app, "2026-12-11");
+        tick(&mut app, "2026-12-12");
+        assert_eq!((on(&app, 7), on(&app, 11), on(&app, 12)), (100_000, 150_000, 120_000), "unticked: back on their dates");
+        assert!(app.cfg.cleared_early.is_empty());
     }
 
     #[test]
