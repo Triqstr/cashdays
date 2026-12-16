@@ -4122,46 +4122,12 @@ impl FinanceGuiApp {
                             &mut item.to_date,
                             &mut self.needs_save,
                         );
-                        ui.horizontal(|ui| {
-                            ui.label("  Skips:");
-                            if item.skip_dates.is_empty() {
-                                ui.label("(none)");
-                            }
-                            let mut rs: Option<usize> = None;
-                            for (si, sd) in item.skip_dates.iter().enumerate() {
-                                ui.push_id(("skip", si), |ui| {
-                                    ui.label(sd);
-                                    if ui.small_button("x").clicked() {
-                                        rs = Some(si);
-                                    }
-                                });
-                            }
-                            if let Some(si) = rs {
-                                item.skip_dates.remove(si);
-                                self.needs_save = true;
-                            }
-                            let sid = ui.make_persistent_id(("new_skip", &item.name));
-                            let mut buf = ui
-                                .memory(|m| m.data.get_temp::<String>(sid).unwrap_or_default());
-                            ui.add(
-                                egui::TextEdit::singleline(&mut buf)
-                                    .desired_width(80.0)
-                                    .hint_text("YYYY-MM-DD"),
-                            );
-                            if ui.small_button("+ Skip").clicked() {
-                                if let Ok(d) = CivilDate::parse_ymd(buf.trim()) {
-                                    let f = d.fmt_ymd();
-                                    if !item.skip_dates.contains(&f) {
-                                        item.skip_dates.push(f);
-                                        self.needs_save = true;
-                                    }
-                                    buf.clear();
-                                } else {
-                                    self.status_msg = "Invalid skip date".to_string();
-                                }
-                            }
-                            ui.memory_mut(|m| m.data.insert_temp(sid, buf));
-                        });
+                        Self::skips_row(
+                            ui,
+                            &mut item.skip_dates,
+                            &mut self.needs_save,
+                            &mut self.status_msg,
+                        );
                     });
                 }
                 if let Some(idx) = remove_idx {
@@ -4202,6 +4168,7 @@ impl FinanceGuiApp {
                                 day: self.new_yearly_day,
                                 from_date: f,
                                 to_date: t,
+                                skip_dates: Vec::new(),
                             });
                             self.save_config();
                         }
@@ -4248,6 +4215,12 @@ impl FinanceGuiApp {
                             &mut item.to_date,
                             &mut self.needs_save,
                         );
+                        Self::skips_row(
+                            ui,
+                            &mut item.skip_dates,
+                            &mut self.needs_save,
+                            &mut self.status_msg,
+                        );
                     });
                 }
                 if let Some(idx) = remove_idx {
@@ -4290,6 +4263,7 @@ impl FinanceGuiApp {
                                 day: self.new_semiannual_day.clamp(1, 31),
                                 from_date: f,
                                 to_date: t,
+                                skip_dates: Vec::new(),
                             });
                             self.save_config();
                         }
@@ -4336,6 +4310,12 @@ impl FinanceGuiApp {
                             &mut item.to_date,
                             &mut self.needs_save,
                         );
+                        Self::skips_row(
+                            ui,
+                            &mut item.skip_dates,
+                            &mut self.needs_save,
+                            &mut self.status_msg,
+                        );
                     });
                 }
                 if let Some(idx) = remove_idx {
@@ -4378,6 +4358,7 @@ impl FinanceGuiApp {
                                 day: self.new_quarterly_day.clamp(1, 31),
                                 from_date: f,
                                 to_date: t,
+                                skip_dates: Vec::new(),
                             });
                             self.save_config();
                         }
@@ -4423,6 +4404,12 @@ impl FinanceGuiApp {
                             &mut item.from_date,
                             &mut item.to_date,
                             &mut self.needs_save,
+                        );
+                        Self::skips_row(
+                            ui,
+                            &mut item.skip_dates,
+                            &mut self.needs_save,
+                            &mut self.status_msg,
                         );
                     });
                 }
@@ -4552,6 +4539,7 @@ impl FinanceGuiApp {
                                     start_date: d,
                                     from_date: f,
                                     to_date: t,
+                                    skip_dates: Vec::new(),
                                 });
                                 self.save_config();
                             }
@@ -4598,6 +4586,12 @@ impl FinanceGuiApp {
                             &mut item.to_date,
                             &mut self.needs_save,
                         );
+                        Self::skips_row(
+                            ui,
+                            &mut item.skip_dates,
+                            &mut self.needs_save,
+                            &mut self.status_msg,
+                        );
                     });
                 }
                 if let Some(idx) = remove_idx {
@@ -4632,6 +4626,7 @@ impl FinanceGuiApp {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Effective Dates (From / To)").strong());
                 ui.label("Enter a start date for a bill in From and an end date in To. Use for COLA updates, rent increases, subscriptions.");
+                ui.label("To leave out one payment of any bill, type its due date beside Skips and click + Skip. Click x to put it back.");
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Multiple Accounts").strong());
                 ui.label("Each rule (transaction whether One-Off, Fixed Payments or whichever) has an Account dropdown. Switch accounts per row, or use the top-of-tab 'Adding new rules to' selector.");
@@ -5133,6 +5128,54 @@ impl FinanceGuiApp {
                 *needs_save = true;
             }
             Self::date_note(ui, &ts, false);
+        });
+    }
+
+    /// The dates on which a bill is skipped, with a box to add one.
+    fn skips_row(
+        ui: &mut egui::Ui,
+        skip_dates: &mut Vec<String>,
+        needs_save: &mut bool,
+        status_msg: &mut String,
+    ) {
+        ui.horizontal(|ui| {
+            ui.label("  Skips:");
+            if skip_dates.is_empty() {
+                ui.label("(none)");
+            }
+            let mut remove: Option<usize> = None;
+            for (i, date) in skip_dates.iter().enumerate() {
+                ui.push_id(("skip", i), |ui| {
+                    ui.label(date);
+                    if ui.small_button("x").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                skip_dates.remove(i);
+                *needs_save = true;
+            }
+            let id = ui.make_persistent_id("new_skip");
+            let mut buf = ui.memory(|m| m.data.get_temp::<String>(id).unwrap_or_default());
+            ui.add(
+                egui::TextEdit::singleline(&mut buf)
+                    .desired_width(80.0)
+                    .hint_text("YYYY-MM-DD"),
+            );
+            if ui.small_button("+ Skip").clicked() {
+                if let Ok(d) = CivilDate::parse_ymd(buf.trim()) {
+                    let date = d.fmt_ymd();
+                    if !skip_dates.contains(&date) {
+                        skip_dates.push(date);
+                        *needs_save = true;
+                    }
+                    buf.clear();
+                } else {
+                    *status_msg = "Invalid skip date".to_string();
+                }
+            }
+            ui.memory_mut(|m| m.data.insert_temp(id, buf));
         });
     }
 
@@ -6973,6 +7016,7 @@ mod v017_tests {
                 start_date: "2026-12-04".into(),
                 from_date: None,
                 to_date: None,
+                skip_dates: Vec::new(),
             });
         }
         let mut app = make_app(cfg);
@@ -7584,6 +7628,41 @@ mod six_fixes_tests {
             frame(ctx, app, vec![], AGENDA);
         }
         frame(ctx, app, vec![], AGENDA)
+    }
+
+    #[test]
+    fn every_bill_section_can_skip_a_date() {
+        for (section, kind) in [
+            ("Fixed Payments (Monthly Bills)", "fixed_payments"),
+            ("Yearly Payments", "yearly_payments"),
+            ("Semiannual Payments (Twice a Year)", "semiannual_payments"),
+            ("Quarterly Payments", "quarterly_payments"),
+            ("Biweekly Payments", "biweekly_payments"),
+        ] {
+            let ctx = quiet_ctx();
+            let mut value = serde_json::to_value(two_accounts()).unwrap();
+            for list in ["fixed_payments", "yearly_payments", "semiannual_payments", "quarterly_payments", "biweekly_payments"] {
+                value[list] = serde_json::json!([]);
+            }
+            let account = value["accounts"][0]["id"].clone();
+            value[kind] = serde_json::json!([{ "account_id": account, "name": "Bill", "amount": 500, "day_of_month": 10,
+                "month": 2, "day": 10, "start_month": 2, "start_date": "2027-01-27" }]);
+            let mut app = make_app(serde_json::from_value(value).unwrap());
+            let texts = open(&ctx, &mut app, section);
+            let button = find(&texts, "+ Skip").center();
+            let entry = egui::pos2(find(&texts, "+ Skip").min.x - 40.0, button.y);
+            click(&ctx, &mut app, entry, AGENDA);
+            frame(&ctx, &mut app, vec![egui::Event::Text("2027-2-10".into())], AGENDA);
+            click(&ctx, &mut app, button, AGENDA);
+            let saved = serde_json::to_value(&app.cfg).unwrap()[kind][0]["skip_dates"].clone();
+            println!("{section}: skips {saved}");
+            assert_eq!(saved, serde_json::json!(["2027-02-10"]), "{section}");
+            let texts = frame(&ctx, &mut app, vec![], AGENDA);
+            let shown = find(&texts, "2027-02-10");
+            let x = texts.iter().find(|(t, r)| t == "x" && (r.center().y - shown.center().y).abs() < 6.0).expect("an x beside it").1.center();
+            click(&ctx, &mut app, x, AGENDA);
+            assert!(serde_json::to_value(&app.cfg).unwrap()[kind][0]["skip_dates"].as_array().is_none_or(Vec::is_empty), "{section}: x puts it back");
+        }
     }
 
     #[test]

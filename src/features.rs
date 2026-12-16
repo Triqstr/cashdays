@@ -6,7 +6,7 @@
 //! list the new things in `NEW_FEATURES`.
 
 /// The release whose new features are listed at the top of the tab.
-pub const NEW_IN_VERSION: &str = "0.1.8";
+pub const NEW_IN_VERSION: &str = "0.1.9";
 
 pub struct Feature {
     pub name: &'static str,
@@ -21,13 +21,21 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[MARKS_FOLLOW, LOADS_CHANGES];
+pub const NEW_FEATURES: &[Feature] = &[SKIP_ANY];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
     place: "Features tab",
     text: "This page. What is new in the latest release is at the top, followed by everything \
            Cashdays can do, grouped by tab.",
+};
+
+const SKIP_ANY: Feature = Feature {
+    name: "Skip a bill once",
+    place: "Agenda > any kind of bill > Skips",
+    text: "Works for monthly, yearly, twice-a-year, quarterly and every-two-weeks bills. Type the \
+           due date of one payment and click + Skip. Only that payment is skipped; click x to \
+           undo.",
 };
 
 const MARKS_FOLLOW: Feature = Feature {
@@ -402,12 +410,7 @@ pub const SECTIONS: &[Section] = &[
                        them. Useful for raises and cost-of-living increases, rent changes and \
                        subscriptions that end.",
             },
-            Feature {
-                name: "Skip a bill once",
-                place: "Agenda > Fixed Payments > Skips",
-                text: "Type the date of one payment to skip and click + Skip. Only that month is \
-                       skipped; click x to undo.",
-            },
+            SKIP_ANY,
             Feature {
                 name: "Date checks",
                 place: "Agenda, and an orange bar on every tab",
