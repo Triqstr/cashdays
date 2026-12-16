@@ -155,6 +155,7 @@ fn answer(request: &str) -> Result<Value, String> {
         "oneoffs" => Ok(one_offs(&req, &cfg)),
         "transfers" => Ok(transfer_list(&req, &cfg)),
         "holdings" => Ok(holdings(&cfg, today)),
+        "backup" => backup(&cfg, today),
         "rules" => rule_list(&req, &cfg, today),
         "preview" => preview(&req, cfg, today),
         "change" => change(&req, cfg, today),
@@ -404,6 +405,22 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
     }
     let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     Ok(json!({ "text": text, "missing": missing }))
+}
+
+// ─── Backups ───
+
+/// What restoring this file would put back: the text to save, written the way the desktop
+/// restores one (an old file is brought up to date), and its accounts with today's balances.
+fn backup(cfg: &FinanceConfig, today: CivilDate) -> Result<Value, String> {
+    let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    let balances = balances_today(cfg, today);
+    let accounts: Vec<Value> = cfg
+        .accounts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| json!({ "id": a.id, "name": a.name, "balance": balances.as_ref().map(|b| b[i]) }))
+        .collect();
+    Ok(json!({ "text": text, "accounts": accounts }))
 }
 
 // ─── Transfers and accounts ───
@@ -1245,5 +1262,18 @@ mod tests {
         let w = file_of(&act(&v.to_string(), json!({"do": "removeaccount", "id": "creditcard"})).unwrap());
         assert_eq!(w["accounts"].as_array().unwrap().len(), 3);
         assert_eq!(w["fixed_payments"], v["fixed_payments"]);
+    }
+
+    #[test]
+    fn a_backup_is_checked_and_brought_up_to_date_before_restoring() {
+        // From before whole cents: money written as dollars.
+        let old = r#"{"accounts":[{"id":"main","name":"Main","starting_balance":250.5}]}"#;
+        let got = ask("backup", old, json!([]))["result"].clone();
+        assert_eq!(got["accounts"][0], json!({"id": "main", "name": "Main", "balance": 25_050}));
+        let again = ask("backup", got["text"].as_str().unwrap(), json!([]))["result"].clone();
+        assert_eq!(got, again, "restoring it twice changes nothing more");
+        for bad in ["{ not json", r#"{"appointments":[]}"#, r#"{"version":999,"accounts":[]}"#] {
+            assert!(ask("backup", bad, json!([]))["error"].is_string(), "{bad}");
+        }
     }
 }

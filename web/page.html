@@ -54,6 +54,9 @@ dialog input:not([type=radio]),dialog select{width:100%;min-width:0;min-height:4
 .acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}#fDelete,#rDelete,#mDelete,#aDelete{margin-left:auto}#fMsg,#rMsg,#mMsg,#aMsg{color:var(--out);font-weight:600}#fNote,#mNote,#aNote{color:var(--soft)}
 .bill .acts{margin-top:6px}.bill button{min-height:38px;border-color:currentColor;color:inherit}
 .split{display:flex;justify-content:space-between;align-items:center}.split button{min-height:38px;padding:4px 10px}
+.split .fold{flex:1;min-width:0;border:0;padding:4px 0;color:var(--soft);font-weight:600;text-align:left}.fold:disabled{cursor:default}.fold span{font-weight:400;margin-left:.35em}
+.fold::before{content:"";flex:none;width:0;height:0;margin:0 9px 0 3px;border:5px solid transparent;border-left:7px solid var(--key);border-right:0}.fold[aria-expanded=true]::before{margin:0 7px 0 1px;border:5px solid transparent;border-top:7px solid var(--key);border-bottom:0}.fold:disabled::before{visibility:hidden}
+#bList{margin-top:10px;border-top:1px solid var(--line)}#bList:empty{display:none}#bList .o{padding:4px 0}#bMsg{font-weight:600}#bMsg.bad{color:var(--out)}#bRows{margin:6px 0;padding-left:1.2em}#bNote{color:var(--soft)}
 .o.over .n,.o.over .a{color:var(--soft)}
 .tick{display:flex;align-items:center;gap:8px;min-height:44px}dialog .tick input{width:22px;min-height:22px;height:22px;flex:none}
 details{margin:8px 0}summary{min-height:40px;display:flex;align-items:center;color:var(--key);cursor:pointer}summary::before{content:"+";width:1.2em}details[open] summary::before{content:"\2212"}summary span{white-space:pre}
@@ -71,6 +74,7 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
   <h1>Cashdays</h1>
   <p id="again" hidden><button id="reopen">Open my file</button></p>
   <p id="mend" hidden><button id="restore">Put back the last good copy</button></p>
+  <p id="rescue" hidden><button id="rescueGo">Restore a backup</button></p>
   <p><button class="choose">Choose the folder with your data</button></p>
   <p>Pick the synced folder that holds finance_config.json. You can also <button class="single link">choose a single file</button>, but syncing can break that.</p>
   <p id="msg" role="alert"></p>
@@ -87,6 +91,7 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
       <label class="forT"><input type="checkbox" id="hide"> Hide cleared</label>
       <input type="search" id="find" placeholder="Search" aria-label="Search">
       <span><button id="small" aria-label="Smaller text">A-</button> <button id="big" aria-label="Larger text">A+</button></span>
+      <button id="backups">Backups</button>
       <button class="choose">Choose the folder</button>
       <span id="info"></span>
     </div>
@@ -95,7 +100,7 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
   <div id="rows"></div>
   <footer>
     <div id="status" role="status"><span id="said"></span><button id="retry" hidden>Try again</button></div>
-    <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button><button id="tabO">One-offs</button><button id="tabA">Agenda</button></nav>
+    <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button><button id="tabA">Agenda</button></nav>
   </footer>
 </main>
 <dialog id="form" aria-labelledby="fTitle">
@@ -171,6 +176,20 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
     <div id="aSure" class="acts"><span id="aAsk"></span><button type="button" id="aYes" class="del">Yes, remove it</button><button type="button" id="aNo">No</button></div>
   </form>
 </dialog>
+<dialog id="bform" aria-labelledby="bTitle">
+  <h1 id="bTitle" tabindex="-1"></h1>
+  <div id="bMain">
+    <p id="bNote"></p>
+    <div class="acts"><button id="bNow" class="main">Back up now</button><button id="bSave">Save a copy to Downloads</button><button id="bFile">Restore from a file</button></div>
+    <p id="bMsg" role="status"></p>
+    <div id="bList"></div>
+    <div class="acts"><button id="bClose">Close</button></div>
+  </div>
+  <div id="bSure" hidden>
+    <p id="bAsk"></p><ul id="bRows"></ul><p id="bKeep"></p>
+    <div class="acts"><button id="bYes" class="main">Restore it</button><button id="bNo">Back</button></div>
+  </div>
+</dialog>
 <script>
 "use strict";
 const WASM = "@@WASM@@";
@@ -203,7 +222,7 @@ const MONTH = ["January", "February", "March", "April", "May", "June", "July", "
 // `text` is what the file held when it was last read or saved. `waiting` holds what
 // was done here and isn't in the file yet, in order.
 let handle = null, lost = false, busy = false, writable = false, shown = "", tab = "B", fresh = new Set();
-const waiting = [], top_ = { B: 0, T: 0, O: 0, A: 0 };
+const waiting = [], top_ = { B: 0, T: 0, A: 0 };
 let tried = null, triedCount = 0;
 const say = (t, bad) => { $("said").textContent = t; $("status").className = bad ? "bad" : ""; $("retry").hidden = !bad || !waiting.length; foot(); };
 const clock = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -338,7 +357,7 @@ function draw() {
   for (const e of document.querySelectorAll(".forB")) e.hidden = tab !== "B";
   for (const e of document.querySelectorAll(".forT")) e.hidden = tab !== "T";
   $("find").hidden = tab === "B";
-  for (const t of "BTOA") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
+  for (const t of "BTA") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
   const notes = [];
   if (r.reminder) {
     const bar = el("div", "note bill", "Bill reminder: " + r.reminder), acts = el("div", "acts"), see = el("button", "", "Transactions"), no = el("button", "", "Dismiss");
@@ -351,7 +370,7 @@ function draw() {
   for (const w of r.warnings) notes.push(el("div", "note low", w));
   if (broken) notes.push(el("div", "note low", "The balances can't be worked out until this is fixed: " + broken));
   const out = document.createDocumentFragment();
-  if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else if (tab === "O") oneOffs(req, id === "", out); else { agenda(req, id === "", out); others(req, out); }
+  if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else { oneOffs(req, id === "", out); agenda(req, id === "", out); others(req, out); }
   $("notes").replaceChildren(...notes);
   $("rows").replaceChildren(out);
   if (focus) for (const e of $("rows").querySelectorAll("input")) if (e.dataset.key === focus) e.focus({ preventScroll: true });
@@ -392,8 +411,7 @@ function transactions(req, all, out, notes) {
 }
 function oneOffs(req, all, out) {
   const r = ask({ op: "oneoffs", ...req, search: $("find").value });
-  const add = el("button", "main", "+ Add a one-off"); add.id = "add"; add.onclick = () => form(null, r.anchor);
-  const bar = el("div", "note"); bar.append(add); out.append(bar);
+  if (!section(out, "One-offs", r.rows.length, "+ Add a one-off", "add", () => form(null, r.anchor))) return;
   const year = new Date().getFullYear();
   for (const o of r.rows) {
     const line = el("button", "o" + (o.cleared ? " done" : "")), when = el("div", "d");
@@ -483,9 +501,8 @@ const WED = birth => birth <= 10 ? "2nd" : birth <= 20 ? "3rd" : "4th";
 function agenda(req, all, out) {
   const rows = ask({ op: "rules", ...req, search: $("find").value });
   for (const bill of [1, 0]) {
-    const head = el("h2", "split", bill ? "Bills" : "Income"), add = el("button", "", bill ? "+ Add a bill" : "+ Add income");
-    add.id = bill ? "addBill" : "addPay"; add.onclick = () => ruleForm(bill, null); head.append(add); out.append(head);
     const part = rows.filter(o => !!KIND[o.kind].bill === !!bill);
+    if (!section(out, bill ? "Bills" : "Income", part.length, bill ? "+ Add a bill" : "+ Add income", bill ? "addBill" : "addPay", () => ruleForm(bill, null))) continue;
     for (const o of part) {
       const line = el("button", "o" + (o.ended ? " over" : "")), mid = el("div", "i"), i = o.item;
       let when; try { when = KIND[o.kind].when(i); } catch (e) { when = KIND[o.kind].name; }
@@ -597,25 +614,33 @@ $("rform").addEventListener("input", () => { $("rMsg").textContent = ""; if (ask
 $("rSkipAdd").onclick = () => { const d = $("rSkip").value; if (d && !skips.includes(d)) skips = [...skips, d].sort(); $("rSkip").value = ""; boxes(); };
 
 // ─── Transfers and accounts, at the end of the Agenda ───
-function section(out, title, label, id, act) {
-  const head = el("h2", "split", title);
-  if (label) { const b = el("button", "", label); b.id = id; b.onclick = act; head.append(b); }
+// A heading that opens and closes its part of the Agenda. Closed ones are remembered on this
+// phone. A search opens them all, so nothing found stays out of sight.
+function section(out, title, count, label, id, act) {
+  const searching = !!$("find").value.trim(), open = searching || !(view.closed || []).includes(title);
+  const head = el("h2", "split"), fold = el("button", "fold", title + " "); fold.append(el("span", "", "(" + count + ")"));
+  const set = on => { view.closed = (view.closed || []).filter(t => t !== title); if (!on) view.closed.push(title); keep(); draw(); };
+  fold.id = "fold" + title; fold.setAttribute("aria-expanded", open); fold.disabled = searching;
+  fold.onclick = () => { set(!open); $(fold.id).focus({ preventScroll: true }); };
+  head.append(fold);
+  if (label) { const b = el("button", "", label); b.id = id; b.onclick = () => { if (!open) set(true); act(); }; head.append(b); }
   out.append(head);
+  return open;
 }
 function others(req, out) {
   const id = req.account, t = ask({ op: "transfers", ...req, search: $("find").value }), h = ask({ op: "holdings", ...req });
   const enough = h.rows.length > 1;
-  section(out, "Transfers", enough && "+ Add a transfer", "addMove", () => moveForm(null, t.anchor));
-  for (const o of t.rows) {
+  const moves = section(out, "Transfers", t.rows.length, enough && "+ Add a transfer", "addMove", () => moveForm(null, t.anchor));
+  if (moves) for (const o of t.rows) {
     const line = el("button", "o"), mid = el("div", "i"), out_ = o.item.from_account === id, i = o.item;
     mid.append(el("div", "n", i.name), el("div", "d", (o.date ? weekday(o.date) + ", " + long(o.date) : "Bad date") + ". " + o.from + " to " + o.to));
     line.append(mid, el("div", "a " + (id ? out_ ? "out" : "in" : ""), (id ? out_ ? "-" : "+" : "") + money(i.amount)));
     line.onclick = () => moveForm(i, t.anchor);
     out.append(line);
   }
-  if (!t.rows.length) out.append(el("div", "note", !enough ? "Add a second account to move money between them." : $("find").value.trim() ? "Nothing matches your search." : "No transfers" + (id ? " in this account." : ".")));
+  if (moves && !t.rows.length) out.append(el("div", "note", !enough ? "Add a second account to move money between them." : $("find").value.trim() ? "Nothing matches your search." : "No transfers" + (id ? " in this account." : ".")));
   if ($("find").value.trim()) return;
-  section(out, "Accounts, with today's balance", "+ Add an account", "addAcct", () => acctForm(null, h.anchor));
+  if (!section(out, "Accounts", h.rows.length, "+ Add an account", "addAcct", () => acctForm(null, h.anchor))) return;
   for (const a of h.rows) {
     const line = el("button", "o"), mid = el("div", "i"); mid.append(el("div", "n", a.name));
     line.append(mid, el("div", "a " + (a.balance < 0 ? "out" : ""), a.balance === null ? "" : money(a.balance)));
@@ -684,6 +709,132 @@ $("aDelete").onclick = () => { $("aAsk").textContent = "Remove " + holding.name 
 $("aNo").onclick = () => { $("aSure").hidden = true; $("aDelete").hidden = false; };
 $("aYes").onclick = () => finish("aform", "aMsg", { do: "removeaccount", id: holding.id });
 
+// ─── Backups ───
+// Copies in a "backups" folder next to the data file, named and restored as on the desktop.
+const stamp = () => { const d = new Date(); return today() + "_" + two(d.getHours()) + two(d.getMinutes()); };
+const folder = () => handle && handle.kind === "directory";
+async function backUp(t, why) {
+  const dir = await handle.getDirectoryHandle("backups", { create: true }), base = "finance_config-" + stamp() + (why ? "-" + why : "");
+  let file = base + ".json";
+  for (let n = 2; ; n++) {   // never over an earlier one
+    try { await dir.getFileHandle(file); } catch (e) { if (e.name === "NotFoundError") break; throw e; }
+    file = base + "-" + n + ".json";
+  }
+  const f = await dir.getFileHandle(file, { create: true });
+  try {
+    const w = await f.createWritable(); await w.write(t); await w.close();
+    if (await (await f.getFile()).text() !== t) throw new Error("the copy didn't match");
+  } catch (e) { await dir.removeEntry(file).catch(() => {}); throw e; }
+  return file;
+}
+async function backupList() {
+  const list = []; let dir;
+  try { dir = await handle.getDirectoryHandle("backups"); } catch (e) { if (e.name === "NotFoundError") return list; throw e; }
+  for await (const [n, h] of dir.entries()) if (h.kind === "file" && n.endsWith(".json") && !n.includes(".tmp-")) try { const f = await h.getFile(); list.push({ name: n, h, at: f.lastModified }); } catch (e) {}
+  return list.sort((a, b) => b.at - a.at || (a.name < b.name ? 1 : -1));
+}
+function backupName(n) {
+  const m = /^finance_config-(\d{4}-\d\d-\d\d)_(\d\d)(\d\d)(-before-restore)?(-\d+)?\.json$/.exec(n);
+  if (!m) return [n, ""];
+  return [weekday(m[1]) + ", " + long(m[1]) + ", " + new Date(2000, 0, 1, m[2], m[3]).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + (m[5] ? " (" + m[5].slice(1) + ")" : ""), m[4] ? "Your data from just before a restore" : ""];
+}
+const told = (t, bad) => { $("bMsg").textContent = t; $("bMsg").className = bad ? "bad" : ""; };
+async function showBackups() {
+  $("bTitle").textContent = "Backups"; $("bMain").hidden = false; $("bSure").hidden = true;
+  $("bNow").hidden = !folder() || text === null; $("bSave").hidden = text === null; $("bFile").hidden = !folder() || !("showOpenFilePicker" in window);
+  $("bNote").textContent = folder() ? "A backup is a copy of all your data, kept on this phone in " + where() + "/backups. Keep one somewhere else too, in case the phone is lost." : "To back up and restore here, choose the folder under Options instead of a single file.";
+  let list = []; if (folder()) try { list = await backupList(); } catch (e) { told("Can't read the backups: " + e.message, true); }
+  $("bList").replaceChildren(...list.slice(0, 15).map(b => {
+    const line = el("button", "o"), mid = el("div", "i"), [n, d] = backupName(b.name);
+    mid.append(el("div", "n", n)); if (d) mid.append(el("div", "d", d));
+    line.append(mid, el("div", "a", "Restore")); line.setAttribute("aria-label", "Restore " + n); line.onclick = () => askRestore(b.h, n);
+    return line;
+  }));
+  if (list.length > 15) $("bList").append(el("p", "", list.length - 15 + " older not shown. You can delete old ones with the phone's Files app."));
+}
+async function openBackups() { told(""); await showBackups(); $("bform").showModal(); $("bform").scrollTop = 0; $("bTitle").focus(); }
+// Everything done here has to be in the file first, or the copy would miss it.
+async function settled() {
+  if (waiting.length) await save();
+  for (let n = 0; busy && n < 50; n++) await pause(100);
+  if (waiting.length || busy) throw new Error("your last change isn't saved yet. Try again in a moment");
+}
+let restoring = null;
+async function askRestore(h, label) {
+  try {
+    const raw = await (await h.getFile()).text(), b = ask({ op: "backup", text: raw, today: today() });
+    let now = null; try { now = ask({ op: "backup", text: now_(), today: today() }); } catch (e) {}
+    const list = [];
+    if (now) for (const a of now.accounts) {
+      const t = b.accounts.find(x => x.id === a.id);
+      list.push(a.name + ": " + (t ? amount(a.balance) + " now, " + amount(t.balance) + " after" + (t.name === a.name ? "" : ", named " + t.name) : "isn't in this backup"));
+    }
+    for (const a of b.accounts) if (!now || !now.accounts.some(x => x.id === a.id)) list.push(a.name + ": " + amount(a.balance) + " after");
+    restoring = { text: b.text, label };
+    $("bTitle").textContent = "Restore " + label + "?";
+    $("bAsk").textContent = now && now.text === b.text ? "This backup is the same as your data now." : "All your data is replaced by this backup: accounts, bills, one-offs, cleared marks and settings. Today's balances:";
+    $("bRows").replaceChildren(...list.map(t => el("li", "", t)));
+    $("bKeep").textContent = (text === null ? "" : "Your data from now is backed up first, so you can go back. ") + "If this folder syncs, the desktop gets the restored data too.";
+    $("bMain").hidden = true; $("bSure").hidden = false; $("bform").scrollTop = 0; $("bTitle").focus();
+  } catch (e) { told("That file can't be restored: " + e.message, true); $("bMsg").scrollIntoView({ block: "nearest" }); }
+}
+const amount = c => c === null ? "unknown" : money(c);
+async function restoreNow() {
+  let kept = null;
+  await settled();
+  busy = true;
+  try {
+    // What the file holds at this moment, which may be newer than the screen, or damaged.
+    let disk = null, there = true;
+    if (text === null) try { await handle.getFileHandle(NAME); } catch (e) { if (e.name !== "NotFoundError") throw e; there = false; }
+    if (there) disk = await read();
+    if (disk) kept = await backUp(disk, "before-restore");
+    await put("copy", { text: restoring.text, name: NAME, at: Date.now() });
+    await handle.getFileHandle(NAME, { create: true });
+    await write(restoring.text);
+    if (await read() !== restoring.text) throw new Error("the saved file didn't match");
+  } finally { busy = false; }
+  await open(await fileOf(handle), handle);
+  return kept;
+}
+// One at a time, and only once Chrome allows changes. What went wrong is shown in the window.
+const step = fn => async () => {
+  if (saving) return;
+  saving = true;
+  try { if (await allowed()) await fn(); else told("Not done. Chrome needs your OK to change the folder.", true); }
+  catch (e) { await showBackups(); told("That didn't work: " + e.message + ".", true); }
+  finally { saving = false; }
+};
+$("backups").onclick = openBackups;
+$("bClose").onclick = () => $("bform").close();
+$("bNo").onclick = () => { told(""); showBackups(); };
+$("bNow").onclick = step(async () => {
+  await settled(); const t = await read();
+  if (!good(t)) throw new Error("the data file can't be read right now");
+  const [n] = backupName(await backUp(t)); await showBackups(); told("Backed up: " + n);
+});
+$("bYes").onclick = step(async () => {
+  const label = restoring.label, kept = await restoreNow(); await showBackups();
+  told("Restored " + label + "." + (kept ? " Your data from before is in the list, in case you want it back." : "")); say("Restored a backup, " + clock());
+});
+$("bSave").onclick = () => {
+  const a = el("a"), file = "finance_config-" + stamp() + ".json"; a.href = URL.createObjectURL(new Blob([now_()], { type: "application/json" })); a.download = file;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); told("Look in Downloads for " + file);
+};
+$("bFile").onclick = async () => {
+  try { const [h] = await showOpenFilePicker({ id: "cashdaysBackup" }); await askRestore(h, h.name); }
+  catch (e) { if (e.name !== "AbortError") told("Opening didn't work: " + e.message, true); }
+};
+$("rescueGo").onclick = openBackups;
+// The data file is damaged or gone: a backup in the same folder can take its place.
+async function rescue(h) {
+  $("rescue").hidden = true;
+  if (!h || h.kind !== "directory") return;
+  const was = handle; handle = h;
+  try { $("rescue").hidden = !(await backupList()).length; } catch (e) {}
+  if ($("rescue").hidden) handle = was;
+}
+
 let known = "";
 function accounts() {
   const was = $("acct").value, had = $("acct").options.length > 0, a = ask({ op: "accounts", text: now_(), today: today() });
@@ -706,11 +857,12 @@ async function open(file, h) {
     lost = false; await clashes();
     if (handle) put("file", handle).catch(() => {});
     accounts();
-    $("msg").textContent = ""; $("mend").hidden = true; $("start").hidden = true; $("app").hidden = false;
+    $("msg").textContent = ""; $("mend").hidden = $("rescue").hidden = true; $("start").hidden = true; $("app").hidden = false;
     say(handle ? "Opened " + where() + ", " + clock() : "View only in this browser"); draw();
   } catch (e) {
     fail(e);
     // Cut off in the middle of a save: offer the text that was being saved.
+    await rescue(h);
     const c = await got("copy").catch(() => null);
     $("mend").hidden = !(h && c && c.name === file.name);
     if (!$("mend").hidden) { handle = h; $("restore").textContent = "Put back the copy from " + new Date(c.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); }
@@ -737,17 +889,18 @@ async function choose(one) {
     if (one) [h] = await showOpenFilePicker({ id: "cashdays" });
     else h = await showDirectoryPicker({ id: "cashdays", mode: "readwrite" });
   } catch (e) { if (e.name !== "AbortError") problem("Opening didn't work: " + e.message); return; }
-  try { f = await fileOf(h); } catch (e) { problem("Opening didn't work: " + e.message + "."); return; }
+  try { f = await fileOf(h); } catch (e) { problem("Opening didn't work: " + e.message + "."); if (text === null) await rescue(h); return; }
   writable = h.kind === "directory"; await open(f, h);
 }
 for (const b of document.querySelectorAll(".choose")) b.onclick = () => choose(false);
 for (const b of document.querySelectorAll(".single")) b.onclick = () => choose(true);
 $("reopen").onclick = async () => {
+  let h;
   try {
-    const h = await got("file");
+    h = await got("file");
     if (await h.requestPermission({ mode: "readwrite" }) !== "granted") { $("msg").textContent = "Chrome needs your OK to open the file."; return; }
     writable = true; await open(await fileOf(h), h);
-  } catch (e) { fail(new Error("Opening the file didn't work: " + e.message + " Choose it again below.")); }
+  } catch (e) { fail(new Error("Opening the file didn't work: " + e.message + " Choose it again below.")); await rescue(h); }
 };
 
 $("acct").onchange = again;
@@ -758,7 +911,7 @@ $("hide").onchange = () => { view.hide = $("hide").checked; fresh.clear(); keep(
 $("range").onchange = () => { view.range = $("range").value; keep(); again(); };
 $("find").oninput = again;
 $("retry").onclick = save;
-for (const t of "BTOA") $("tab" + t).onclick = () => { if (t === tab) return; top_[tab] = scrollY; tab = t; again(); scrollTo(0, top_[t]); };
+for (const t of "BTA") $("tab" + t).onclick = () => { if (t === tab) return; top_[tab] = scrollY; tab = t; again(); scrollTo(0, top_[t]); };
 const size = n => { view.size = Math.max(12, Math.min(30, n)); document.documentElement.style.setProperty("--size", view.size + "px"); keep(); foot(); };
 $("small").onclick = () => size(view.size - 1); $("big").onclick = () => size(view.size + 1); size(view.size);
 setInterval(look, 5000);

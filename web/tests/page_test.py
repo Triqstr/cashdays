@@ -91,6 +91,10 @@ async def saving(b):
       window.showDirectoryPicker = async () => dir();
       // As Syncthing does it: a new file takes the place of the old one, with no file in between.
       window.swap = async (t, gap = 0) => { const d = await dir(); await d.removeEntry(NAME); await new Promise(r => setTimeout(r, gap)); if (t !== null) await diskSet(t); };
+      window.gone = async () => (await dir()).removeEntry(NAME);
+      window.bdir = async () => (await dir()).getDirectoryHandle("backups", { create: true });
+      window.backupsNow = async () => { const o = {}; for await (const [n, h] of (await bdir()).entries()) o[n] = await (await h.getFile()).text(); return o; };
+      window.backupPut = async (n, t) => { const w = await (await (await bdir()).getFileHandle(n, { create: true })).createWritable(); await w.write(t); await w.close(); };
       window.stranger = async n => { await (await dir()).getFileHandle(n, { create: true }); };
       const real = FileSystemFileHandle.prototype.createWritable; window.writes = 0; window.breakSaves = false;
       FileSystemFileHandle.prototype.createWritable = function (...a) { if (window.breakSaves) throw new DOMException("storage is full", "QuotaExceededError"); window.writes++; return real.apply(this, a); };""")
@@ -102,7 +106,11 @@ async def saving(b):
     row = lambda name, n=0: g.locator(".t", has_text=name).nth(n)
     ticked = lambda name, n=0: row(name, n).locator("input").is_checked()
     today_balance = lambda: g.inner_text(".now .b")
-    async def tab(t): await g.click("#tab" + t); await wait(60)
+    # "O" is the Agenda with only its One-offs open, "A" is the rest of it, "all" is everything.
+    async def tab(t):
+        closed = {"O": ["Bills", "Income", "Transfers", "Accounts"], "A": ["One-offs"], "all": []}.get(t)
+        if closed is not None: await g.evaluate("c => { view.closed = c; keep(); draw(); }", closed)
+        await g.click("#tab" + (t if closed is None else "A")); await wait(60)
     await put(start); await g.evaluate("writes = 0"); await g.click("#start .choose"); await g.wait_for_selector(".r")
     before = await today_balance(); await tab("T")
     if SHOTS: await g.screenshot(path=SHOTS + "/trans.png")
@@ -259,7 +267,7 @@ async def saving(b):
     async def j(): return json.loads(await disk())
     if SHOTS: await g.screenshot(path=SHOTS + "/agenda.png")
     txt = await rl("Mortgage").inner_text(); ok("says when a bill falls and when it's next", "Monthly, the 15th. Next Dec 15" in txt, txt)
-    ok("income is listed apart from bills", "Pension" in await g.inner_text("#rows") and (await g.locator("h2").all_inner_texts())[:2] == ["Bills\n+ Add a bill", "Income\n+ Add income"], str(await g.locator("h2").all_inner_texts()))
+    ok("income is listed apart from bills", "Pension" in await g.inner_text("#rows") and (await g.locator("h2").all_inner_texts())[1:3] == ["Bills\n(7)\n+ Add a bill", "Income\n(1)\n+ Add income"], str(await g.locator("h2").all_inner_texts()))
     # A change that only touches dates to come is saved right away.
     await rl("Phone").click(); ok("opens with a plain amount", await g.input_value("#rAmount") == "45.00" and await g.is_disabled("#rKind"))
     if SHOTS: await g.screenshot(path=SHOTS + "/rform.png")
@@ -344,7 +352,7 @@ async def saving(b):
     async def msave(): await g.click("#mSave"); await wait(350)
     async def asave(): await g.click("#aSave"); await wait(350)
     acct = lambda name: g.locator(".o", has_text=name).last
-    heads = [h.split("\n")[0] for h in await g.locator("h2").all_inner_texts()]; ok("Agenda goes on with transfers and accounts", heads == ["Bills", "Income", "Transfers", "Accounts, with today's balance"], str(heads))
+    heads = [" ".join(h.split("\n")[:2]) for h in await g.locator("h2").all_inner_texts()]; ok("Agenda goes on with transfers and accounts", heads[1:] == ["Bills (7)", "Income (1)", "Transfers (1)", "Accounts (2)"], str(heads))
     txt = await rl("Save").inner_text(); ok("a transfer shows its date, both accounts and the direction", "Tue, Dec 15. Main to Savings" in txt and "-200.00" in txt, txt)
     await tab("B"); bal = await today_balance(); await tab("A"); txt = await acct("Main").inner_text(); ok(f"an account shows the same balance as Balances, {bal}", bal in txt, txt)
     if SHOTS: await g.locator("#addAcct").scroll_into_view_if_needed(); await g.screenshot(path=SHOTS + "/moves.png")
@@ -404,6 +412,78 @@ async def saving(b):
     await g.click("#add"); ok("largest text: the form fits the screen", await g.evaluate("(() => { const b = document.getElementById('form').getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth && b.bottom <= innerHeight + 1 && document.getElementById('form').scrollWidth <= document.getElementById('form').clientWidth + 1; })()"))
     if SHOTS: await g.screenshot(path=SHOTS + "/formbig.png")
     await g.click("#fCancel"); ok("and so do the tabs", await g.evaluate("document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('nav button')].every(b => b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().right <= innerWidth)"))
+    for _ in range(15): await g.evaluate("size(view.size - 1)")
+
+    print("\nOpening and closing the Agenda's sections")
+    await put(start); await wait(5600); await tab("all")
+    ok("three tabs, and One-offs comes first on the Agenda", await g.locator("nav button").all_inner_texts() == ["Balances", "Transactions", "Agenda"] and (await g.locator("h2").first.inner_text()).startswith("One-offs"))
+    if SHOTS: await g.screenshot(path=SHOTS + "/agenda-all.png")
+    await g.click("#foldOne-offs"); await g.click("#add"); ok("+ Add a one-off opens the closed section and the form", await g.is_visible("#form") and await g.get_attribute("#foldOne-offs", "aria-expanded") == "true"); await g.click("#fCancel")
+    tops = lambda: g.locator(".o").count(); full = await tops()
+    await g.click("#foldBills"); ok("a tap on Bills closes it and leaves the rest", await tops() == full - 7 and await g.get_attribute("#foldBills", "aria-expanded") == "false" and await rl("Pension").count() == 1)
+    for t in ("One-offs", "Income", "Transfers", "Accounts"): await g.click("#fold" + t)
+    ok("all five can be closed", await tops() == 0 and await g.locator("h2").count() == 5)
+    if SHOTS: await g.screenshot(path=SHOTS + "/folded.png")
+    await tab("B"); await g.click("#tabA"); ok("they stay closed on another tab and back", await tops() == 0)
+    await g.reload(); await wait(1000); await g.evaluate("text === null && document.getElementById('reopen').click()"); await g.wait_for_selector("#app:not([hidden])"); await g.click("#tabA"); ok("and after closing the page", await tops() == 0)
+    await g.click("#more") if not await g.is_visible("#find") else None
+    await g.fill("#find", "mortg"); ok("a search looks inside closed ones", await rl("Mortgage").count() == 1); await g.fill("#find", ""); ok("and they close again after it", await tops() == 0)
+    await g.click("#more"); await g.click("#addBill"); ok("+ Add opens its section", await g.is_visible("#rform") and await tops() == 7); await g.click("#rCancel")
+    for t in ("One-offs", "Income", "Transfers", "Accounts"): await g.click("#fold" + t)
+    ok("and they open again", await tops() == full); kept = await g.evaluate("localStorage.getItem('cashdays.web.view')"); ok("nothing but names of sections is remembered", "Mortgage" not in kept, kept)
+
+    print("\nBackups")
+    backs = lambda: g.evaluate("backupsNow()"); told = lambda: g.inner_text("#bMsg")
+    async def opened(): (await g.click("#more")) if not await g.is_visible("#opts") else None; await g.click("#backups"); await wait(300)
+    async def b(sel): await g.click(sel); await wait(700)
+    was = await disk(); await opened()
+    ok("says where they are kept, and none yet", "/backups" in await g.inner_text("#bNote") and await g.locator("#bList .o").count() == 0, await g.inner_text("#bNote"))
+    await b("#bNow"); d = await backs(); ok("Back up now makes an exact copy, named as on the desktop", d == {"finance_config-2026-12-15_0900.json": was}, str(list(d)))
+    await b("#bNow"); d = await backs(); ok("a second in the same minute gets -2, never overwriting", sorted(d) == ["finance_config-2026-12-15_0900-2.json", "finance_config-2026-12-15_0900.json"], str(list(d)))
+    ok("the data file itself isn't touched", await disk() == was); ok("the list says when", "Tue, Dec 15, 9:00 AM" in await g.inner_text("#bList"), await g.inner_text("#bList"))
+    async with g.expect_download() as dl: await g.click("#bSave")
+    f = await dl.value; ok("a copy can go to Downloads", f.suggested_filename == "finance_config-2026-12-15_0900.json" and json.load(open(await f.path())) == json.loads(was), f.suggested_filename)
+    await g.click("#bClose"); await tab("B"); bal = await today_balance(); await g.clock.set_fixed_time("2026-12-15T09:30:00-06:00")
+    await tab("O"); await g.click("#add"); await g.fill("#fAmount", "60"); await g.fill("#fName", "A mistake"); await g.click("#fSave"); await wait(400); changed = await disk(); await tab("B"); low = await today_balance()
+    ok(f"then a mistake takes {bal} to {low}", round(float(bal) - float(low), 2) == 60)
+    await opened(); await g.locator("#bList .o").last.click(); await wait(300); txt = await g.inner_text("#bSure")
+    ok("Restore asks first, with each account's balance now and after", f"Main: {low} now, {bal} after" in txt and await disk() == changed, txt)
+    if SHOTS: await g.screenshot(path=SHOTS + "/restore.png")
+    await b("#bNo"); ok("Back changes nothing", await disk() == changed and await g.is_visible("#bMain"))
+    await g.locator("#bList .o").last.click(); await wait(300); await b("#bYes"); d = await backs(); safe = "finance_config-2026-12-15_0930-before-restore.json"
+    ok("puts the data back", same(json.loads(was), json.loads(await disk())), await told()); ok("the data from before is kept exactly", d.get(safe) == changed, str(list(d)))
+    if SHOTS: await g.screenshot(path=SHOTS + "/backups.png")
+    ok("says so", "Restored" in await told() and "just before a restore" in await g.inner_text("#bList"), await told())
+    await g.click("#bClose"); ok("the screen shows it at once", await today_balance() == bal); await desktop_agrees("after a restore")
+    await opened(); await g.locator("#bList .o", has_text="before a restore").click(); await wait(300); await b("#bYes"); ok("a restore can be undone", same(json.loads(changed), json.loads(await disk()))); await g.click("#bClose")
+    # Files that can't be used, and an old one.
+    await g.evaluate("t => backupPut('broken.json', t)", '{"accounts": ['); await g.evaluate("t => backupPut('newer.json', t)", json.dumps({**start, "version": 99})); await g.evaluate("t => backupPut('old dollars.json', t)", json.dumps({"accounts": [{"id": "main", "name": "Main", "starting_balance": 250.5}]}))
+    here = await disk(); n = len(await backs()); await opened()
+    for name, why in (("broken", "damaged"), ("newer", "newer")):
+        await g.locator("#bList .o", has_text=name + ".json").click(); await wait(300); ok(f"a {name} file is refused", "can't be restored" in await told() and why in await told() and await g.is_visible("#bMain"), await told())
+    ok("with nothing changed", await disk() == here and len(await backs()) == n)
+    await g.locator("#bList .o", has_text="old dollars").click(); await wait(300); txt = await g.inner_text("#bRows"); ok("one from an old Cashdays is understood, and lost accounts are named", "250.50 after" in txt and "Savings: isn't in this backup" in txt, txt); await b("#bNo")
+    # The desktop changes the file while the question is open.
+    await g.locator("#bList .o", has_text="9:00 AM").last.click(); await wait(300); d = json.loads(here); d["one_off_items"].append(dict(account_id="main", name="From the desktop", amount=-500, date="2026-12-15")); await put(d); n = set(await backs()); await b("#bYes"); e = await backs(); new = set(e) - n
+    ok("a desktop change made meanwhile is in the kept copy", len(new) == 1 and "From the desktop" in e[new.pop()], str(new))
+    # No room to save.
+    here = await disk(); n = len(await backs()); await g.evaluate("breakSaves = true"); await b("#bNow"); ok("no room: says so and leaves no empty backup", "storage is full" in await told() and len(await backs()) == n, await told())
+    await g.locator("#bList .o", has_text="before a restore").first.click(); await wait(300); await b("#bYes"); ok("no room: no restore either", "didn't work" in await told() and await disk() == here, await told()); await g.evaluate("breakSaves = false"); await g.click("#bClose")
+    # From somewhere else on the phone.
+    await g.evaluate("t => { window.showOpenFilePicker = async () => [{ name: 'copy from email.json', getFile: async () => new File([t], 'x') }]; }", was); await opened(); await b("#bFile"); ok("a file from elsewhere can be restored", "copy from email.json" in await g.inner_text("#bTitle")); await b("#bYes"); ok("and is", same(json.loads(was), json.loads(await disk()))); await g.click("#bClose")
+    # The data file is damaged, then gone.
+    for what in ("damaged", "gone"):
+        (await put('{"accounts": [')) if what == "damaged" else (await g.evaluate("gone()"))
+        await g.reload(); await wait(800); await wait(2500); (await g.click("#reopen")) if not await g.is_visible("#rescue") else None; await wait(2800)
+        ok(f"file {what}: offers a backup", await g.is_visible("#rescueGo"), await g.inner_text("#start")); 
+        if SHOTS: await g.screenshot(path=SHOTS + f"/rescue-{what}.png")
+        n = set(await backs()); await g.click("#rescueGo"); await wait(400); await g.locator("#bList .o", has_text="9:00 AM").last.click(); await wait(300); await b("#bYes"); new = set(await backs()) - n
+        ok("which puts everything back", same(json.loads(was), json.loads(await disk())) and await g.is_visible("#app"), await told()); ok("keeping the damaged file" if what == "damaged" else "with nothing to keep", len(new) == (what == "damaged"), str(new)); await g.click("#bClose")
+    for i in range(20): await g.evaluate("i => backupPut('extra' + i + '.json', '{}')", i)
+    for _ in range(15): await g.evaluate("size(view.size + 1)")
+    await opened(); fit = "(() => { const f = document.getElementById('bform'), q = f.getBoundingClientRect(); return q.left >= 0 && q.right <= innerWidth && q.bottom <= innerHeight + 1 && f.scrollWidth <= f.clientWidth + 1; })()"; ok("largest text and 30 backups: still fits, showing 15", await g.evaluate(fit) and await g.locator("#bList .o").count() == 15 and "older not shown" in await g.inner_text("#bList")); await g.click("#bClose")
+    await tab("all"); ok("largest text: the section headings fit", await g.evaluate("document.documentElement.scrollWidth<=innerWidth"))
+    if SHOTS: await g.screenshot(path=SHOTS + "/foldbig.png")
     ok("no page errors while saving", not errs, str(errs))
 
 asyncio.run(main()); print("failures:", bad); sys.exit(bad > 0)
