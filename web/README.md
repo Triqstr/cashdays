@@ -2,7 +2,7 @@
 
 A web page with the Cashdays engine inside it. Balances come from the same Rust code as the
 desktop app. So far: Daily Balances, Transactions with
-tap-to-clear, a Calendar with end-of-day balances, and the Agenda: one-offs, regular bills and income, transfers, and accounts
+tap-to-clear and Add up, a Calendar with end-of-day balances, and the Agenda: one-offs, regular bills and income, transfers, and accounts
 (add, rename, and remove one that nothing uses). Options > Backups makes and restores
 copies in a `backups` folder next to the data file, named as on the desktop. Try a new version on a copy of your data first.
 

@@ -66,6 +66,10 @@ dialog input:not([type=radio]),dialog select{width:100%;min-width:0;min-height:4
 .sq{flex-direction:column;justify-content:center;gap:2px;min-height:40px;min-width:0;padding:2px 0;border-color:transparent;color:var(--ink)}.sq.sun{color:var(--sun)}.sq.now{background:var(--now);border-color:var(--key);font-weight:600}
 .dots{display:flex;gap:3px;height:6px}.dot{width:6px;height:6px;border-radius:3px;background:var(--soft)}.dot.out{background:var(--out)}.dot.in{background:var(--in)}
 .j{display:grid;grid-template-columns:3.9em minmax(0,1fr);gap:0 8px;align-items:start;width:100%;min-height:0;padding:4px 10px;border:0;border-bottom:1px solid var(--line);border-radius:0;color:var(--ink);text-align:left}.j.now{background:var(--now)}.j.now .d{font-weight:600}.jl{display:flex;justify-content:space-between;gap:8px}.jl.end{font-weight:600}.pair{display:flex;gap:8px}
+.line{display:flex;align-items:center}.line #status{flex:1;min-width:0}#addUp{flex:none;min-height:34px;margin:3px 10px 3px 0;padding:2px 12px}
+#sum{font-size:min(var(--size),17px);display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line)}#sum[hidden]{display:none}#sumText{flex:1;min-width:0}#sumText b{display:block}
+button.t{width:100%;border-width:0 0 1px;border-radius:0;color:var(--ink);text-align:left;user-select:none;-webkit-user-select:none;touch-action:manipulation}button.t .n,button.t .a{display:block}
+.dotp{width:20px;height:20px;border:2px solid var(--soft);border-radius:10px}.t.sel{background:var(--now);box-shadow:inset 4px 0 var(--key)}.t.sel .dotp{background:var(--key);border-color:var(--key)}.adding .t.now:not(.sel){background:none}
 .o.over .n,.o.over .a{color:var(--soft)}
 .tick{display:flex;align-items:center;gap:8px;min-height:44px}dialog .tick input{width:22px;min-height:22px;height:22px;flex:none}
 details{margin:8px 0}summary{min-height:40px;display:flex;align-items:center;color:var(--key);cursor:pointer}summary::before{content:"+";width:1.2em}details[open] summary::before{content:"\2212"}summary span{white-space:pre}
@@ -109,7 +113,8 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
   <div id="notes"></div>
   <div id="rows"></div>
   <footer>
-    <div id="status" role="status"><span id="said"></span><button id="retry" hidden>Try again</button></div>
+    <div id="sum" hidden><div id="sumText" role="status"></div><button id="sumClear">Clear</button><button id="sumDone" class="main">Done</button></div>
+    <div class="line"><div id="status" role="status"><span id="said"></span><button id="retry" hidden>Try again</button></div><button id="addUp" hidden>Add up</button></div>
     <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button><button id="tabC">Calendar</button><button id="tabA">Agenda</button></nav>
   </footer>
 </main>
@@ -383,7 +388,8 @@ function draw() {
   if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else if (tab === "C") calendar(req, id === "", out); else { oneOffs(req, id === "", out); agenda(req, id === "", out); others(req, out); }
   $("notes").replaceChildren(...notes);
   $("rows").replaceChildren(out);
-  if (focus) for (const e of $("rows").querySelectorAll("input")) if (e.dataset.key === focus) e.focus({ preventScroll: true });
+  total();
+  if (focus) for (const e of $("rows").querySelectorAll("input, button.t")) if (e.dataset.key === focus) e.focus({ preventScroll: true });
 }
 function balances(r, now, out) {
   const state = {};
@@ -416,7 +422,16 @@ function transactions(req, all, out, notes) {
     notes.push(el("div", "note", rows.length + " match" + (rows.length === 1 ? "" : "es") + ". Withdrawals " + money(sum(a => a < 0)) + ", deposits +" + money(sum(a => a > 0)) + ", net " + money(sum(() => true))));
   }
   const state = {};
-  for (const t of rows) {
+  document.body.classList.toggle("adding", adding);
+  if (adding) {
+    const before = now_();
+    if (before !== checkedIn) { checkedIn = before; recheck(req); }
+    for (const t of rows) {
+      const day = heading(out, state, t.date), line = el("button", "t" + (t.today ? " now" : "") + (t.cleared ? " done" : ""));
+      line.dataset.key = t.key; line.item = t; line.append(el("span", "dotp"), day, el("span", "i n", t.name + (all ? " [" + t.account + "]" : "")), el("span", "a " + (t.amount < 0 ? "out" : "in"), (t.amount > 0 ? "+" : "") + money(t.amount)));
+      out.append(line);
+    }
+  } else for (const t of rows) {
     const day = heading(out, state, t.date), line = el("label", "t" + (t.today ? " now" : "") + (t.cleared ? " done" : "")), c = el("input");
     c.type = "checkbox"; c.checked = t.cleared; c.dataset.key = t.key; c.setAttribute("aria-label", t.name + ", " + t.date + ", cleared");
     c.onchange = () => tap(t.key, c.checked);
@@ -425,6 +440,55 @@ function transactions(req, all, out, notes) {
   }
   if (!rows.length) out.append(el("div", "note", oneDay ? "No bills or deposits on this day. Transfers are under Agenda." : "No transactions to show."));
 }
+// ─── Add up ───
+// Picking transactions to see their total. It never changes the data. Picks stay while you
+// search, change the dates or look at another account, so any mix can be added up.
+let adding = false, lastPick = null, held = false, press = 0, pressAt = null, checkedIn = null;
+const picks = new Map();
+// The data has changed: a pick that isn't there any more can't count.
+function recheck(req) {
+  const days = new Map();
+  for (const [key, t] of picks) {
+    if (!days.has(t.date)) days.set(t.date, new Set(ask({ op: "transactions", ...req, account: null, range: t.date, search: "" }).rows.map(x => x.key)));
+    if (!days.get(t.date).has(key)) picks.delete(key);
+  }
+}
+function total() {
+  const on = tab === "T" && adding, lines = [...$("rows").querySelectorAll("button.t")];
+  $("sum").hidden = !on; $("addUp").hidden = tab !== "T" || adding;
+  for (const l of lines) { const yes = picks.has(l.dataset.key); l.classList.toggle("sel", yes); l.setAttribute("aria-pressed", yes); }
+  if (on) {
+    const all = [...picks.values()], add = f => all.reduce((n, t) => n + (f(t.amount) ? t.amount : 0), 0), away = all.length - lines.filter(l => picks.has(l.dataset.key)).length;
+    const net = add(() => true), plus = c => (c > 0 ? "+" : "") + money(c);
+    $("sumClear").hidden = !all.length;
+    $("sumText").replaceChildren(...all.length ? [el("b", "", all.length + " selected: " + plus(net)), "Withdrawals " + money(add(a => a < 0)) + ", deposits " + plus(add(a => a > 0)) + (away ? " (" + away + " not shown here)" : "")] :
+      ["Tap what you want to add up. Press and hold to take everything from your last pick to there."]);
+  }
+  foot();
+}
+const pick = (t, on) => { if (on) picks.set(t.key, t); else picks.delete(t.key); };
+// Press and hold: everything from the last pick to here, as listed.
+function pickTo(line) {
+  const lines = [...$("rows").querySelectorAll("button.t")], b = lines.indexOf(line), a = lines.findIndex(l => l.dataset.key === lastPick);
+  if (b < 0) return;
+  for (const l of lines.slice(Math.min(a < 0 ? b : a, b), Math.max(a, b) + 1)) pick(l.item, true);
+  lastPick = line.dataset.key; held = true; total();
+}
+const rowOf = e => e.target.closest && e.target.closest("button.t"), letGo = () => { clearTimeout(press); press = 0; };
+$("rows").addEventListener("pointerdown", e => { letGo(); held = false; const l = rowOf(e); if (!l || e.button) return; pressAt = [e.clientX, e.clientY]; press = setTimeout(() => pickTo(l), 500); });
+$("rows").addEventListener("pointermove", e => { if (press && Math.hypot(e.clientX - pressAt[0], e.clientY - pressAt[1]) > 10) letGo(); });
+for (const n of ["pointerup", "pointercancel", "pointerleave"]) $("rows").addEventListener(n, letGo);
+$("rows").addEventListener("contextmenu", e => { if (rowOf(e)) e.preventDefault(); });
+$("rows").addEventListener("click", e => {
+  const l = rowOf(e); if (!l) return;
+  if (held) { held = false; return; }   // the end of a press and hold
+  pick(l.item, !picks.has(l.dataset.key)); lastPick = picks.has(l.dataset.key) ? l.dataset.key : null; total();
+});
+const addUp = on => { adding = on; picks.clear(); lastPick = null; checkedIn = null; again(); $(on ? "sumDone" : "addUp").focus({ preventScroll: true }); };
+$("addUp").onclick = () => addUp(true);
+$("sumDone").onclick = () => addUp(false);
+$("sumClear").onclick = () => { picks.clear(); lastPick = null; total(); $("sumDone").focus({ preventScroll: true }); };
+
 // ─── Calendar ───
 // The month as squares, then the days that have something, each with its end-of-day balance.
 let month = null, oneDay = null;
