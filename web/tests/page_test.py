@@ -1,6 +1,6 @@
 """Opens web/index.html in Chrome at phone size and tries it. Run from the main folder:
 python3 web/tests/page_test.py DATA_FILE [SCREENSHOT_FOLDER]"""
-import asyncio, functools, http.server, json, os, pathlib, subprocess, sys, tempfile, threading
+import asyncio, functools, http.server, json, os, pathlib, subprocess, sys, tempfile, threading, time
 from playwright.async_api import async_playwright
 WEB = pathlib.Path(__file__).resolve().parent.parent
 EXE = os.environ.get("CASHDAYS")  # the desktop program, to compare with
@@ -8,6 +8,14 @@ if EXE: EXE = str(pathlib.Path(EXE).resolve())
 DATA = sys.argv[1]; SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
+    def do_GET(self):
+        # On the web the page is called balances.html. `page` and `slow` can stand in for a newer page or a bad network.
+        if not self.path.startswith("/balances.html"): return super().do_GET()
+        Quiet.asked += 1; time.sleep(Quiet.slow)
+        body = Quiet.page if Quiet.page is not None else (WEB / "index.html").read_bytes()
+        try: self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "max-age=600"); self.end_headers(); self.wfile.write(body)
+        except OSError: pass
+    asked, slow, page = 0, 0, None
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(WEB)))
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 bad = 0
@@ -22,7 +30,7 @@ async def main():
         g = await c.new_page(); errs, sent = [], []
         g.on("pageerror", lambda e: errs.append(str(e))); g.on("console", lambda m: errs.append(m.text) if m.type == "error" and "favicon" not in m.location.get("url", "") else None)
         await g.clock.set_fixed_time("2026-12-15T09:00:00-06:00")
-        await g.goto(f"http://127.0.0.1:{srv.server_port}/index.html")
+        await g.goto(f"http://127.0.0.1:{srv.server_port}/balances.html")
         g.on("request", lambda r: sent.append(r.url))
         pick = lambda f: g.locator("#pick").set_input_files(str(f))
         for f, want in (("other.json", "isn't a Cashdays"), ("broken.json", "damaged"), ("newer.json", "newer")):
@@ -69,8 +77,8 @@ async def main():
         await g.clock.set_fixed_time("2026-12-16T00:05:00-06:00"); await g.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         ok("moves to the new day after midnight", (await g.inner_text(".now")).startswith("Wed 16"))
         kept = await g.evaluate("JSON.stringify(localStorage)"); ok("keeps only text size and view choices", "Mortgage" not in kept and "accounts" not in kept, kept)
-        ok("sends nothing", not sent, str(sent)); ok("no page errors", not errs, str(errs))
-        await saving(b); await b.close()
+        own = f"http://127.0.0.1:{srv.server_port}/"; ok("asks only for its own page and icon, and sends nothing", all(u.startswith(own) and u[len(own):] in ("sw.js", "balances.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "favicon.ico") for u in sent), str(sent)); ok("no page errors", not errs, str(errs))
+        await saving(b); await offline(b); await b.close()
 
 def same(old, new):
     """Equal, except that Cashdays may fill in a field that was left out, with its blank value."""
@@ -100,7 +108,7 @@ async def saving(b):
       FileSystemFileHandle.prototype.createWritable = function (...a) { if (window.breakSaves) throw new DOMException("storage is full", "QuotaExceededError"); window.writes++; return real.apply(this, a); };""")
     g = await c.new_page(); errs = []; g.on("pageerror", lambda e: errs.append(str(e)))
     await g.clock.set_fixed_time("2026-12-15T09:00:00-06:00")
-    await g.goto(f"http://127.0.0.1:{srv.server_port}/index.html")
+    await g.goto(f"http://127.0.0.1:{srv.server_port}/balances.html")
     start = json.load(open(DATA)); put = lambda d: g.evaluate("t => diskSet(t)", d if isinstance(d, str) else json.dumps(d, indent=2))
     disk = lambda: g.evaluate("disk()"); wait = g.wait_for_timeout; said = lambda: g.inner_text("#said")
     row = lambda name, n=0: g.locator(".t", has_text=name).nth(n)
@@ -485,5 +493,32 @@ async def saving(b):
     await tab("all"); ok("largest text: the section headings fit", await g.evaluate("document.documentElement.scrollWidth<=innerWidth"))
     if SHOTS: await g.screenshot(path=SHOTS + "/foldbig.png")
     ok("no page errors while saving", not errs, str(errs))
+
+async def offline(b):
+    print("\nWithout internet")
+    c = await b.new_context(viewport={"width": 390, "height": 800}, has_touch=True, is_mobile=True, color_scheme="dark", timezone_id="America/Chicago")
+    await c.add_init_script("""window.showDirectoryPicker = async () => navigator.storage.getDirectory();
+      window.diskSet = async t => { const w = await (await (await navigator.storage.getDirectory()).getFileHandle("finance_config.json", { create: true })).createWritable(); await w.write(t); await w.close(); };
+      window.disk = async () => (await (await (await navigator.storage.getDirectory()).getFileHandle("finance_config.json")).getFile()).text();""")
+    g = await c.new_page(); url = f"http://127.0.0.1:{srv.server_port}/balances.html"; errs = []; g.on("pageerror", lambda e: errs.append(str(e)))
+    async def go(u=url):
+        t = time.time(); await g.goto(u); await g.wait_for_timeout(700); return time.time() - t - .7
+    ver = lambda: g.evaluate("document.getElementById('version').textContent")
+    await go(); await g.wait_for_function("document.getElementById('version').textContent.includes('without internet')"); ok("after one visit it says it opens without internet, and which page it is", "Page from " in await ver(), await ver())
+    await g.evaluate("t => diskSet(t)", open(DATA).read()); await g.click("#start .choose"); await g.wait_for_selector(".r"); rows = await g.inner_text("#rows")
+    await c.set_offline(True); n = Quiet.asked; await go(); await g.wait_for_selector("#app:not([hidden])"); ok("with no internet it opens, with the data and the same balances", await g.inner_text("#rows") == rows and Quiet.asked == n)
+    await g.click("#tabA"); await g.click("#add"); await g.fill("#fAmount", "5"); await g.fill("#fName", "Offline coffee"); await g.click("#fSave"); await g.wait_for_timeout(500); ok("and saves", "Offline coffee" in await g.evaluate("disk()"))
+    await go(url + "?v=11"); ok("an old link with ?v= works too", await g.locator("#tabA").count() == 1)
+    await g.close(); g = await c.new_page(); await go(); ok("and after closing the tab", await g.is_visible("#app"))
+    await c.set_offline(False); real = (WEB / "index.html").read_bytes(); Quiet.page = real.replace(b"<h1>Cashdays</h1>", b"<h1>Cashdays, newer</h1>")
+    title = lambda: g.evaluate("document.querySelector('#start h1').textContent")
+    await go(); ok("a newer page shows on the first try, without ?v=", await title() == "Cashdays, newer")
+    for what, page in (("a Wi-Fi sign-in page", b"<html><title>Guest Wi-Fi</title>Sign in</html>"), ("a page cut short", real[:400000])):
+        Quiet.page = page; await go(); ok(f"{what} doesn't take its place", await title() == "Cashdays, newer")
+    Quiet.page = real.replace(b"<h1>Cashdays</h1>", b"<h1>Cashdays, newest</h1>"); Quiet.slow = 6; t = await go(); ok(f"slow internet: opens the kept page after {t:.1f} s", await title() == "Cashdays, newer" and t < 4.5)
+    await g.wait_for_timeout(5000); Quiet.slow = 0; await c.set_offline(True); await go(); ok("and keeps the newest for next time", await title() == "Cashdays, newest"); await c.set_offline(False); Quiet.page = None
+    await g.goto(url.replace("balances.html", "README.md")); ok("other files on the site are left alone", await g.evaluate("caches.open('cashdays-page').then(c => c.keys()).then(k => k.length)") == 4)
+    await go(); s = await c.new_cdp_session(g); r = await s.send("Page.getInstallabilityErrors"); ok("Chrome finds nothing against putting it on the home screen", not [e for e in r["installabilityErrors"] if e["errorId"] != "in-incognito"], str(r))
+    m = await s.send("Page.getAppManifest"); ok("no mistakes in the icon's settings", not m["errors"], str(m["errors"])); ok("no page errors", not errs, str(errs))
 
 asyncio.run(main()); print("failures:", bad); sys.exit(bad > 0)

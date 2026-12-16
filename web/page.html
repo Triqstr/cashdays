@@ -3,7 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; worker-src 'self'; manifest-src 'self'; img-src 'self'">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#262626" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#b9d3d5" media="(prefers-color-scheme: light)">
 <title>Cashdays</title>
 <style>
 :root{color-scheme:light dark;--bg:#1b1b1b;--bar:#262626;--line:#3a3a3a;--ink:#e9eef1;--soft:#a9b8c2;--key:#8cc8f5;--now:#17405a;--in:#8fdc9b;--out:#ff9c94;--sun:#d9b3ff;--warn:#7a2327;--warnink:#fff;--size:15px}
@@ -94,6 +98,7 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
       <button id="backups">Backups</button>
       <button class="choose">Choose the folder</button>
       <span id="info"></span>
+      <span id="version"></span>
     </div>
   </header>
   <div id="notes"></div>
@@ -192,7 +197,7 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
 </dialog>
 <script>
 "use strict";
-const WASM = "@@WASM@@";
+const WASM = "@@WASM@@", BUILT = new Date("@@BUILT@@");
 const $ = id => document.getElementById(id), KEY = "cashdays.web.view";
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 let wasm, text = null, name = "", view = { size: 15, past: false };
@@ -924,6 +929,13 @@ addEventListener("beforeunload", e => { if (waiting.length) e.preventDefault(); 
   $("reopen").textContent = h.kind === "directory" ? "Open my data in " + (h.name || "the folder") : "Open " + h.name; $("again").hidden = false;
   try { if (await h.queryPermission({ mode: "readwrite" }) === "granted") { writable = true; await open(await fileOf(h), h); } } catch (e) {}
 })();
+// Keeps this page on the phone (sw.js), so it opens without internet.
+const version = t => { $("version").textContent = "Page from " + BUILT.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + t; };
+version("");
+if ("serviceWorker" in navigator && location.protocol !== "file:") {
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
+  navigator.serviceWorker.ready.then(() => { version(". Opens without internet."); if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); });
+}
 ready.catch(() => { $("msg").textContent = "This browser can't run the Cashdays engine. Use an up-to-date Chrome."; });
 </script>
 </body></html>

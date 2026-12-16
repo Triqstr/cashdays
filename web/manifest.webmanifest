@@ -1,0 +1,14 @@
+{
+  "id": "cashdays",
+  "name": "Cashdays",
+  "short_name": "Cashdays",
+  "start_url": "balances.html",
+  "scope": "balances.html",
+  "display": "standalone",
+  "background_color": "#1b1b1b",
+  "theme_color": "#262626",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

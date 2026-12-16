@@ -6,7 +6,9 @@ tap-to-clear, and the Agenda: one-offs, regular bills and income, transfers, and
 (add, rename, and remove one that nothing uses). Options > Backups makes and restores
 copies in a `backups` folder next to the data file, named as on the desktop. Try a new version on a copy of your data first.
 
-- `index.html`: the finished page, one file. This is what goes on the web. Don't edit it.
+- `index.html`: the finished page. Don't edit it. On the web it is called `balances.html`.
+- `sw.js`, `manifest.webmanifest`, `icon-192.png`, `icon-512.png`: go on the web next to it, so it
+  opens without internet and can be added to the home screen. They rarely change.
 - `page.html`: the page's source. `src/lib.rs`: the small layer between the page and the engine.
 - `build.sh`: puts the two together into `index.html`.
 - `tests/same_as_desktop.mjs`: compares balances with the desktop program, day by day.
