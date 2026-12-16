@@ -6,6 +6,7 @@ pub mod backup;
 pub mod calendar;
 pub mod export;
 pub mod ledger;
+pub mod marks;
 pub mod money;
 pub mod reminders;
 pub mod rules;

@@ -266,6 +266,7 @@ impl Default for FinanceConfig {
                 day: 15,
                 from_date: None,
                 to_date: None,
+                skip_dates: Vec::new(),
             }],
             semiannual_payments: Vec::new(),
             quarterly_payments: Vec::new(),
@@ -368,6 +369,10 @@ pub struct YearlyPaymentRule {
     pub from_date: Option<String>,
     #[serde(default)]
     pub to_date: Option<String>,
+    /// Due dates to skip. Left out of the file while empty, so a file without any stays the
+    /// same as before this was added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_dates: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -382,6 +387,10 @@ pub struct SemiannualPaymentRule {
     pub from_date: Option<String>,
     #[serde(default)]
     pub to_date: Option<String>,
+    /// Due dates to skip. Left out of the file while empty, so a file without any stays the
+    /// same as before this was added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_dates: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -396,6 +405,10 @@ pub struct QuarterlyPaymentRule {
     pub from_date: Option<String>,
     #[serde(default)]
     pub to_date: Option<String>,
+    /// Due dates to skip. Left out of the file while empty, so a file without any stays the
+    /// same as before this was added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_dates: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -422,6 +435,10 @@ pub struct BiweeklyPaymentRule {
     pub from_date: Option<String>,
     #[serde(default)]
     pub to_date: Option<String>,
+    /// Due dates to skip. Left out of the file while empty, so a file without any stays the
+    /// same as before this was added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_dates: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -593,6 +610,27 @@ fn same_day(text: &str, date: CivilDate) -> bool {
     CivilDate::parse_ymd(text).map_or(false, |d| d == date)
 }
 
+/// True when a bill is skipped on `date`. A bad skip date only means that one skip is ignored
+/// (with a warning); the bill itself still counts.
+fn skips(
+    warnings: &mut Vec<ScheduleWarning>,
+    kind: &str,
+    name: &str,
+    skip_dates: &[String],
+    date: CivilDate,
+) -> bool {
+    for sd in skip_dates {
+        if let Some(p) = required_date_problem("Skip date", sd) {
+            warnings.push(ScheduleWarning {
+                rule: format!("{kind} \"{name}\""),
+                problem: format!("{p}; this skip is ignored"),
+                rule_left_out: false,
+            });
+        }
+    }
+    skip_dates.iter().any(|sd| same_day(sd, date))
+}
+
 /// Items that fire on `date` for the given account, plus a warning for every rule that has
 /// a bad date and was therefore left out. Good rules are never affected by bad ones.
 pub fn items_for_account_lenient(
@@ -664,18 +702,8 @@ pub fn items_for_account_lenient(
     for r in cfg.fixed_payments.iter().filter(|r| m(&r.account_id)) {
         let problems = window_problems(&r.from_date, &r.to_date);
         if !rule_usable(&mut warnings, "Fixed Payment", &r.name, problems) { continue; }
-        // A bad skip date only means that one skip is ignored; the bill itself still counts.
-        for sd in &r.skip_dates {
-            if let Some(p) = required_date_problem("Skip date", sd) {
-                warnings.push(ScheduleWarning {
-                    rule: format!("Fixed Payment \"{}\"", r.name),
-                    problem: format!("{p}; this skip is ignored"),
-                    rule_left_out: false,
-                });
-            }
-        }
+        if skips(&mut warnings, "Fixed Payment", &r.name, &r.skip_dates, date) { continue; }
         if !in_window(date, &r.from_date, &r.to_date) { continue; }
-        if r.skip_dates.iter().any(|sd| same_day(sd, date)) { continue; }
         if CivilDate::clamped(date.year, date.month, r.day_of_month) == date {
             items.push(ScheduledItem {
                 label: format!("[Fixed Payment] {}", r.name),
@@ -687,6 +715,7 @@ pub fn items_for_account_lenient(
     for r in cfg.yearly_payments.iter().filter(|r| m(&r.account_id)) {
         let problems = window_problems(&r.from_date, &r.to_date);
         if !rule_usable(&mut warnings, "Yearly Payment", &r.name, problems) { continue; }
+        if skips(&mut warnings, "Yearly Payment", &r.name, &r.skip_dates, date) { continue; }
         if !in_window(date, &r.from_date, &r.to_date) { continue; }
         if r.month == date.month && CivilDate::clamped(date.year, r.month, r.day) == date {
             items.push(ScheduledItem {
@@ -699,6 +728,7 @@ pub fn items_for_account_lenient(
     for r in cfg.semiannual_payments.iter().filter(|r| m(&r.account_id)) {
         let problems = window_problems(&r.from_date, &r.to_date);
         if !rule_usable(&mut warnings, "Semiannual Payment", &r.name, problems) { continue; }
+        if skips(&mut warnings, "Semiannual Payment", &r.name, &r.skip_dates, date) { continue; }
         if !in_window(date, &r.from_date, &r.to_date) { continue; }
         let diff = (date.month as i32 - r.start_month.clamp(1, 12) as i32).rem_euclid(6);
         if diff == 0 && CivilDate::clamped(date.year, date.month, r.day) == date {
@@ -712,6 +742,7 @@ pub fn items_for_account_lenient(
     for r in cfg.quarterly_payments.iter().filter(|r| m(&r.account_id)) {
         let problems = window_problems(&r.from_date, &r.to_date);
         if !rule_usable(&mut warnings, "Quarterly Payment", &r.name, problems) { continue; }
+        if skips(&mut warnings, "Quarterly Payment", &r.name, &r.skip_dates, date) { continue; }
         if !in_window(date, &r.from_date, &r.to_date) { continue; }
         let diff = (date.month as i32 - r.start_month.clamp(1, 12) as i32).rem_euclid(3);
         if diff == 0 && CivilDate::clamped(date.year, date.month, r.day) == date {
@@ -739,6 +770,7 @@ pub fn items_for_account_lenient(
     for r in cfg.biweekly_payments.iter().filter(|r| m(&r.account_id)) {
         let problems = window_and_start_problems(&r.from_date, &r.to_date, &r.start_date);
         if !rule_usable(&mut warnings, "Biweekly Payment", &r.name, problems) { continue; }
+        if skips(&mut warnings, "Biweekly Payment", &r.name, &r.skip_dates, date) { continue; }
         if !in_window(date, &r.from_date, &r.to_date) { continue; }
         let Ok(anchor) = CivilDate::parse_ymd(&r.start_date) else { continue };
         let diff = date.to_days() - anchor.to_days();
@@ -1119,6 +1151,10 @@ pub fn remove_account(
     cfg.transfers
         .retain(|t| t.from_account != acc_id && t.to_account != acc_id);
     cfg.accounts.retain(|a| a.id != acc_id);
+    if let Some(to) = &target {
+        // Their cleared marks go along, or past paychecks would go back to waiting.
+        crate::marks::move_account(cfg, acc_id, to);
+    }
     Ok(RemovalReport {
         rules_affected: affected,
         transfers_deleted,
@@ -1617,14 +1653,17 @@ mod tests {
         cfg.yearly_payments.push(YearlyPaymentRule {
             account_id: a(), name: "y".into(), amount: 1, month: 1, day: 1,
             from_date: bad(), to_date: None,
+                skip_dates: Vec::new(),
         });
         cfg.semiannual_payments.push(SemiannualPaymentRule {
             account_id: a(), name: "sa".into(), amount: 1, start_month: 1, day: 1,
             from_date: bad(), to_date: None,
+                skip_dates: Vec::new(),
         });
         cfg.quarterly_payments.push(QuarterlyPaymentRule {
             account_id: a(), name: "q".into(), amount: 1, start_month: 1, day: 1,
             from_date: bad(), to_date: None,
+                skip_dates: Vec::new(),
         });
         cfg.biweekly_incomes.push(BiweeklyIncomeRule {
             account_id: a(), name: "bi".into(), amount: 1, start_date: "".into(),
@@ -1633,6 +1672,7 @@ mod tests {
         cfg.biweekly_payments.push(BiweeklyPaymentRule {
             account_id: a(), name: "bp".into(), amount: 1, start_date: "2026-02-30".into(),
             from_date: None, to_date: None,
+                skip_dates: Vec::new(),
         });
         cfg.one_off_items.push(OneOffItem {
             account_id: a(), name: "o".into(), amount: -1, date: "tomorrow".into(),
@@ -1921,6 +1961,46 @@ mod tests {
                 ConfigError::Other(msg) => assert!(msg.contains("version"), "{msg}"),
                 other => panic!("{text}: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn every_kind_of_bill_can_skip_a_date() {
+        for (kind, when, due, later) in [
+            ("fixed_payments", r#""day_of_month": 31"#, "2027-02-28", "2027-03-31"),
+            ("yearly_payments", r#""month": 2, "day": 10"#, "2027-02-10", "2028-02-10"),
+            ("semiannual_payments", r#""start_month": 2, "day": 10"#, "2027-02-10", "2027-08-10"),
+            ("quarterly_payments", r#""start_month": 2, "day": 10"#, "2027-02-10", "2027-05-10"),
+            ("biweekly_payments", r#""start_date": "2027-01-27""#, "2027-02-10", "2027-02-24"),
+        ] {
+            let file = |skips: &str| {
+                let text = format!(
+                    r#"{{"version": 2, "accounts": [{{"id": "main", "name": "Main", "starting_balance": 0}}],
+                        "{kind}": [{{"account_id": "main", "name": "Bill", "amount": 500, {when}{skips}}}]}}"#
+                );
+                parse_config_text(&text, "p").unwrap().cfg
+            };
+            let on = |cfg: &FinanceConfig, d: &str| {
+                items_for_account(cfg, "main", CivilDate::parse_ymd(d).unwrap()).unwrap().iter().filter(|i| i.label.ends_with("] Bill")).count()
+            };
+            // Written with and without leading zeros, like every other date.
+            let skipped = file(&format!(r#", "skip_dates": ["{}"]"#, due.replace("-0", "-")));
+            let plain = file("");
+            println!("{kind}: due {due}; with the skip {}, {later} {}", on(&skipped, due), on(&skipped, later));
+            assert_eq!((on(&plain, due), on(&plain, later)), (1, 1));
+            assert_eq!((on(&skipped, due), on(&skipped, later)), (0, 1), "{kind}: only that one date");
+
+            let text = serde_json::to_string(&skipped).unwrap();
+            assert_eq!(parse_config_text(&text, "p").unwrap().cfg, skipped, "{kind}: saved and loaded again");
+            if kind != "fixed_payments" {
+                let text = serde_json::to_string(&plain).unwrap();
+                assert!(!text.contains("skip_dates"), "{kind}: no skips, so the file is as it was");
+            }
+
+            let bad = file(r#", "skip_dates": ["nope"]"#);
+            let w = config_warnings(&bad);
+            assert!(w.len() == 1 && !w[0].rule_left_out && w[0].problem.contains("this skip is ignored"), "{w:?}");
+            assert_eq!(on(&bad, due), 1, "{kind}: a bad skip date doesn't stop the bill");
         }
     }
 }

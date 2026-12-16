@@ -6,7 +6,7 @@
 //! list the new things in `NEW_FEATURES`.
 
 /// The release whose new features are listed at the top of the tab.
-pub const NEW_IN_VERSION: &str = "0.1.7";
+pub const NEW_IN_VERSION: &str = "0.1.9";
 
 pub struct Feature {
     pub name: &'static str,
@@ -21,32 +21,41 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[
-    Feature {
-        name: "Features tab",
-        place: "Features tab",
-        text: "This page. What is new in the latest release is at the top, followed by \
-               everything Cashdays can do, grouped by tab.",
-    },
-    CALENDAR_CLICK,
-    MAIN_FIRST,
-    NEWEST_FIRST,
-    SETTINGS_TAB,
-    SAVED_RIGHT_AWAY,
-    STARTING_LOCK,
-    TEXT_SIZE,
-    PLAIN_TRANSFERS,
-    DAY_COLUMN,
-    PHONE_FILE,
-    START_AT_LOGIN,
-    HIDE_NET,
-    CALENDAR_JOURNAL,
-    BACKUPS,
-    DEPOSITS_WAIT,
-    ONE_OFF_DIRECTION,
-    DELETE_ALL,
-    SCROLL_BARS,
-];
+pub const NEW_FEATURES: &[Feature] = &[SKIP_ANY];
+
+const FEATURES_TAB: Feature = Feature {
+    name: "Features tab",
+    place: "Features tab",
+    text: "This page. What is new in the latest release is at the top, followed by everything \
+           Cashdays can do, grouped by tab.",
+};
+
+const SKIP_ANY: Feature = Feature {
+    name: "Skip a bill once",
+    place: "Agenda > any kind of bill > Skips",
+    text: "Works for monthly, yearly, twice-a-year, quarterly and every-two-weeks bills. Type the \
+           due date of one payment and click + Skip. Only that payment is skipped; click x to \
+           undo.",
+};
+
+const MARKS_FOLLOW: Feature = Feature {
+    name: "Edited bills and paychecks stay cleared",
+    place: "Agenda",
+    text: "Change the name, amount, account or day of a bill, paycheck or one-off, and the ones \
+           you already marked cleared stay cleared. Past paychecks no longer go back to waiting \
+           and drop out of your balance. The same goes for rules moved to another account when \
+           you remove one.",
+};
+
+const LOADS_CHANGES: Feature = Feature {
+    name: "Loads changes made somewhere else",
+    place: "Every tab",
+    text: "When your data file is changed outside this window, for example from another device \
+           through Syncthing, Cashdays loads the change by itself within a few seconds. It asks \
+           Reload or Keep mine only when this window has unsaved changes too, and it looks again \
+           right before every save, so a change that just arrived is never saved over. Reload \
+           takes the other version. Keep mine saves yours and keeps the other one as a copy.",
+};
 
 const ONE_OFF_DIRECTION: Feature = Feature {
     name: "Deposit or Withdrawal on every one-off",
@@ -305,6 +314,7 @@ pub const SECTIONS: &[Section] = &[
                        also ends its reminder. Two identical bills on the same day are cleared \
                        separately.",
             },
+            MARKS_FOLLOW,
             Feature {
                 name: "Hide cleared",
                 place: "Transactions",
@@ -400,12 +410,7 @@ pub const SECTIONS: &[Section] = &[
                        them. Useful for raises and cost-of-living increases, rent changes and \
                        subscriptions that end.",
             },
-            Feature {
-                name: "Skip a bill once",
-                place: "Agenda > Fixed Payments > Skips",
-                text: "Type the date of one payment to skip and click + Skip. Only that month is \
-                       skipped; click x to undo.",
-            },
+            SKIP_ANY,
             Feature {
                 name: "Date checks",
                 place: "Agenda, and an orange bar on every tab",
@@ -485,13 +490,7 @@ pub const SECTIONS: &[Section] = &[
                        crash or power cut leaves either the old file or the new one, never a \
                        half-written one.",
             },
-            Feature {
-                name: "Two windows open at once",
-                place: "Red bar at the top",
-                text: "If another Cashdays window changes your data, saving pauses and a red bar \
-                       asks you to choose: Reload (take the other window's version) or Keep \
-                       mine (save yours; the other version is kept as a copy).",
-            },
+            LOADS_CHANGES,
             Feature {
                 name: "Protection from newer versions",
                 place: "Red bar or start-up window",
@@ -519,6 +518,7 @@ pub const SECTIONS: &[Section] = &[
     Section {
         title: "Look and feel",
         features: &[
+            FEATURES_TAB,
             Feature {
                 name: "Light and dark theme",
                 place: "Settings > Look > Theme",
@@ -578,8 +578,7 @@ mod tests {
     fn new_features_are_also_in_the_full_list() {
         for f in NEW_FEATURES {
             let listed = all().any(|g| g.name == f.name);
-            // The Features tab describes itself only in the new list until next release.
-            assert!(listed || f.name == "Features tab", "\"{}\" is missing from SECTIONS", f.name);
+            assert!(listed, "\"{}\" is missing from SECTIONS", f.name);
         }
     }
 
