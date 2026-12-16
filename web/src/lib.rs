@@ -68,6 +68,11 @@ enum Change {
     /// Remove an account that nothing uses. One with bills or transfers needs the desktop, which
     /// asks where they should go.
     RemoveAccount { id: String },
+    /// Settings kept in the data file, so they are the same on the desktop. Only those given
+    /// are changed.
+    Settings { warn_below: Option<Cents>, banner: Option<bool> },
+    /// The New year reminder has been read, for this year.
+    Newyear { year: i32 },
     /// Dismiss the bill reminders with these keys: the ones that were on screen.
     Dismiss { keys: Vec<String> },
 }
@@ -156,12 +161,20 @@ fn answer(request: &str) -> Result<Value, String> {
         "transfers" => Ok(transfer_list(&req, &cfg)),
         "holdings" => Ok(holdings(&cfg, today)),
         "month" => month(&req, &cfg, today),
+        "due" => due_dates(&req, &cfg, today),
         "backup" => backup(&cfg, today),
         "rules" => rule_list(&req, &cfg, today),
         "preview" => preview(&req, cfg, today),
         "change" => change(&req, cfg, today),
         other => Err(format!("Unknown request: {other}")),
     }
+}
+
+/// True when every word of the search is somewhere in the name: any part of it, in any order,
+/// in small or capital letters. An empty search matches everything.
+fn matches(name: &str, search: &str) -> bool {
+    let name = name.to_lowercase();
+    search.to_lowercase().split_whitespace().all(|word| name.contains(word))
 }
 
 /// Everything that can be marked cleared, as on the desktop's Transactions tab.
@@ -177,6 +190,21 @@ fn transactions(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<
             CivilDate::new(today.year, today.month, days_in_month(today.year, today.month))?,
         ),
         Some("all") => (anchor, today.add_days(ahead)),
+        // Dates entered by hand, "from..to". A blank one means as far as "all" goes.
+        Some(dates) if dates.contains("..") => {
+            let (a, b) = dates.split_once("..").unwrap_or_default();
+            let or = |s: &str, other| if s.is_empty() { Ok(other) } else { CivilDate::parse_ymd(s) };
+            let (a, b) = (or(a, anchor)?, or(b, today.add_days(ahead))?);
+            if i64::from(b.to_days() - a.to_days()) > 2 * rules::DAYS_AHEAD_MAX {
+                return Err("Choose up to 20 years at a time.".to_string());
+            }
+            (a, b)
+        }
+        // One month, like "2026-12".
+        Some(month) if month.len() == 7 => {
+            let first = CivilDate::parse_ymd(&format!("{month}-01"))?;
+            (first, CivilDate::new(first.year, first.month, days_in_month(first.year, first.month))?)
+        }
         // One day, opened from the Calendar.
         Some(day) if day.contains('-') => {
             let day = CivilDate::parse_ymd(day)?;
@@ -184,17 +212,20 @@ fn transactions(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<
         }
         _ => (today.add_days(-7), today.add_days(ahead)),
     };
-    let search = req.search.as_deref().unwrap_or("").trim().to_lowercase();
+    let search = req.search.as_deref().unwrap_or("");
     let cleared: std::collections::HashSet<&str> =
         cfg.cleared_transactions.iter().map(String::as_str).collect();
+    let mut elsewhere = 0;
     let mut rows = Vec::new();
     for offset in 0..=(to.to_days() - from.to_days()) {
         let date = from.add_days(offset);
         for (t, key) in keyed_items_on_date_lenient(cfg, date).0 {
             let name = plain(&t.item.label);
-            if req.account.as_ref().is_some_and(|id| *id != t.account_id)
-                || !name.to_lowercase().contains(&search)
-            {
+            if !matches(name, search) {
+                continue;
+            }
+            if req.account.as_ref().is_some_and(|id| *id != t.account_id) {
+                elsewhere += 1;
                 continue;
             }
             rows.push(Transaction {
@@ -208,7 +239,7 @@ fn transactions(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<
             });
         }
     }
-    Ok(json!({ "rows": rows }))
+    Ok(json!({ "rows": rows, "elsewhere": elsewhere, "from": from.fmt_ymd(), "to": to.fmt_ymd() }))
 }
 
 /// The clear key of a one-off, without the "#2" that a second identical one gets. None when
@@ -391,6 +422,22 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
                 }
                 rules::remove_account(&mut cfg, id, None)?;
             }
+            Change::Settings { warn_below, banner } => {
+                if let Some(amount) = warn_below {
+                    if amount.abs() > 99_999_999_999 {
+                        return Err("That amount is too large.".to_string());
+                    }
+                    cfg.low_balance_threshold = *amount;
+                }
+                if let Some(on) = banner {
+                    cfg.bill_banner_enabled = *on;
+                }
+            }
+            Change::Newyear { year } => {
+                // Never back to an earlier year than the desktop has.
+                let seen = cfg.reminder_dismissed_year.map_or(*year, |y| y.max(*year));
+                cfg.reminder_dismissed_year = Some(seen);
+            }
             Change::Dismiss { keys } => {
                 // A bill that came due on the desktop in the meantime still gets its reminder.
                 let mut seen = finance_cal::reminders::due_bills(&cfg, today);
@@ -411,6 +458,48 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
     }
     let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     Ok(json!({ "text": text, "missing": missing }))
+}
+
+// ─── Reminders ───
+
+/// The desktop's New year reminder: how many monthly bills there are, and how many other rules
+/// have From / To dates, until it is dismissed for this year.
+fn new_year(cfg: &FinanceConfig, today: CivilDate) -> Option<Value> {
+    cfg.reminder_dismissed_year.filter(|y| *y < today.year)?;
+    let all = serde_json::to_value(cfg).ok()?;
+    let dated = |r: &&Value| {
+        ["from_date", "to_date"].iter().any(|f| r[f].as_str().is_some_and(|d| !d.trim().is_empty()))
+    };
+    let others: usize = KINDS
+        .iter()
+        .filter(|k| **k != "fixed_payments")
+        .filter_map(|k| all[k].as_array())
+        .map(|list| list.iter().filter(dated).count())
+        .sum();
+    Some(json!({ "year": today.year, "monthly": cfg.fixed_payments.len(), "others": others }))
+}
+
+/// The next days a bill is due, as it is in the form, skipped or not. With a date in `range`,
+/// also whether it is due then.
+fn due_dates(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Value, String> {
+    let Some(Change::Rule { kind, item: Some(item), .. }) = req.changes.first() else {
+        return Err("No bill was given.".to_string());
+    };
+    let mut item = item.clone();
+    item["skip_dates"] = json!([]);
+    check_rule(cfg, &item)?;
+    let alone = only(cfg, kind, &item)?;
+    let next: Vec<String> = (0..=1100)
+        .map(|n| today.add_days(n))
+        .filter(|d| only_key(&alone, *d).is_some())
+        .take(6)
+        .map(|d| d.fmt_ymd())
+        .collect();
+    let due = match req.range.as_deref() {
+        Some(d) => only_key(&alone, CivilDate::parse_ymd(d)?).is_some(),
+        None => false,
+    };
+    Ok(json!({ "next": next, "due": due }))
 }
 
 // ─── Calendar ───
@@ -525,13 +614,13 @@ fn tidy_transfer(cfg: &FinanceConfig, t: &TransferRule) -> Result<TransferRule, 
 
 /// The transfers, newest first. With an account chosen, only those that involve it.
 fn transfer_list(req: &Request, cfg: &FinanceConfig) -> Value {
-    let search = req.search.as_deref().unwrap_or("").trim().to_lowercase();
+    let search = req.search.as_deref().unwrap_or("");
     let rows: Vec<Value> = cfg
         .transfers
         .iter()
         .rev()
         .filter(|t| req.account.as_ref().is_none_or(|id| *id == t.from_account || *id == t.to_account))
-        .filter(|t| t.name.to_lowercase().contains(&search))
+        .filter(|t| matches(&t.name, search))
         .map(|t| {
             json!({
                 "item": t,
@@ -851,7 +940,7 @@ fn preview(req: &Request, cfg: FinanceConfig, today: CivilDate) -> Result<Value,
 
 /// Every repeating bill and income: the ones that still go on first, newest first in each kind.
 fn rule_list(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Value, String> {
-    let search = req.search.as_deref().unwrap_or("").trim().to_lowercase();
+    let search = req.search.as_deref().unwrap_or("");
     let mut cfg = cfg.clone();
     let mut rows = Vec::new();
     for kind in KINDS {
@@ -859,7 +948,7 @@ fn rule_list(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Val
         for rule in with_list(&mut cfg, kind, AsValues)?.into_iter().rev() {
             let account = rule["account_id"].as_str().unwrap_or("").to_string();
             if req.account.as_ref().is_some_and(|id| *id != account)
-                || !rule["name"].as_str().unwrap_or("").to_lowercase().contains(&search)
+                || !matches(rule["name"].as_str().unwrap_or(""), search)
             {
                 continue;
             }
@@ -885,7 +974,7 @@ fn rule_list(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Val
 
 /// The one-offs, newest first like the desktop's Agenda.
 fn one_offs(req: &Request, cfg: &FinanceConfig) -> Value {
-    let search = req.search.as_deref().unwrap_or("").trim().to_lowercase();
+    let search = req.search.as_deref().unwrap_or("");
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut rows = Vec::new();
     for item in &cfg.one_off_items {
@@ -895,7 +984,7 @@ fn one_offs(req: &Request, cfg: &FinanceConfig) -> Value {
             nth_key(&k, *n - 1)
         });
         if req.account.as_ref().is_some_and(|id| *id != item.account_id)
-            || !item.name.to_lowercase().contains(&search)
+            || !matches(&item.name, search)
         {
             continue;
         }
@@ -984,6 +1073,8 @@ fn balances(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Valu
         "days_ahead": ahead,
         "threshold": cfg.low_balance_threshold,
         "low": low,
+        "banner": cfg.bill_banner_enabled,
+        "new_year": new_year(cfg, today),
         "reminder": (!bills.is_empty())
             .then(|| finance_cal::reminders::summary_line(&bills, today)),
         "bills": bills.iter().map(|b| &b.key).collect::<Vec<_>>(),
@@ -1372,5 +1463,74 @@ mod tests {
         assert_eq!(month(Value::Null, "2028-02")["days"].as_array().unwrap().len(), 29, "a leap year");
         assert_eq!(month(Value::Null, "2040-01")["far"], true);
         assert_eq!(month(Value::Null, "2020-01")["days"][0]["ends"], json!([]), "none before the Anchor Date");
+    }
+
+    #[test]
+    fn transactions_can_be_listed_for_a_month_or_for_dates() {
+        let text = home(json!([bill("Rent", 100, 5)]), json!([]), &[]);
+        let list = |range: &str| -> Value {
+            let req = json!({"op": "transactions", "text": text, "today": "2026-12-15", "range": range, "days": 30});
+            serde_json::from_str(&run(&req.to_string())).unwrap()
+        };
+        let dates = |range: &str| -> (Vec<String>, String, String) {
+            let r = list(range)["result"].clone();
+            let rows = r["rows"].as_array().unwrap().iter().map(|t| t["date"].as_str().unwrap().to_string()).collect();
+            (rows, r["from"].as_str().unwrap().into(), r["to"].as_str().unwrap().into())
+        };
+        assert_eq!(dates("2028-02"), (vec!["2028-02-05".into()], "2028-02-01".into(), "2028-02-29".into()));
+        assert_eq!(dates("2027-01-05..2027-02-05").0, ["2027-01-05", "2027-02-05"], "both ends count");
+        assert_eq!(dates("2027-01-06..2027-02-04").0, [""; 0]);
+        assert_eq!(dates("2026-12-10..").2, "2027-01-14", "a blank To goes as far as Days ahead");
+        assert!(list("1900-01-01..2100-01-01")["error"].is_string());
+    }
+
+    #[test]
+    fn a_search_finds_any_part_of_a_name() {
+        for (search, found) in [("", true), ("insur", true), ("ANCE", true), ("ins car", true), (" car  ins ", true), ("car boat", false), ("cat", false)] {
+            assert_eq!(matches("Car insurance", search), found, "{search:?}");
+        }
+    }
+
+    #[test]
+    fn settings_and_the_new_year_reminder() {
+        let mut v: Value = serde_json::from_str(&home(json!([bill("Rent", 100, 5)]), json!([]), &[])).unwrap();
+        v["reminder_dismissed_year"] = json!(2025);
+        v["yearly_payments"] = json!([{"account_id": "main", "name": "Plates", "amount": 1, "month": 3, "day": 1, "from_date": "2027-01-01"}]);
+        let text = v.to_string();
+        let got = ask("balances", &text, json!([]))["result"].clone();
+        assert_eq!(got["new_year"], json!({"year": 2026, "monthly": 1, "others": 1}));
+        let w = file_of(&act(&text, json!({"do": "newyear", "year": 2026})).unwrap());
+        assert!(ask("balances", &w.to_string(), json!([]))["result"]["new_year"].is_null());
+        let w = file_of(&act(&w.to_string(), json!({"do": "newyear", "year": 2025})).unwrap());
+        assert_eq!(w["reminder_dismissed_year"], 2026, "never back");
+
+        let w = file_of(&act(&text, json!({"do": "settings", "warn_below": 25_000})).unwrap());
+        assert_eq!((&w["low_balance_threshold"], &w["bill_banner_enabled"]), (&json!(25_000), &json!(true)));
+        let w = file_of(&act(&w.to_string(), json!({"do": "settings", "banner": false})).unwrap());
+        assert_eq!((&w["low_balance_threshold"], &w["bill_banner_enabled"]), (&json!(25_000), &json!(false)));
+    }
+
+    #[test]
+    fn the_next_due_dates_of_a_bill_for_skipping() {
+        let text = home(json!([]), json!([]), &[]);
+        let due = |kind: &str, when: Value, range: Value| -> Value {
+            let mut item = json!({"account_id": "main", "name": "Bill", "amount": 500, "from_date": null, "to_date": null, "skip_dates": ["2027-02-10"]});
+            item.as_object_mut().unwrap().extend(when.as_object().unwrap().clone());
+            let req = json!({"op": "due", "text": text, "today": "2026-12-15", "range": range, "changes": [{"do": "rule", "kind": kind, "old": null, "item": item, "keep_past": false}]});
+            serde_json::from_str::<Value>(&run(&req.to_string())).unwrap()
+        };
+        let yearly = due("yearly_payments", json!({"month": 2, "day": 10}), json!("2027-02-11"));
+        assert_eq!(yearly["result"], json!({"next": ["2027-02-10", "2028-02-10", "2029-02-10"], "due": false}), "skipped ones are listed too");
+        let two = due("biweekly_payments", json!({"start_date": "2027-01-27"}), json!("2027-02-10"));
+        assert_eq!((two["result"]["next"].as_array().unwrap().len(), &two["result"]["due"]), (6, &json!(true)));
+        assert!(due("yearly_payments", json!({"month": 2, "day": 0}), Value::Null)["error"].is_string());
+    }
+
+    #[test]
+    fn a_search_counts_matches_in_other_accounts() {
+        let text = home(json!([bill("Rent", 100, 16), {"account_id": "save", "name": "Rent box", "amount": 5, "day_of_month": 17}]), json!([]), &[]);
+        let req = json!({"op": "transactions", "text": text, "today": "2026-12-15", "range": "2026-12", "account": "main", "search": "rent"});
+        let got = serde_json::from_str::<Value>(&run(&req.to_string())).unwrap()["result"].clone();
+        assert_eq!((got["rows"].as_array().unwrap().len(), &got["elsewhere"]), (1, &json!(1)));
     }
 }
