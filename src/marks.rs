@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::calendar::CivilDate;
-use crate::rules::{keyed_items_on_date_lenient, FinanceConfig};
+use crate::rules::{early_day, keyed_items_on_date_lenient, prune_cleared_early, FinanceConfig};
 
 /// The lists whose transactions can be marked cleared, as they are called in the data file.
 const ONE_OFFS: &str = "one_off_items";
@@ -63,23 +63,48 @@ fn edited_rule(
 
 /// True for `key` itself and for "key#2", "key#3", ..., which later identical items of the
 /// same day get.
-fn is_one(k: &str, key: &str) -> bool {
+pub fn is_one(k: &str, key: &str) -> bool {
     k.strip_prefix(key).is_some_and(|rest| {
         rest.is_empty() || rest.strip_prefix('#').is_some_and(|n| n.parse::<u32>().is_ok())
     })
 }
 
 /// How many of the identical items with this key are marked cleared.
-fn count(cfg: &FinanceConfig, key: &str) -> usize {
+pub fn count(cfg: &FinanceConfig, key: &str) -> usize {
     cfg.cleared_transactions.iter().filter(|k| is_one(k, key)).count()
 }
 
 /// Marks the first `n` of the identical items with this key cleared, and no others.
-fn set_count(cfg: &mut FinanceConfig, key: &str, n: usize) {
+pub fn set_count(cfg: &mut FinanceConfig, key: &str, n: usize) {
     cfg.cleared_transactions.retain(|k| !is_one(k, key));
     cfg.cleared_transactions.extend((1..=n).map(|i| {
         if i == 1 { key.to_string() } else { format!("{key}#{i}") }
     }));
+    prune_cleared_early(cfg);
+}
+
+/// Takes one mark off the identical items with this key. Gives the day it counted on, if it was
+/// cleared early.
+pub fn take(cfg: &mut FinanceConfig, key: &str) -> Option<CivilDate> {
+    let n = count(cfg, key);
+    let last = if n <= 1 { key.to_string() } else { format!("{key}#{n}") };
+    let early = early_day(cfg, &last);
+    set_count(cfg, key, n.saturating_sub(1));
+    early
+}
+
+/// Marks one more of the identical items with this key cleared. With the day it was cleared, if
+/// that was early: it still counts on that day, unless its own date is now no later.
+pub fn put(cfg: &mut FinanceConfig, key: &str, early: Option<CivilDate>) {
+    let n = count(cfg, key) + 1;
+    set_count(cfg, key, n);
+    if let Some(day) = early {
+        let last = if n == 1 { key.to_string() } else { format!("{key}#{n}") };
+        cfg.cleared_early.insert(last.clone(), day.fmt_ymd());
+        if early_day(cfg, &last).is_none() {
+            cfg.cleared_early.remove(&last);
+        }
+    }
 }
 
 /// Settings with only this rule in them, to see when it falls and what its transactions are
@@ -125,15 +150,15 @@ fn places(
     cfg: &FinanceConfig,
     kind: &str,
     rule: &Value,
-    days: &[CivilDate],
+    days: &[(CivilDate, Option<CivilDate>)],
     today: CivilDate,
-) -> Vec<String> {
+) -> Vec<(String, Option<CivilDate>)> {
     let Some(alone) = only(cfg, kind, rule) else { return Vec::new() };
     if kind == ONE_OFFS {
         // Its only date, wherever that is now.
         let date = rule["date"].as_str().and_then(|d| CivilDate::parse_ymd(d).ok());
         return match date.and_then(|d| key_on(&alone, d)) {
-            Some(key) if !days.is_empty() => vec![key],
+            Some(key) if !days.is_empty() => vec![(key, days[0].1)],
             _ => Vec::new(),
         };
     }
@@ -144,7 +169,7 @@ fn places(
     };
     let mut used: Vec<CivilDate> = Vec::new();
     let mut keys = Vec::new();
-    for day in days {
+    for (day, early) in days {
         let found = (0..=reach)
             .flat_map(|n| [day.add_days(n), day.add_days(-n)])
             .filter(|d| !by_month || (d.year, d.month) == (day.year, day.month))
@@ -152,7 +177,7 @@ fn places(
             .find_map(|d| key_on(&alone, d).map(|key| (d, key)));
         if let Some((d, key)) = found {
             used.push(d);
-            keys.push(key);
+            keys.push((key, *early));
         }
     }
     keys
@@ -168,8 +193,8 @@ pub struct MarkKeeper {
 struct Edit {
     kind: &'static str,
     index: usize,
-    /// The days that were cleared when the edit started.
-    days: Vec<CivilDate>,
+    /// The days that were cleared when the edit started, and when, if that was early.
+    days: Vec<(CivilDate, Option<CivilDate>)>,
     /// The marks put in for those days, for the rule as it is now.
     placed: Vec<String>,
     /// The rule and all the marks as `follow` left them. If they are different next time,
@@ -192,19 +217,25 @@ impl MarkKeeper {
         });
         let (days, placed) = match same_edit {
             Some(e) => (e.days, e.placed),
-            None => cleared_days(before, kind, &old).into_iter().unzip(),
+            None => cleared_days(before, kind, &old)
+                .into_iter()
+                .map(|(day, key)| {
+                    let n = count(before, &key);
+                    let last = if n <= 1 { key.clone() } else { format!("{key}#{n}") };
+                    ((day, early_day(before, &last)), key)
+                })
+                .unzip(),
         };
         if !days.is_empty() {
             for key in &placed {
-                let left = count(cfg, key).saturating_sub(1);
-                set_count(cfg, key, left);
+                take(cfg, key);
             }
         }
         let placed = places(cfg, kind, &new, &days, today);
-        for key in &placed {
-            let n = count(cfg, key) + 1;
-            set_count(cfg, key, n);
+        for (key, early) in &placed {
+            put(cfg, key, *early);
         }
+        let placed = placed.into_iter().map(|(key, _)| key).collect();
         self.edit = Some(Edit {
             kind,
             index,
@@ -222,7 +253,14 @@ pub fn move_account(cfg: &mut FinanceConfig, from: &str, to: &str) {
         .into_iter()
         .partition(|k| k.split('|').nth(1) == Some(from));
     cfg.cleared_transactions = staying;
-    for key in moving {
+    let moving: Vec<(String, Option<CivilDate>)> = moving
+        .into_iter()
+        .map(|k| {
+            let early = cfg.cleared_early.remove(&k).and_then(|d| CivilDate::parse_ymd(&d).ok());
+            (k, early)
+        })
+        .collect();
+    for (key, early) in moving {
         let mut parts = key.splitn(3, '|');
         let (Some(date), _, Some(rest)) = (parts.next(), parts.next(), parts.next()) else { continue };
         // Without the "#2" of a second identical item: it gets its number again in its new place.
@@ -231,8 +269,7 @@ pub fn move_account(cfg: &mut FinanceConfig, from: &str, to: &str) {
             _ => rest,
         };
         let key = format!("{date}|{to}|{rest}");
-        let n = count(cfg, &key) + 1;
-        set_count(cfg, &key, n);
+        put(cfg, &key, early);
     }
 }
 
@@ -404,5 +441,36 @@ mod tests {
              "2026-12-03|save|[Monthly Income] Pension|185000#2"]
         );
         println!("Account removed, rules moved to Savings: their paychecks are still cleared");
+    }
+
+    #[test]
+    fn an_early_day_follows_its_bill_when_it_is_edited() {
+        let mut cfg = crate::rules::parse_config_text(
+            r#"{"version": 2, "accounts": [{"id": "main", "name": "Main", "starting_balance": 0}, {"id": "save", "name": "Savings", "starting_balance": 0}],
+                "fixed_payments": [{"account_id": "main", "name": "Rent", "amount": 30000, "day_of_month": 20}]}"#,
+            "p",
+        )
+        .unwrap()
+        .cfg;
+        let today = CivilDate::parse_ymd("2026-12-15").unwrap();
+        crate::rules::set_cleared(&mut cfg, "2026-12-20|main|[Fixed Payment] Rent|-30000", true, today);
+        let mut keeper = MarkKeeper::default();
+        let mut edit = |cfg: &mut FinanceConfig, f: &dyn Fn(&mut crate::rules::FixedPaymentRule)| {
+            let before = cfg.clone();
+            f(&mut cfg.fixed_payments[0]);
+            keeper.follow(&before, cfg, today);
+            println!("{:?} early {:?}", cfg.cleared_transactions, cfg.cleared_early);
+            cfg.cleared_early.clone().into_iter().collect::<Vec<_>>()
+        };
+        let one = |k: &str| vec![(k.to_string(), "2026-12-15".to_string())];
+        assert_eq!(edit(&mut cfg, &|r| r.name = "Re".into()), one("2026-12-20|main|[Fixed Payment] Re|-30000"));
+        assert_eq!(edit(&mut cfg, &|r| r.amount = 31_000), one("2026-12-20|main|[Fixed Payment] Re|-31000"));
+        // Half typed: the 2nd, which has passed. The rest of the number brings it back.
+        assert_eq!(edit(&mut cfg, &|r| r.day_of_month = 2), []);
+        assert_eq!(edit(&mut cfg, &|r| r.day_of_month = 28), one("2026-12-28|main|[Fixed Payment] Re|-31000"));
+        crate::rules::remove_account(&mut cfg, "main", Some("save")).unwrap();
+        assert_eq!(cfg.cleared_early.keys().collect::<Vec<_>>(), ["2026-12-28|save|[Fixed Payment] Re|-31000"]);
+        crate::rules::set_cleared(&mut cfg, "2026-12-28|save|[Fixed Payment] Re|-31000", false, today);
+        assert!(cfg.cleared_early.is_empty() && cfg.cleared_transactions.is_empty());
     }
 }

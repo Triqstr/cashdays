@@ -6,7 +6,7 @@
 //! list the new things in `NEW_FEATURES`.
 
 /// The release whose new features are listed at the top of the tab.
-pub const NEW_IN_VERSION: &str = "0.1.9";
+pub const NEW_IN_VERSION: &str = "0.1.10";
 
 pub struct Feature {
     pub name: &'static str,
@@ -21,13 +21,21 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[SKIP_ANY];
+pub const NEW_FEATURES: &[Feature] = &[CLEAR_EARLY];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
     place: "Features tab",
     text: "This page. What is new in the latest release is at the top, followed by everything \
            Cashdays can do, grouped by tab.",
+};
+
+const CLEAR_EARLY: Feature = Feature {
+    name: "Clear bills and deposits early",
+    place: "Transactions",
+    text: "When your pay comes early, or a bill goes through early, tick it cleared that day. It \
+           then counts in your balances from that day instead of its own date. Untick it to put \
+           it back.",
 };
 
 const SKIP_ANY: Feature = Feature {
@@ -232,6 +240,7 @@ pub const SECTIONS: &[Section] = &[
             DAY_COLUMN,
             HIDE_NET,
             DEPOSITS_WAIT,
+            CLEAR_EARLY,
             Feature {
                 name: "One account or all accounts",
                 place: "Daily Balances > Show",

@@ -113,6 +113,10 @@ pub struct FinanceConfig {
     pub one_off_items: Vec<OneOffItem>,
     #[serde(default)]
     pub cleared_transactions: Vec<String>,
+    /// Bills and deposits marked cleared before their date: the clear key, and the day it was
+    /// marked. They count on that day instead of their own. Left out of the file while empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub cleared_early: std::collections::BTreeMap<String, String>,
     /// Year for which the "new year: review effective dates" reminder was last dismissed.
     #[serde(default)]
     pub reminder_dismissed_year: Option<i32>,
@@ -282,6 +286,7 @@ impl Default for FinanceConfig {
             social_security_incomes: Vec::new(),
             one_off_items: Vec::new(),
             cleared_transactions: Vec::new(),
+            cleared_early: Default::default(),
             reminder_dismissed_year: None,
             reminders_since: None,
             dismissed_reminders: Vec::new(),
@@ -899,6 +904,73 @@ pub fn seed_deposits_wait(cfg: &mut FinanceConfig, today: CivilDate) -> bool {
     true
 }
 
+/// The date of the transaction a clear key belongs to: keys start with it.
+fn key_date(key: &str) -> Option<CivilDate> {
+    CivilDate::parse_ymd(key.split('|').next()?).ok()
+}
+
+/// The day a transaction counts on because it was marked cleared before its own date. None
+/// when it wasn't: then it counts on its date.
+pub fn early_day(cfg: &FinanceConfig, key: &str) -> Option<CivilDate> {
+    let day = CivilDate::parse_ymd(cfg.cleared_early.get(key)?).ok()?;
+    (day < key_date(key)? && cfg.cleared_transactions.iter().any(|k| k == key)).then_some(day)
+}
+
+/// Ticks or unticks a transaction. Ticked before its date, it counts from today; unticked, it
+/// goes back to its own date.
+pub fn set_cleared(cfg: &mut FinanceConfig, key: &str, on: bool, today: CivilDate) {
+    if !on {
+        cfg.cleared_transactions.retain(|k| k != key);
+        cfg.cleared_early.remove(key);
+    } else if !cfg.cleared_transactions.iter().any(|k| k == key) {
+        cfg.cleared_transactions.push(key.to_string());
+        cfg.cleared_early.remove(key);
+        if key_date(key).is_some_and(|due| today < due) {
+            cfg.cleared_early.insert(key.to_string(), today.fmt_ymd());
+        }
+    }
+}
+
+/// Forgets the early days of marks that are gone.
+pub fn prune_cleared_early(cfg: &mut FinanceConfig) {
+    let marks: std::collections::HashSet<&String> = cfg.cleared_transactions.iter().collect();
+    cfg.cleared_early.retain(|k, _| marks.contains(k));
+}
+
+/// A bill or deposit on the day it counts.
+pub struct DayItem {
+    pub tagged: TaggedItem,
+    pub key: String,
+    /// Its own date, when it was cleared early and counts on this day instead. The label says
+    /// so too.
+    pub due: Option<CivilDate>,
+}
+
+/// What counts on `date`: its own bills and deposits, without those cleared earlier, and then
+/// the later ones that were cleared early on this day.
+pub fn day_items(cfg: &FinanceConfig, date: CivilDate) -> Vec<DayItem> {
+    let mut out: Vec<DayItem> = keyed_items_on_date_lenient(cfg, date)
+        .0
+        .into_iter()
+        .filter(|(_, key)| cfg.cleared_early.is_empty() || early_day(cfg, key).is_none())
+        .map(|(tagged, key)| DayItem { tagged, key, due: None })
+        .collect();
+    let ymd = date.fmt_ymd();
+    for key in cfg.cleared_early.iter().filter(|(_, d)| **d == ymd).map(|(k, _)| k) {
+        if early_day(cfg, key).is_none() {
+            continue;
+        }
+        let Some(due) = key_date(key) else { continue };
+        // Nothing has this key any more when the bill was deleted: then it doesn't count.
+        let found = keyed_items_on_date_lenient(cfg, due).0.into_iter().find(|(_, k)| k == key);
+        if let Some((mut tagged, key)) = found {
+            tagged.item.label += &format!(" (early, due {})", due.fmt_ymd());
+            out.push(DayItem { tagged, key, due: Some(due) });
+        }
+    }
+    out
+}
+
 /// The items of one account on `date`, split into those that count in the balances and the
 /// deposits that are waiting to be cleared (see `FinanceConfig::deposits_wait_since`). With the
 /// setting off, or for a date after `today`, nothing waits. Strict, like `items_for_account`.
@@ -909,6 +981,19 @@ pub fn counted_items_for_account(
     today: CivilDate,
 ) -> Result<(Vec<ScheduledItem>, Vec<ScheduledItem>), String> {
     let items = items_for_account(cfg, acc_id, date)?;
+    if !cfg.cleared_early.is_empty() {
+        let mut counted = Vec::new();
+        let mut waiting = Vec::new();
+        for i in day_items(cfg, date).into_iter().filter(|i| i.tagged.account_id == acc_id) {
+            let delta = i.tagged.item.delta;
+            if i.due.is_none() && deposit_is_waiting(cfg, date, today, delta, &i.key) {
+                waiting.push(i.tagged.item);
+            } else {
+                counted.push(i.tagged.item);
+            }
+        }
+        return Ok((counted, waiting));
+    }
     let since = cfg
         .deposits_wait_since
         .as_deref()
@@ -975,6 +1060,7 @@ pub fn delete_all_transactions(cfg: &mut FinanceConfig) -> (usize, usize) {
         !label.starts_with("[One-Off Deposit] ") && !label.starts_with("[One-Off Withdrawal] ")
     };
     cfg.cleared_transactions.retain(rule_key);
+    prune_cleared_early(cfg);
     cfg.dismissed_reminders.retain(rule_key);
     counts
 }
