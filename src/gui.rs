@@ -6,7 +6,8 @@ use crate::ledger::{
     project_account_balances, project_total_balances, AccountDailyRow, AccountDayEntry,
 };
 use crate::rules::{
-    account_name, all_items_on_date_lenient, config_warnings, keyed_items_on_date_lenient,
+    account_name, all_items_on_date_lenient, config_warnings, items_for_account,
+    keyed_items_on_date_lenient,
     ss_wednesday_ordinal, transfers_on_date, AccountInfo, ConfigError, DAYS_AHEAD_MAX, FONT_SCALE_MAX, FONT_SCALE_MIN,
     BiweeklyIncomeRule, BiweeklyPaymentRule, FinanceConfig, FixedPaymentRule, MonthlyIncomeRule,
     OneOffItem, QuarterlyPaymentRule, SemiannualPaymentRule, SemimonthlyIncomeRule,
@@ -4124,6 +4125,12 @@ impl FinanceGuiApp {
                         );
                         Self::skips_row(
                             ui,
+                            FinanceConfig {
+                                fixed_payments: vec![item.clone()],
+                                ..Self::empty_config()
+                            },
+                            &item.account_id,
+                            self.today,
                             &mut item.skip_dates,
                             &mut self.needs_save,
                             &mut self.status_msg,
@@ -4217,6 +4224,12 @@ impl FinanceGuiApp {
                         );
                         Self::skips_row(
                             ui,
+                            FinanceConfig {
+                                yearly_payments: vec![item.clone()],
+                                ..Self::empty_config()
+                            },
+                            &item.account_id,
+                            self.today,
                             &mut item.skip_dates,
                             &mut self.needs_save,
                             &mut self.status_msg,
@@ -4312,6 +4325,12 @@ impl FinanceGuiApp {
                         );
                         Self::skips_row(
                             ui,
+                            FinanceConfig {
+                                semiannual_payments: vec![item.clone()],
+                                ..Self::empty_config()
+                            },
+                            &item.account_id,
+                            self.today,
                             &mut item.skip_dates,
                             &mut self.needs_save,
                             &mut self.status_msg,
@@ -4407,6 +4426,12 @@ impl FinanceGuiApp {
                         );
                         Self::skips_row(
                             ui,
+                            FinanceConfig {
+                                quarterly_payments: vec![item.clone()],
+                                ..Self::empty_config()
+                            },
+                            &item.account_id,
+                            self.today,
                             &mut item.skip_dates,
                             &mut self.needs_save,
                             &mut self.status_msg,
@@ -4588,6 +4613,12 @@ impl FinanceGuiApp {
                         );
                         Self::skips_row(
                             ui,
+                            FinanceConfig {
+                                biweekly_payments: vec![item.clone()],
+                                ..Self::empty_config()
+                            },
+                            &item.account_id,
+                            self.today,
                             &mut item.skip_dates,
                             &mut self.needs_save,
                             &mut self.status_msg,
@@ -5131,9 +5162,25 @@ impl FinanceGuiApp {
         });
     }
 
-    /// The dates on which a bill is skipped, with a box to add one.
+    /// A file with no rules at all. (`Default` is the starter file, which has sample bills.)
+    fn empty_config() -> FinanceConfig {
+        FinanceConfig {
+            monthly_incomes: Vec::new(),
+            fixed_payments: Vec::new(),
+            yearly_payments: Vec::new(),
+            biweekly_incomes: Vec::new(),
+            ..Default::default()
+        }
+    }
+
+    /// The dates on which a bill is skipped, with a box to add one. `alone` is a file with only
+    /// this bill, to see when it is due: a date it isn't due on is refused, because skipping it
+    /// would do nothing.
     fn skips_row(
         ui: &mut egui::Ui,
+        mut alone: FinanceConfig,
+        account_id: &str,
+        today: CivilDate,
         skip_dates: &mut Vec<String>,
         needs_save: &mut bool,
         status_msg: &mut String,
@@ -5163,19 +5210,59 @@ impl FinanceGuiApp {
                     .desired_width(80.0)
                     .hint_text("YYYY-MM-DD"),
             );
+            let msg_id = id.with("problem");
+            let mut problem =
+                ui.memory(|m| m.data.get_temp::<String>(msg_id).unwrap_or_default());
             if ui.small_button("+ Skip").clicked() {
-                if let Ok(d) = CivilDate::parse_ymd(buf.trim()) {
-                    let date = d.fmt_ymd();
-                    if !skip_dates.contains(&date) {
-                        skip_dates.push(date);
-                        *needs_save = true;
+                alone.fixed_payments.iter_mut().for_each(|r| r.skip_dates.clear());
+                alone.yearly_payments.iter_mut().for_each(|r| r.skip_dates.clear());
+                alone.semiannual_payments.iter_mut().for_each(|r| r.skip_dates.clear());
+                alone.quarterly_payments.iter_mut().for_each(|r| r.skip_dates.clear());
+                alone.biweekly_payments.iter_mut().for_each(|r| r.skip_dates.clear());
+                let due = |d: CivilDate| {
+                    items_for_account(&alone, account_id, d).is_ok_and(|i| !i.is_empty())
+                };
+                // A short year, like 27-01-01, means 2027.
+                let typed = CivilDate::parse_ymd(buf.trim()).and_then(|d| {
+                    let year = if (0..100).contains(&d.year) { d.year + 2000 } else { d.year };
+                    CivilDate::new(year, d.month, d.day)
+                });
+                problem = match typed {
+                    Ok(d) if due(d) => {
+                        let date = d.fmt_ymd();
+                        if !skip_dates.contains(&date) {
+                            skip_dates.push(date);
+                            *needs_save = true;
+                        }
+                        buf.clear();
+                        String::new()
                     }
-                    buf.clear();
-                } else {
-                    *status_msg = "Invalid skip date".to_string();
-                }
+                    typed => {
+                        let next: Vec<String> = (0..=1100)
+                            .map(|n| today.add_days(n))
+                            .filter(|d| due(*d))
+                            .take(2)
+                            .map(|d| d.fmt_ymd())
+                            .collect();
+                        let mut text = match typed {
+                            Ok(d) => format!("Not due on {}.", d.fmt_ymd()),
+                            Err(_) => "Type the date as YYYY-MM-DD.".to_string(),
+                        };
+                        if !next.is_empty() {
+                            text += &format!(" Next due: {}", next.join(", "));
+                        }
+                        *status_msg = text.clone();
+                        text
+                    }
+                };
             }
-            ui.memory_mut(|m| m.data.insert_temp(id, buf));
+            if !problem.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &problem);
+            }
+            ui.memory_mut(|m| {
+                m.data.insert_temp(id, buf);
+                m.data.insert_temp(msg_id, problem);
+            });
         });
     }
 
@@ -7651,8 +7738,16 @@ mod six_fixes_tests {
             let texts = open(&ctx, &mut app, section);
             let button = find(&texts, "+ Skip").center();
             let entry = egui::pos2(find(&texts, "+ Skip").min.x - 40.0, button.y);
+            let skips = |app: &FinanceGuiApp| serde_json::to_value(&app.cfg).unwrap()[kind][0]["skip_dates"].as_array().map_or(0, Vec::len);
+            // A day it isn't due, as when the year is typed wrong: refused, and says when it is due.
             click(&ctx, &mut app, entry, AGENDA);
-            frame(&ctx, &mut app, vec![egui::Event::Text("2027-2-10".into())], AGENDA);
+            frame(&ctx, &mut app, vec![egui::Event::Text("12-01-01".into())], AGENDA);
+            click(&ctx, &mut app, button, AGENDA);
+            println!("{section}: 12-01-01 -> {}", app.status_msg);
+            assert!(skips(&app) == 0 && app.status_msg.starts_with("Not due on 2012-01-01. Next due: "), "{section}: {}", app.status_msg);
+            let texts = frame(&ctx, &mut app, vec![], AGENDA);
+            assert!(texts.iter().any(|(t, _)| t.starts_with("Not due on 2012-01-01")), "{section}: shown beside the box");
+            type_amount(&ctx, &mut app, entry, "27-2-10");   // a short year is the 2000s
             click(&ctx, &mut app, button, AGENDA);
             let saved = serde_json::to_value(&app.cfg).unwrap()[kind][0]["skip_dates"].clone();
             println!("{section}: skips {saved}");

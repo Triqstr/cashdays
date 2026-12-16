@@ -265,7 +265,8 @@ impl Default for FinanceConfig {
                 month: 3,
                 day: 15,
                 from_date: None,
-                to_date: None, skip_dates: Vec::new(),
+                to_date: None,
+                skip_dates: Vec::new(),
             }],
             semiannual_payments: Vec::new(),
             quarterly_payments: Vec::new(),
@@ -1651,15 +1652,18 @@ mod tests {
         });
         cfg.yearly_payments.push(YearlyPaymentRule {
             account_id: a(), name: "y".into(), amount: 1, month: 1, day: 1,
-            from_date: bad(), to_date: None, skip_dates: Vec::new(),
+            from_date: bad(), to_date: None,
+                skip_dates: Vec::new(),
         });
         cfg.semiannual_payments.push(SemiannualPaymentRule {
             account_id: a(), name: "sa".into(), amount: 1, start_month: 1, day: 1,
-            from_date: bad(), to_date: None, skip_dates: Vec::new(),
+            from_date: bad(), to_date: None,
+                skip_dates: Vec::new(),
         });
         cfg.quarterly_payments.push(QuarterlyPaymentRule {
             account_id: a(), name: "q".into(), amount: 1, start_month: 1, day: 1,
-            from_date: bad(), to_date: None, skip_dates: Vec::new(),
+            from_date: bad(), to_date: None,
+                skip_dates: Vec::new(),
         });
         cfg.biweekly_incomes.push(BiweeklyIncomeRule {
             account_id: a(), name: "bi".into(), amount: 1, start_date: "".into(),
@@ -1667,7 +1671,8 @@ mod tests {
         });
         cfg.biweekly_payments.push(BiweeklyPaymentRule {
             account_id: a(), name: "bp".into(), amount: 1, start_date: "2026-02-30".into(),
-            from_date: None, to_date: None, skip_dates: Vec::new(),
+            from_date: None, to_date: None,
+                skip_dates: Vec::new(),
         });
         cfg.one_off_items.push(OneOffItem {
             account_id: a(), name: "o".into(), amount: -1, date: "tomorrow".into(),
