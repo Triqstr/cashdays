@@ -30,11 +30,11 @@ const kinds = {
   yearly_payments: () => ({ month: 1 + rnd(12), day: 1 + rnd(28) }), semiannual_payments: () => ({ start_month: 1 + rnd(12), day: 1 + rnd(28) }), quarterly_payments: () => ({ start_month: 1 + rnd(12), day: 1 + rnd(28) }),
   social_security_incomes: () => ({ birth_day: 1 + rnd(31), payment_day_override: rnd(3) ? null : 1 + rnd(28) }),
 };
-let days = 0, waiting = 0, cleared = 0, transfers = 0, bad = 0; const used = {};
+let days = 0, waiting = 0, cleared = 0, early = 0, transfers = 0, bad = 0; const used = {};
 const same = (what, a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) { bad++; const i = a.findIndex((x, i) => JSON.stringify(x) !== JSON.stringify(b[i])); console.log("DIFFERENT", what, "desktop", a[i], "browser", b[i], a.length, b.length); } else days += a.length; };
 for (let k = 0; k < N; k++) {
   const ids = ["main", "savings", "bills"].slice(0, 1 + rnd(3)), pick = () => ids[rnd(ids.length)];
-  const cfg = { version: 2, anchor_date: day(rnd(120)), low_balance_threshold: rnd(50000), days_ahead: 60, cleared_transactions: [], transfers: [], one_off_items: [],
+  const cfg = { version: 2, anchor_date: day(rnd(120)), low_balance_threshold: rnd(50000), days_ahead: 60, cleared_transactions: [], cleared_early: {}, transfers: [], one_off_items: [],
     accounts: ids.map(id => ({ id, name: id, starting_balance: rnd(500000) - 100000 })) };
   if (rnd(5)) cfg.deposits_wait_since = day(60 + rnd(250));
   for (const [kind, make] of Object.entries(kinds)) { cfg[kind] = []; for (let i = rnd(3); i > 0; i--) { used[kind] = (used[kind] || 0) + 1;
@@ -44,7 +44,11 @@ for (let k = 0; k < N; k++) {
   const today = day(130 + rnd(250)), ahead = 1 + rnd(400);
   // Mark some deposits cleared, as the Transactions tab would.
   for (const c of [["monthly_incomes", "[Monthly Income] "], ["one_off_items", "[One-Off Deposit] "]]) for (const r of cfg[c[0]]) if (r.amount > 0) for (let d = 0; d < 400; d++) {
-    const on = r.date ? r.date === day(d) : Number(day(d).slice(8)) === r.day_of_month; if (on && rnd(2)) { cfg.cleared_transactions.push(`${day(d)}|${r.account_id}|${c[1]}${r.name}|${r.amount}`); cleared++; } }
+    const on = r.date ? r.date === day(d) : Number(day(d).slice(8)) === r.day_of_month; if (on && rnd(2)) { cfg.cleared_transactions.push(`${day(d)}|${r.account_id}|${c[1]}${r.name}|${r.amount}`); cleared++;
+      // Some of them before their date.
+      if (!rnd(3)) { cfg.cleared_early[cfg.cleared_transactions.at(-1)] = day(d - 1 - rnd(12)); early++; } } }
+  for (const r of cfg.fixed_payments) for (let d = 20; d < 400; d++) if (Number(day(d).slice(8)) === r.day_of_month && !rnd(4)) {
+    const key = `${day(d)}|${r.account_id}|[Fixed Payment] ${r.name}|${-r.amount}`; cfg.cleared_transactions.push(key); cfg.cleared_early[key] = day(d - 1 - rnd(12)); early++; }
   const span = Math.round((Date.parse(today) - Date.parse(cfg.anchor_date)) / 864e5) + ahead, text = JSON.stringify(cfg);
   const all = ask({ op: "balances", text, today, account: null, days: ahead });
   waiting += all.rows.reduce((n, r) => n + r.items.filter(i => i.waiting).length, 0);
@@ -63,6 +67,6 @@ for (let k = 0; k < N; k++) {
     for (const r of mine.rows) { const sum = r.items.reduce((n, i) => n + (i.waiting ? 0 : i.amount), 0); if (prev + sum !== r.balance) { bad++; console.log("ITEMS DON'T ADD UP", id, r); } prev = r.balance; }
   }
 }
-console.log(`${N} made-up data files, with ${Object.values(used).reduce((a, b) => a + b)} repeating rules of all ${Object.keys(used).length} kinds, ${transfers} transfers, ${cleared} cleared marks, ${waiting} waiting deposits`);
+console.log(`${N} made-up data files, with ${Object.values(used).reduce((a, b) => a + b)} repeating rules of all ${Object.keys(used).length} kinds, ${transfers} transfers, ${cleared} cleared marks, ${early} cleared early, ${waiting} waiting deposits`);
 console.log(`${days.toLocaleString()} daily balances compared, ${bad} differences`);
 process.exit(bad ? 1 : 0);

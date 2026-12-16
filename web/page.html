@@ -72,7 +72,7 @@ button.t{width:100%;border-width:0 0 1px;border-radius:0;color:var(--ink);text-a
 .dotp{width:20px;height:20px;border:2px solid var(--soft);border-radius:10px}.t.sel{background:var(--now);box-shadow:inset 4px 0 var(--key)}.t.sel .dotp{background:var(--key);border-color:var(--key)}.adding .t.now:not(.sel){background:none}
 #when{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;flex:1 0 100%;min-width:0;font-size:min(var(--size),18px)}#when[hidden],#when [hidden]{display:none}#when select,#when input{flex:1 1 7.5em;min-width:0;min-height:40px;padding:4px 8px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px}#when label{display:flex;flex:1 1 9.5em;gap:6px;align-items:center;min-width:0}
 #seek{display:flex;flex-wrap:wrap;gap:8px;padding:0 10px 6px}#seek[hidden]{display:none}#seekGo{padding:4px 12px;min-height:38px}.soft{color:var(--soft);font-size:.9em}.seeking #rows{overflow-x:clip}.seeking .t{touch-action:pan-y;user-select:none;-webkit-user-select:none}
-.o .i .d{white-space:normal;overflow-wrap:anywhere}.note.year{background:var(--now)}.skipped{background:var(--key);color:var(--bg);font-weight:600}#sform p{color:var(--soft);margin-top:0}#sform #sMsg{color:var(--out)}
+.o .i .d{white-space:normal;overflow-wrap:anywhere}.ear{display:inline-block;margin-left:.4em;font-size:.86em;color:var(--in);text-decoration:none}.note.year{background:var(--now)}.skipped{background:var(--key);color:var(--bg);font-weight:600}#sform p{color:var(--soft);margin-top:0}#sform #sMsg{color:var(--out)}
 .o.over .n,.o.over .a{color:var(--soft)}
 .tick{display:flex;align-items:center;gap:8px;min-height:44px}dialog .tick input{width:22px;min-height:22px;height:22px;flex:none}
 details{margin:8px 0}summary{min-height:40px;display:flex;align-items:center;color:var(--key);cursor:pointer}summary::before{content:"+";width:1.2em}details[open] summary::before{content:"\2212"}summary span{white-space:pre}
@@ -428,13 +428,21 @@ function balances(r, now, out) {
     line.dataset.date = row.date;
     row.items.forEach((it, n) => {
       if (n) items.append(", ");
-      items.append(it.name + "\u00a0", el("span", "a " + (it.neutral || it.waiting ? "" : it.amount < 0 ? "out" : "in"), (it.amount > 0 && !it.neutral ? "+" : "") + money(it.amount)));
+      items.append(early(it.name) + "\u00a0", el("span", "a " + (it.neutral || it.waiting ? "" : it.amount < 0 ? "out" : "in"), (it.amount > 0 && !it.neutral ? "+" : "") + money(it.amount)));
       if (it.waiting) items.append(el("span", "w", " waiting to clear"));
     });
     if (!row.items.length && row.today) items.append(el("span", "w", "Today"));
     line.append(day, items, el("div", "b" + (row.balance < r.threshold ? " out" : ""), money(row.balance)));
     out.append(line);
   }
+}
+// "Pay (early, due 2027-01-03)", with the date written like the others here.
+const early = name => name.replace(/\(early, due (\d{4}-\d\d-\d\d)\)/, (_, d) => "(early, due " + long(d) + ")");
+// A transaction's name, with a note when it counts on another day than its own.
+function nameOf(t, all, tag) {
+  const box = el(tag, "i n", early(t.name) + (all ? " [" + t.account + "]" : ""));
+  if (t.early) { box.append(" ", el("span", "ear", "Counts " + long(t.early))); }
+  return box;
 }
 function transactions(req, all, out, notes) {
   const find = $("find").value.trim();
@@ -466,14 +474,14 @@ function transactions(req, all, out, notes) {
     if (before !== checkedIn) { checkedIn = before; recheck(req); }
     for (const t of rows) {
       const day = heading(out, state, t.date), line = el("button", "t" + (t.today ? " now" : "") + (t.cleared ? " done" : ""));
-      line.dataset.key = t.key; line.item = t; line.append(el("span", "dotp"), day, el("span", "i n", t.name + (all ? " [" + t.account + "]" : "")), el("span", "a " + (t.amount < 0 ? "out" : "in"), (t.amount > 0 ? "+" : "") + money(t.amount)));
+      line.dataset.key = t.key; line.item = t; line.append(el("span", "dotp"), day, nameOf(t, all, "span"), el("span", "a " + (t.amount < 0 ? "out" : "in"), (t.amount > 0 ? "+" : "") + money(t.amount)));
       out.append(line);
     }
   } else for (const t of rows) {
     const day = heading(out, state, t.date), line = el("label", "t" + (t.today ? " now" : "") + (t.cleared ? " done" : "")), c = el("input"); line.dataset.key = t.key;
     c.type = "checkbox"; c.checked = t.cleared; c.dataset.key = t.key; c.setAttribute("aria-label", t.name + ", " + t.date + ", cleared");
     c.onchange = () => tap(t.key, c.checked);
-    line.append(c, day, el("div", "i n", t.name + (all ? " [" + t.account + "]" : "")), el("div", "a " + (t.amount < 0 ? "out" : "in"), (t.amount > 0 ? "+" : "") + money(t.amount)));
+    line.append(c, day, nameOf(t, all, "div"), el("div", "a " + (t.amount < 0 ? "out" : "in"), (t.amount > 0 ? "+" : "") + money(t.amount)));
     out.append(line);
   }
   if (!rows.length) out.append(el("div", "note", seek ? found.off ? "Everything found is swiped off." : find ? "Nothing matches your search." : "Nothing on these dates." : oneDay ? "No bills or deposits on this day. Transfers are under Agenda." : "No transactions to show."));
@@ -605,7 +613,7 @@ function calendar(req, all, out) {
     const row = (name, cls, text, bold) => { const l = el("div", "jl" + (bold ? " end" : "")); l.append(el("span", "i", name), el("span", "a " + cls, text)); list.append(l); };
     for (const i of d.items) {
       const plain_ = i.transfer && all;
-      row((i.transfer ? "Transfer: " + i.name + " (" + i.account + ")" : i.name + (all ? " [" + i.account + "]" : "")) + (i.waiting ? " (waiting to clear)" : ""), plain_ || i.waiting ? "" : i.amount < 0 ? "out" : "in", (i.amount > 0 && !plain_ ? "+" : "") + money(i.amount));
+      row((i.transfer ? "Transfer: " + i.name + " (" + i.account + ")" : early(i.name) + (all ? " [" + i.account + "]" : "")) + (i.waiting ? " (waiting to clear)" : ""), plain_ || i.waiting ? "" : i.amount < 0 ? "out" : "in", (i.amount > 0 && !plain_ ? "+" : "") + money(i.amount));
     }
     if (!d.items.length) row(d.today ? "Today, nothing scheduled" : "\u00a0", "", "");
     for (const e of d.ends) row("End of day" + (all ? ", " + e.account : ""), e.balance < r.threshold ? "out" : "", money(e.balance), true);

@@ -192,7 +192,7 @@ async def saving(b):
     ok("a row cleared just now stays until Hide cleared is changed", await g.locator(".t.done").count() == 1)
     await g.uncheck("#hide"); await g.click("#seekGo"); await g.fill("#find", "phone"); await wait(100)
     names = await g.locator(".t .n").all_inner_texts()
-    ok("search, with totals", names and set(names) == {"Phone"} and f"{len(names)} found" in await g.inner_text("#sumText"), str(names))
+    ok("search, with totals", names and set(names) == {"Phone", "Phone Counts Dec 15"} and f"{len(names)} found" in await g.inner_text("#sumText"), str(names))
     await g.fill("#find", ""); await g.select_option("#range", "all"); ok("All goes back to the Anchor Date", (await g.inner_text(".t >> nth=0 >> .d")) == "Tue 1")
     await g.select_option("#range", "month"); last = await g.locator("h2").all_inner_texts(); ok("This month", last == ["December 2026"], str(last))
     h = await g.eval_on_selector_all(".t", "r=>Math.min(...r.map(e=>e.offsetHeight))"); ok(f"rows are {h} px high: tight, but easy to tap", 36 <= h <= 44)
@@ -464,6 +464,19 @@ async def saving(b):
     await g.click("#sumDone"); ok("Done brings the cleared boxes back", await g.locator("#rows input").count() > 0 and await g.is_visible("#addUp") and not await g.is_visible("#sum") and await sel() == 0)
     await row("Internet").click(); await wait(400); ok("and a tap marks cleared again", await ticked("Internet") != ("Internet" in str(start["cleared_transactions"])))
     await g.click("#addUp"); ok("the next time starts empty", "Tap what you want" in await say_()); await g.click("#sumDone"); await g.evaluate("view.range = ''; draw()")
+
+    print("\nClearing early")
+    soon = json.loads(json.dumps(start)); soon["one_off_items"] += [dict(account_id="main", name="Early pay", amount=50000, date="2026-12-18"), dict(account_id="main", name="Early rent", amount=-30000, date="2026-12-19")]
+    await put(soon); await wait(5600); await g.select_option("#acct", label="Main"); await tab("B"); bal0 = float(await today_balance()); at_ = lambda d: g.locator(f'.r[data-date="{d}"] .b').inner_text(); d19 = await at_("2026-12-19")
+    await tab("T"); await row("Early pay").click(); await wait(400); d = await j(); ok("a deposit ticked before its date: the file keeps the day", d["cleared_early"] == {"2026-12-18|main|[One-Off Deposit] Early pay|50000": "2026-12-15"}, str(d.get("cleared_early"))); txt = await row("Early pay").inner_text(); ok("the row says when it counts", "Counts Dec 15" in txt, txt)
+    if SHOTS: await g.screenshot(path=SHOTS + "/early.png")
+    await tab("B"); ok("it counts today", float(await today_balance()) == bal0 + 500); txt = await g.inner_text(".r.now"); ok("and is listed today, with its own date", "Early pay (early, due Dec 18)" in txt, txt)
+    await tab("T"); await row("Early rent").click(); await wait(400); await tab("B"); ok("a bill the same way", float(await today_balance()) == bal0 + 200); ok("from its own date on, nothing is different", await at_("2026-12-20") is not None and float(await at_("2026-12-20")) == float(d19) - 45, await at_("2026-12-20"))
+    if SHOTS: await g.screenshot(path=SHOTS + "/earlyb.png")
+    await desktop_agrees("with a deposit and a bill cleared early")
+    await tab("C"); txt = await g.locator('.j[data-day="2026-12-15"]').inner_text(); ok("the Calendar has them today", "Early rent (early, due Dec 19)" in txt and await g.locator('.j[data-day="2026-12-19"]').count() == 0, txt); await g.locator('.sq[data-day="2026-12-15"]').click(); ok("and the day's list too", "Early pay" in await g.inner_text("#rows") and "Mortgage" in await g.inner_text("#rows")); await g.click("#dayAll")
+    await row("Early pay").click(); await wait(300); await row("Early rent").click(); await wait(400); ok("unticked: the file is as it was", same(await j(), soon)); await tab("B"); ok("and so is the balance", float(await today_balance()) == bal0)
+    await put(start); await wait(5600)
 
     print("\nSearch, and swiping off what isn't wanted")
     many = json.loads(json.dumps(start)); many["one_off_items"] += [dict(account_id="main", name=n, amount=a, date=d) for n, a, d in (("Walmart groceries", -8123, "2026-12-02"), ("WALMART oil change", -4500, "2026-12-05"), ("Walmart groceries", -6010, "2026-12-16"), ("Refund from Walmart", 2000, "2026-12-13"), ("Walmart groceries", -9900, "2027-01-20"), ("Grocery outlet", -3000, "2026-12-13"))]

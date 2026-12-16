@@ -5,6 +5,7 @@
 //!
 //! A browser gives Rust no clock, so the page always sends today's date.
 
+use finance_cal::marks::{count, is_one, put, set_count, take};
 use finance_cal::calendar::{CivilDate, days_in_month};
 use finance_cal::ledger::{project_account_balances, project_total_balances};
 use finance_cal::money::Cents;
@@ -86,6 +87,8 @@ struct Transaction {
     amount: Cents,
     key: String,
     cleared: bool,
+    /// The day it counts on, when it was cleared before its date.
+    early: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -219,7 +222,13 @@ fn transactions(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<
     let mut rows = Vec::new();
     for offset in 0..=(to.to_days() - from.to_days()) {
         let date = from.add_days(offset);
-        for (t, key) in keyed_items_on_date_lenient(cfg, date).0 {
+        let mut found = keyed_items_on_date_lenient(cfg, date).0;
+        if from == to {
+            // A single day also has the ones that count on it because they were cleared early.
+            let early = rules::day_items(cfg, date).into_iter().filter(|i| i.due.is_some());
+            found.extend(early.map(|i| (i.tagged, i.key)));
+        }
+        for (t, key) in found {
             let name = plain(&t.item.label);
             if !matches(name, search) {
                 continue;
@@ -235,6 +244,7 @@ fn transactions(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<
                 account: account_name(cfg, &t.account_id).to_string(),
                 amount: t.item.delta,
                 cleared: cleared.contains(key.as_str()),
+                early: rules::early_day(cfg, &key).map(|d| d.fmt_ymd()),
                 key,
             });
         }
@@ -264,38 +274,23 @@ fn nth_key(key: &str, n: usize) -> String {
     if n == 0 { key.to_string() } else { format!("{key}#{}", n + 1) }
 }
 
-/// How many of the items with this key are marked cleared.
-fn marks(cfg: &FinanceConfig, key: &str) -> usize {
-    cfg.cleared_transactions.iter().filter(|k| is_one(k, key)).count()
-}
-
-/// True for `key` itself and for "key#2", "key#3", ...
-fn is_one(k: &str, key: &str) -> bool {
-    k.strip_prefix(key).is_some_and(|rest| {
-        rest.is_empty() || rest.strip_prefix('#').is_some_and(|n| n.parse::<u32>().is_ok())
-    })
-}
-
-/// Marks the first `n` of the identical items with this key cleared, and no others.
-fn set_marks(cfg: &mut FinanceConfig, key: &str, n: usize) {
-    cfg.cleared_transactions.retain(|k| !is_one(k, key));
-    cfg.cleared_transactions.extend((0..n).map(|i| nth_key(key, i)));
-}
-
-/// Takes a one-off out, with its cleared mark if it has one. Gives its place in the list and
-/// whether it was cleared, or None when it isn't there any more. Identical ones can't be told
+/// Takes a one-off out, with its cleared mark if it has one. Gives its place in the list,
+/// whether it was cleared and the day it counted on if that was early, or None when it isn't there any more. Identical ones can't be told
 /// apart, so a cleared one is taken only when all of them are.
-fn take_one_off(cfg: &mut FinanceConfig, old: &OneOffItem) -> Option<(usize, bool)> {
+fn take_one_off(cfg: &mut FinanceConfig, old: &OneOffItem) -> Option<(usize, bool, Option<CivilDate>)> {
     let at = cfg.one_off_items.iter().rposition(|i| i == old)?;
-    let mut cleared = false;
+    let (mut cleared, mut early) = (false, None);
     if let Some(key) = key_of(cfg, old) {
         let same = cfg.one_off_items.iter().filter(|i| key_of(cfg, i).as_ref() == Some(&key)).count();
-        let marked = marks(cfg, &key).min(same);
+        let marked = count(cfg, &key).min(same);
         cleared = marked == same;
-        set_marks(cfg, &key, marked - usize::from(cleared));
+        set_count(cfg, &key, marked);
+        if cleared {
+            early = take(cfg, &key);
+        }
     }
     cfg.one_off_items.remove(at);
-    Some((at, cleared))
+    Some((at, cleared, early))
 }
 
 /// What is wrong with a one-off, if anything.
@@ -329,7 +324,7 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
     let mut missing = 0;
     for c in &req.changes {
         match c {
-            Change::Mark { key, on: false } => cfg.cleared_transactions.retain(|k| k != key),
+            Change::Mark { key, on: false } => rules::set_cleared(&mut cfg, key, false, today),
             Change::Mark { key, on: true } => {
                 if cfg.cleared_transactions.contains(key) {
                     continue;
@@ -343,7 +338,8 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
                         keyed_items_on_date_lenient(&cfg, d).0.iter().any(|(_, k)| k == key)
                     });
                 if there {
-                    cfg.cleared_transactions.push(key.clone());
+                    // Before its date, it counts from today.
+                    rules::set_cleared(&mut cfg, key, true, today);
                 } else {
                     missing += 1;
                 }
@@ -355,15 +351,15 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
                 // new one start out cleared.
                 if let Some(key) = key_of(&cfg, &item) {
                     let same = cfg.one_off_items.iter().filter(|i| key_of(&cfg, i).as_ref() == Some(&key)).count();
-                    let marked = marks(&cfg, &key).min(same);
-                    set_marks(&mut cfg, &key, marked);
+                    let marked = count(&cfg, &key).min(same);
+                    set_count(&mut cfg, &key, marked);
                 }
                 cfg.one_off_items.push(item);
             }
             Change::Edit { old, item } => {
                 check(&cfg, item)?;
                 let item = tidy(item);
-                let Some((at, cleared)) = take_one_off(&mut cfg, old) else {
+                let Some((at, cleared, early)) = take_one_off(&mut cfg, old) else {
                     missing += 1;
                     continue;
                 };
@@ -372,8 +368,11 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
                 let same = cfg.one_off_items.iter().filter(|i| key.is_some() && key_of(&cfg, i) == key).count();
                 cfg.one_off_items.insert(at, item);
                 if let Some(key) = key {
-                    let marked = marks(&cfg, &key).min(same);
-                    set_marks(&mut cfg, &key, marked + usize::from(cleared));
+                    let marked = count(&cfg, &key).min(same);
+                    set_count(&mut cfg, &key, marked);
+                    if cleared {
+                        put(&mut cfg, &key, early);
+                    }
                 }
             }
             Change::Transfer { old, item } => {
@@ -528,13 +527,13 @@ fn month(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Value, 
         let date = first.add_days(n);
         let mut items = Vec::new();
         let mut touched: Vec<&str> = Vec::new();
-        let found = keyed_items_on_date_lenient(cfg, date).0;
-        for (t, key) in found.iter().filter(|(t, _)| wanted(&t.account_id)) {
+        let found = rules::day_items(cfg, date);
+        for (t, key, due) in found.iter().map(|i| (&i.tagged, &i.key, i.due)).filter(|(t, ..)| wanted(&t.account_id)) {
             items.push(json!({
                 "name": plain(&t.item.label),
                 "account": account_name(cfg, &t.account_id),
                 "amount": t.item.delta,
-                "waiting": rules::deposit_is_waiting(cfg, date, today, t.item.delta, key),
+                "waiting": due.is_none() && rules::deposit_is_waiting(cfg, date, today, t.item.delta, key),
             }));
             touched.push(&t.account_id);
         }
@@ -868,7 +867,7 @@ fn change_rule(
         for day in days {
             let Some(key) = only_key(&alone, day) else { continue };
             let same = keyed_items_on_date_lenient(cfg, day).0.iter().filter(|(_, k)| is_one(k, &key)).count();
-            let marked = marks(cfg, &key);
+            let marked = count(cfg, &key);
             if marked > 0 && marked >= same {
                 cleared.push((day, key));
             }
@@ -888,12 +887,10 @@ fn change_rule(
         "biweekly_incomes" | "biweekly_payments" => (6, false),
         _ => (30, true),
     };
-    for (_, key) in &cleared {
-        let left = marks(cfg, key).saturating_sub(1);
-        set_marks(cfg, key, left);
-    }
+    let cleared: Vec<(CivilDate, Option<CivilDate>)> =
+        cleared.into_iter().map(|(day, key)| (day, take(cfg, &key))).collect();
     let mut used = Vec::new();
-    for (day, _) in cleared {
+    for (day, early) in cleared {
         let found = (0..=reach)
             .flat_map(|n| [day.add_days(n), day.add_days(-n)])
             .filter(|d| !by_month || (d.year, d.month) == (day.year, day.month))
@@ -901,8 +898,7 @@ fn change_rule(
             .find_map(|d| alone.iter().find_map(|a| only_key(a, d)).map(|k| (d, k)));
         if let Some((d, key)) = found {
             used.push(d);
-            let n = marks(cfg, &key) + 1;
-            set_marks(cfg, &key, n);
+            put(cfg, &key, early);
         }
     }
     Ok(true)
@@ -1532,5 +1528,56 @@ mod tests {
         let req = json!({"op": "transactions", "text": text, "today": "2026-12-15", "range": "2026-12", "account": "main", "search": "rent"});
         let got = serde_json::from_str::<Value>(&run(&req.to_string())).unwrap()["result"].clone();
         assert_eq!((got["rows"].as_array().unwrap().len(), &got["elsewhere"]), (1, &json!(1)));
+    }
+
+    #[test]
+    fn a_tap_before_its_date_counts_it_from_today() {
+        let text = home(json!([bill("Rent", 30_000, 20)]), json!([pay("Pension", 200_000, 18)]), &[]);
+        let today = CivilDate::parse_ymd("2026-12-15").unwrap();
+        let main = |v: &Value| balances_today(&read(&v.to_string()).unwrap(), today).unwrap()[0];
+        let start = main(&serde_json::from_str(&text).unwrap());
+        let (rent, pension) = ("2026-12-20|main|[Fixed Payment] Rent|-30000", "2026-12-18|main|[Monthly Income] Pension|200000");
+        let v = file_of(&act(&text, json!({"do": "mark", "key": rent, "on": true})).unwrap());
+        assert_eq!(main(&v), start - 30_000, "a bill");
+        let v = file_of(&act(&v.to_string(), json!({"do": "mark", "key": pension, "on": true})).unwrap());
+        assert_eq!(main(&v), start + 170_000, "and a deposit, the same way");
+        assert_eq!(v["cleared_early"], json!({rent: "2026-12-15", pension: "2026-12-15"}));
+        let list = |op: &str, range: &str| -> Value {
+            let req = json!({"op": op, "text": v.to_string(), "today": "2026-12-15", "range": range, "account": "main"});
+            serde_json::from_str::<Value>(&run(&req.to_string())).unwrap()["result"].clone()
+        };
+        let month = list("month", "2026-12");
+        assert_eq!(month["days"][14]["items"].as_array().unwrap().len(), 2, "the Calendar has them today");
+        assert_eq!((&month["days"][17]["items"], &month["days"][19]["items"]), (&json!([]), &json!([])));
+        let rows = list("transactions", "2026-12")["rows"].clone();
+        assert!(rows.as_array().unwrap().iter().any(|t| t["date"] == "2026-12-20" && t["early"] == "2026-12-15"), "{rows}");
+        assert_eq!(list("transactions", "2026-12-15")["rows"].as_array().unwrap().len(), 2, "that day lists them too");
+
+        // Editing the bill keeps the day.
+        let old = v["fixed_payments"][0].clone();
+        let mut new = old.clone();
+        new["name"] = json!("House");
+        new["day_of_month"] = json!(25);
+        let w = file_of(&act(&v.to_string(), json!({"do": "rule", "kind": "fixed_payments", "old": old, "item": new, "keep_past": false})).unwrap());
+        assert_eq!((main(&w), &w["cleared_early"]["2026-12-25|main|[Fixed Payment] House|-30000"]), (start + 170_000, &json!("2026-12-15")));
+        // Both off again: the file is as it was.
+        let v = file_of(&act(&v.to_string(), json!({"do": "mark", "key": rent, "on": false})).unwrap());
+        let v = file_of(&act(&v.to_string(), json!({"do": "mark", "key": pension, "on": false})).unwrap());
+        assert_eq!((main(&v), &v["cleared_early"]), (start, &Value::Null));
+    }
+
+    #[test]
+    fn an_edited_one_off_keeps_the_day_it_was_cleared_early() {
+        let item = |name: &str, date: &str| json!({"account_id": "main", "name": name, "amount": 5_000, "date": date});
+        let text = home(json!([]), json!([]), &[]);
+        let v = file_of(&act(&text, json!({"do": "add", "item": item("Refund", "2026-12-20")})).unwrap());
+        let v = file_of(&act(&v.to_string(), json!({"do": "mark", "key": "2026-12-20|main|[One-Off Deposit] Refund|5000", "on": true})).unwrap());
+        let w = file_of(&act(&v.to_string(), json!({"do": "edit", "old": item("Refund", "2026-12-20"), "item": item("Tax refund", "2026-12-22")})).unwrap());
+        assert_eq!(w["cleared_early"], json!({"2026-12-22|main|[One-Off Deposit] Tax refund|5000": "2026-12-15"}));
+        // To a date that isn't later: still cleared, on its own date.
+        let w = file_of(&act(&v.to_string(), json!({"do": "edit", "old": item("Refund", "2026-12-20"), "item": item("Refund", "2026-12-14")})).unwrap());
+        assert_eq!((w["cleared_early"].clone(), w["cleared_transactions"].as_array().unwrap().len()), (Value::Null, 1));
+        let w = file_of(&act(&v.to_string(), json!({"do": "delete", "old": item("Refund", "2026-12-20")})).unwrap());
+        assert_eq!((w["cleared_early"].clone(), w["cleared_transactions"].clone()), (Value::Null, json!([])));
     }
 }
