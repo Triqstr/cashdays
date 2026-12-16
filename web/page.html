@@ -51,7 +51,7 @@ dialog input:not([type=radio]),dialog select{width:100%;min-width:0;min-height:4
 .two span{display:flex;min-height:44px;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:6px}
 .two #fOut:checked+span{background:var(--out);color:var(--bg);font-weight:600}.two #fIn:checked+span{background:var(--in);color:var(--bg);font-weight:600}
 .two input:focus-visible+span{outline:3px solid var(--key);outline-offset:1px}
-.acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}#fDelete,#rDelete{margin-left:auto}#fMsg,#rMsg{color:var(--out);font-weight:600}#fNote{color:var(--soft)}
+.acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}#fDelete,#rDelete,#mDelete,#aDelete{margin-left:auto}#fMsg,#rMsg,#mMsg,#aMsg{color:var(--out);font-weight:600}#fNote,#mNote,#aNote{color:var(--soft)}
 .bill .acts{margin-top:6px}.bill button{min-height:38px;border-color:currentColor;color:inherit}
 .split{display:flex;justify-content:space-between;align-items:center}.split button{min-height:38px;padding:4px 10px}
 .o.over .n,.o.over .a{color:var(--soft)}
@@ -146,6 +146,29 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
     <div id="rActs" class="acts"><button id="rSave" class="main">Save</button><button type="button" id="rCancel">Cancel</button><button type="button" id="rDelete" class="del">Delete</button></div>
     <div id="rSure"><p id="rAsk"></p><ul id="rRows"></ul>
       <div class="acts"><button type="button" id="rKeep" class="main"></button><button type="button" id="rAll"></button><button type="button" id="rBack">Back</button></div></div>
+  </form>
+</dialog>
+<dialog id="mform" aria-labelledby="mTitle">
+  <form method="dialog" autocomplete="off">
+    <h1 id="mTitle" tabindex="-1"></h1>
+    <label>Amount <input type="text" id="mAmount" inputmode="decimal" placeholder="0.00"></label>
+    <label>From <select id="mFrom"></select></label>
+    <label>To <select id="mTo"></select></label>
+    <label>Date <input type="date" id="mDate"></label>
+    <label>Name <input type="text" id="mName" maxlength="80" autocapitalize="sentences" placeholder="Transfer"></label>
+    <p id="mNote"></p><p id="mMsg" role="alert"></p>
+    <div class="acts"><button id="mSave" class="main">Save</button><button type="button" id="mCancel">Cancel</button><button type="button" id="mDelete" class="del">Delete</button></div>
+    <div id="mSure" class="acts"><span>Delete this transfer?</span><button type="button" id="mYes" class="del">Yes, delete it</button><button type="button" id="mNo">No</button></div>
+  </form>
+</dialog>
+<dialog id="aform" aria-labelledby="aTitle">
+  <form method="dialog" autocomplete="off">
+    <h1 id="aTitle" tabindex="-1"></h1>
+    <label>Name <input type="text" id="aName" maxlength="40" autocapitalize="words"></label>
+    <label>Balance <input type="text" id="aStart" placeholder="0.00"></label>
+    <p id="aNote"></p><p id="aMsg" role="alert"></p>
+    <div class="acts"><button id="aSave" class="main">Save</button><button type="button" id="aCancel">Cancel</button><button type="button" id="aDelete" class="del">Remove</button></div>
+    <div id="aSure" class="acts"><span id="aAsk"></span><button type="button" id="aYes" class="del">Yes, remove it</button><button type="button" id="aNo">No</button></div>
   </form>
 </dialog>
 <script>
@@ -303,6 +326,7 @@ function heading(out, state, date) {
   return el("div", "d" + (wd === 0 ? " sun" : ""), DAY[wd] + " " + d);
 }
 function draw() {
+  accounts();
   const now = today(), id = $("acct").value, req = { text: now_(), today: now, account: id || null, days: view.days || null };
   let r, broken = "";
   // A bad date stops the balances, but not the tab where it can be fixed.
@@ -327,7 +351,7 @@ function draw() {
   for (const w of r.warnings) notes.push(el("div", "note low", w));
   if (broken) notes.push(el("div", "note low", "The balances can't be worked out until this is fixed: " + broken));
   const out = document.createDocumentFragment();
-  if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else if (tab === "O") oneOffs(req, id === "", out); else agenda(req, id === "", out);
+  if (tab === "B") balances(r, now, out); else if (tab === "T") transactions(req, id === "", out, notes); else if (tab === "O") oneOffs(req, id === "", out); else { agenda(req, id === "", out); others(req, out); }
   $("notes").replaceChildren(...notes);
   $("rows").replaceChildren(out);
   if (focus) for (const e of $("rows").querySelectorAll("input")) if (e.dataset.key === focus) e.focus({ preventScroll: true });
@@ -572,8 +596,100 @@ $("rCancel").onclick = () => $("rform").close();
 $("rform").addEventListener("input", () => { $("rMsg").textContent = ""; if (asked) ask2(null); boxes(); });
 $("rSkipAdd").onclick = () => { const d = $("rSkip").value; if (d && !skips.includes(d)) skips = [...skips, d].sort(); $("rSkip").value = ""; boxes(); };
 
+// ─── Transfers and accounts, at the end of the Agenda ───
+function section(out, title, label, id, act) {
+  const head = el("h2", "split", title);
+  if (label) { const b = el("button", "", label); b.id = id; b.onclick = act; head.append(b); }
+  out.append(head);
+}
+function others(req, out) {
+  const id = req.account, t = ask({ op: "transfers", ...req, search: $("find").value }), h = ask({ op: "holdings", ...req });
+  const enough = h.rows.length > 1;
+  section(out, "Transfers", enough && "+ Add a transfer", "addMove", () => moveForm(null, t.anchor));
+  for (const o of t.rows) {
+    const line = el("button", "o"), mid = el("div", "i"), out_ = o.item.from_account === id, i = o.item;
+    mid.append(el("div", "n", i.name), el("div", "d", (o.date ? weekday(o.date) + ", " + long(o.date) : "Bad date") + ". " + o.from + " to " + o.to));
+    line.append(mid, el("div", "a " + (id ? out_ ? "out" : "in" : ""), (id ? out_ ? "-" : "+" : "") + money(i.amount)));
+    line.onclick = () => moveForm(i, t.anchor);
+    out.append(line);
+  }
+  if (!t.rows.length) out.append(el("div", "note", !enough ? "Add a second account to move money between them." : $("find").value.trim() ? "Nothing matches your search." : "No transfers" + (id ? " in this account." : ".")));
+  if ($("find").value.trim()) return;
+  section(out, "Accounts, with today's balance", "+ Add an account", "addAcct", () => acctForm(null, h.anchor));
+  for (const a of h.rows) {
+    const line = el("button", "o"), mid = el("div", "i"); mid.append(el("div", "n", a.name));
+    line.append(mid, el("div", "a " + (a.balance < 0 ? "out" : ""), a.balance === null ? "" : money(a.balance)));
+    line.onclick = () => acctForm(a, h.anchor);
+    out.append(line);
+  }
+}
+// The engine checks a change before its form closes; then it is saved like any other.
+async function finish(dialog, msg, change) {
+  if (saving) return;
+  try { apply(now_(), [change]); } catch (x) { $(msg).textContent = x.message; return; }
+  saving = true;
+  try { if (await allowed()) { $(dialog).close(); await make(change); } else $(msg).textContent = "Not saved. " + $("said").textContent; }
+  finally { saving = false; }
+}
+let move = null, moveFrom = null;
+function moveNote() {
+  const d = $("mDate").value;
+  $("mNote").textContent = moveFrom && d && d < moveFrom ? "This is before your Anchor Date (" + moveFrom + "), so it won't count in your balances." : "";
+}
+function moveForm(item, from) {
+  move = item; moveFrom = from;
+  const opts = () => [...$("acct").options].filter(o => o.value).map(o => new Option(o.text, o.value));
+  $("mFrom").replaceChildren(...opts()); $("mTo").replaceChildren(...opts());
+  const first = item ? item.from_account : $("acct").value || $("mFrom").options[0].value;
+  $("mFrom").value = first; $("mTo").value = item ? item.to_account : [...$("mTo").options].find(o => o.value !== first).value;
+  $("mTitle").textContent = item ? "Edit transfer" : "Add a transfer";
+  $("mAmount").value = item ? money(Math.abs(item.amount)) : ""; $("mName").value = item ? item.name : "";
+  $("mDate").value = item ? item.date.split("-").map(two).join("-") : today();
+  $("mDelete").hidden = !item; $("mSure").hidden = true; $("mMsg").textContent = ""; moveNote();
+  $("mform").showModal(); $("mform").scrollTop = 0; (item ? $("mTitle") : $("mAmount")).focus();
+}
+$("mform").addEventListener("input", () => { $("mMsg").textContent = ""; moveNote(); });
+// Picking the same account on both sides swaps them instead.
+for (const [a, b] of [["mFrom", "mTo"], ["mTo", "mFrom"]]) { let was; $(a).addEventListener("focus", () => { was = $(a).value; }); $(a).addEventListener("change", () => { if ($(a).value === $(b).value && was && was !== $(a).value) $(b).value = was; was = $(a).value; }); }
+$("mSave").onclick = e => {
+  e.preventDefault(); const amount = cents($("mAmount").value);
+  if (amount === null) { $("mMsg").textContent = $("mAmount").value.trim() ? "That isn't an amount. Type it like 45.50." : "Enter an amount."; return; }
+  finish("mform", "mMsg", { do: "transfer", old: move, item: { name: $("mName").value, from_account: $("mFrom").value, to_account: $("mTo").value, amount, date: $("mDate").value } });
+};
+$("mCancel").onclick = () => $("mform").close();
+$("mDelete").onclick = () => { $("mSure").hidden = false; $("mDelete").hidden = true; $("mYes").focus(); };
+$("mNo").onclick = () => { $("mSure").hidden = true; $("mDelete").hidden = false; };
+$("mYes").onclick = () => finish("mform", "mMsg", { do: "transfer", old: move, item: null });
+
+let holding = null;
+function acctForm(a, from) {
+  holding = a;
+  $("aTitle").textContent = a ? "Account" : "Add an account";
+  $("aName").value = a ? a.name : ""; $("aStart").value = ""; $("aStart").parentElement.hidden = !!a;
+  $("aNote").textContent = a ? a.free ? "Nothing uses this account." : "To remove it or change its starting balance, use the desktop." :
+    "Type what's in it now. Put a minus in front if you owe it, like a credit card." + (from ? " If you'll also enter older items for it, type what it held on " + long(from) + " instead." : "");
+  $("aDelete").hidden = !(a && a.free); $("aSure").hidden = true; $("aMsg").textContent = "";
+  $("aform").showModal(); (a ? $("aTitle") : $("aName")).focus();
+}
+$("aform").addEventListener("input", () => { $("aMsg").textContent = ""; });
+$("aSave").onclick = e => {
+  e.preventDefault(); const name = $("aName").value.trim();
+  if (holding) { if (name === holding.name) $("aform").close(); else finish("aform", "aMsg", { do: "renameaccount", id: holding.id, old: holding.name, name }); return; }
+  const t = $("aStart").value.trim(), c = t ? cents(t) : 0;
+  if (c === null) { $("aMsg").textContent = "That isn't an amount. Type it like 45.50."; return; }
+  finish("aform", "aMsg", { do: "addaccount", name, starting_balance: /^\$?\s*-/.test(t) ? -c : c });
+};
+$("aCancel").onclick = () => $("aform").close();
+$("aDelete").onclick = () => { $("aAsk").textContent = "Remove " + holding.name + "?" + (holding.balance ? " Its " + money(holding.balance) + " goes with it." : ""); $("aSure").hidden = false; $("aDelete").hidden = true; $("aYes").focus(); };
+$("aNo").onclick = () => { $("aSure").hidden = true; $("aDelete").hidden = false; };
+$("aYes").onclick = () => finish("aform", "aMsg", { do: "removeaccount", id: holding.id });
+
+let known = "";
 function accounts() {
-  const was = $("acct").value, had = $("acct").options.length > 0, a = ask({ op: "accounts", text, today: today() });
+  const was = $("acct").value, had = $("acct").options.length > 0, a = ask({ op: "accounts", text: now_(), today: today() });
+  // Left alone when nothing changed, so an open list on the phone isn't closed.
+  if (had && known === JSON.stringify(a)) return;
+  known = JSON.stringify(a);
   $("acct").replaceChildren(...a.map(x => new Option(x.name, x.id)), new Option("All accounts", ""));
   $("acct").value = had && (was === "" || a.some(x => x.id === was)) ? was : a[0].id;
 }

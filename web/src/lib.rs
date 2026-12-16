@@ -9,7 +9,7 @@ use finance_cal::calendar::{CivilDate, days_in_month};
 use finance_cal::ledger::{project_account_balances, project_total_balances};
 use finance_cal::money::Cents;
 use finance_cal::rules::{
-    self, AccountInfo, FinanceConfig, OneOffItem, ScheduledItem, account_name, counted_items_for_account,
+    self, AccountInfo, FinanceConfig, OneOffItem, ScheduledItem, TransferRule, account_name, counted_items_for_account,
     keyed_items_on_date_lenient, parse_config_text, transfers_on_date,
 };
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,14 @@ enum Change {
         #[serde(default)]
         keep_past: bool,
     },
+    /// A transfer between accounts: added without `old`, deleted without `item`.
+    Transfer { old: Option<TransferRule>, item: Option<TransferRule> },
+    /// Add an account. `starting_balance` is what it held on the Anchor Date.
+    AddAccount { name: String, starting_balance: Cents },
+    RenameAccount { id: String, old: String, name: String },
+    /// Remove an account that nothing uses. One with bills or transfers needs the desktop, which
+    /// asks where they should go.
+    RemoveAccount { id: String },
     /// Dismiss the bill reminders with these keys: the ones that were on screen.
     Dismiss { keys: Vec<String> },
 }
@@ -145,6 +153,8 @@ fn answer(request: &str) -> Result<Value, String> {
         "balances" => balances(&req, &cfg, today),
         "transactions" => transactions(&req, &cfg, today),
         "oneoffs" => Ok(one_offs(&req, &cfg)),
+        "transfers" => Ok(transfer_list(&req, &cfg)),
+        "holdings" => Ok(holdings(&cfg, today)),
         "rules" => rule_list(&req, &cfg, today),
         "preview" => preview(&req, cfg, today),
         "change" => change(&req, cfg, today),
@@ -328,6 +338,52 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
                     set_marks(&mut cfg, &key, marked + usize::from(cleared));
                 }
             }
+            Change::Transfer { old, item } => {
+                let item = item.as_ref().map(|t| tidy_transfer(&cfg, t)).transpose()?;
+                let at = match old {
+                    Some(old) => match cfg.transfers.iter().rposition(|t| t == old) {
+                        Some(at) => Some(at),
+                        None => {
+                            missing += 1;
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
+                match (at, item) {
+                    (Some(at), Some(item)) => cfg.transfers[at] = item,
+                    (Some(at), None) => {
+                        cfg.transfers.remove(at);
+                    }
+                    (None, Some(item)) => cfg.transfers.push(item),
+                    (None, None) => {}
+                }
+            }
+            Change::AddAccount { name, starting_balance } => {
+                let name = new_name(&cfg, name, None)?;
+                if starting_balance.abs() > 99_999_999_999 {
+                    return Err("That amount is too large.".to_string());
+                }
+                let id = account_id(&cfg.accounts, &name);
+                cfg.accounts.push(AccountInfo { id, name, starting_balance: *starting_balance });
+            }
+            Change::RenameAccount { id, old, name } => {
+                let name = new_name(&cfg, name, Some(id))?;
+                match cfg.accounts.iter_mut().find(|a| a.id == *id && a.name == *old) {
+                    Some(a) => a.name = name,
+                    None => missing += 1,
+                }
+            }
+            Change::RemoveAccount { id } => {
+                if !cfg.accounts.iter().any(|a| a.id == *id) {
+                    missing += 1;
+                    continue;
+                }
+                if rules::account_usage(&cfg, id) != (0, 0) {
+                    return Err("Something uses that account now. Remove it on the desktop, which asks where its bills should go.".to_string());
+                }
+                rules::remove_account(&mut cfg, id, None)?;
+            }
             Change::Dismiss { keys } => {
                 // A bill that came due on the desktop in the meantime still gets its reminder.
                 let mut seen = finance_cal::reminders::due_bills(&cfg, today);
@@ -348,6 +404,96 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
     }
     let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     Ok(json!({ "text": text, "missing": missing }))
+}
+
+// ─── Transfers and accounts ───
+
+/// A transfer as it is saved, or what is wrong with it.
+fn tidy_transfer(cfg: &FinanceConfig, t: &TransferRule) -> Result<TransferRule, String> {
+    let mut t = t.clone();
+    if t.amount <= 0 {
+        return Err("Enter an amount.".to_string());
+    }
+    if t.amount > 99_999_999_999 {
+        return Err("That amount is too large.".to_string());
+    }
+    CivilDate::parse_ymd(&t.date).map_err(|_| "Choose a date.".to_string())?;
+    if t.from_account == t.to_account {
+        return Err("From and To must be different accounts.".to_string());
+    }
+    for id in [&t.from_account, &t.to_account] {
+        if !cfg.accounts.iter().any(|a| a.id == *id) {
+            return Err("That account isn't in your data any more.".to_string());
+        }
+    }
+    t.name = t.name.trim().to_string();
+    if t.name.is_empty() {
+        t.name = "Transfer".to_string();
+    }
+    Ok(t)
+}
+
+/// The transfers, newest first. With an account chosen, only those that involve it.
+fn transfer_list(req: &Request, cfg: &FinanceConfig) -> Value {
+    let search = req.search.as_deref().unwrap_or("").trim().to_lowercase();
+    let rows: Vec<Value> = cfg
+        .transfers
+        .iter()
+        .rev()
+        .filter(|t| req.account.as_ref().is_none_or(|id| *id == t.from_account || *id == t.to_account))
+        .filter(|t| t.name.to_lowercase().contains(&search))
+        .map(|t| {
+            json!({
+                "item": t,
+                "from": account_name(cfg, &t.from_account),
+                "to": account_name(cfg, &t.to_account),
+                "date": CivilDate::parse_ymd(&t.date).ok().map(|d| d.fmt_ymd()),
+            })
+        })
+        .collect();
+    json!({ "rows": rows, "anchor": cfg.anchor_date })
+}
+
+/// The accounts in their own order, with today's balance and whether anything uses them.
+fn holdings(cfg: &FinanceConfig, today: CivilDate) -> Value {
+    let balances = balances_today(cfg, today);
+    let rows: Vec<Value> = cfg
+        .accounts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            json!({
+                "id": a.id,
+                "name": a.name,
+                "balance": balances.as_ref().map(|b| b[i]),
+                "free": cfg.accounts.len() > 1 && rules::account_usage(cfg, &a.id) == (0, 0),
+            })
+        })
+        .collect();
+    json!({ "rows": rows, "anchor": cfg.anchor_date })
+}
+
+/// A name for a new or renamed account that no other account has.
+fn new_name(cfg: &FinanceConfig, name: &str, own_id: Option<&String>) -> Result<String, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("Enter a name.".to_string());
+    }
+    let taken = |a: &AccountInfo| Some(&a.id) != own_id && a.name.trim().eq_ignore_ascii_case(&name);
+    if cfg.accounts.iter().any(taken) {
+        return Err(format!("You already have an account called {name}."));
+    }
+    Ok(name)
+}
+
+/// An id for a new account, made from its name the way the desktop does.
+fn account_id(existing: &[AccountInfo], name: &str) -> String {
+    let mut base: String = name.to_lowercase().chars().filter(char::is_ascii_alphanumeric).collect();
+    if base.is_empty() {
+        base = "account".to_string();
+    }
+    let free = |id: &String| !existing.iter().any(|a| a.id == *id);
+    std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}{n}"))).find(free).unwrap_or(base)
 }
 
 // ─── Repeating bills and income ───
@@ -1038,5 +1184,66 @@ mod tests {
         assert_eq!(ask("change", &text, json!([{"do": "rule", "kind": "fixed_payments", "old": null, "item": item}]))["error"], "The To date is before the From date.");
         let gone = ask("change", &text, json!([{"do": "rule", "kind": "fixed_payments", "old": bill("X", 1, 1), "item": bill("Y", 1, 1)}]));
         assert_eq!(gone["result"]["missing"], 1);
+    }
+
+    fn act(text: &str, change: Value) -> Result<Value, String> {
+        let got = ask("change", text, json!([change]));
+        match got["error"].as_str() {
+            Some(e) => Err(e.to_string()),
+            None => Ok(got["result"].clone()),
+        }
+    }
+    fn file_of(got: &Value) -> Value {
+        serde_json::from_str(got["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn transfers_can_be_added_changed_and_deleted() {
+        let text = home(json!([]), json!([]), &[]);
+        let t = json!({"name": " Rainy day ", "from_account": "main", "to_account": "save", "amount": 25_000, "date": "2026-12-10"});
+        let v = file_of(&act(&text, json!({"do": "transfer", "old": null, "item": t})).unwrap());
+        let saved = v["transfers"][0].clone();
+        assert_eq!(saved["name"], "Rainy day");
+        let today = CivilDate::parse_ymd("2026-12-15").unwrap();
+        let both = |v: &Value| balances_today(&read(&v.to_string()).unwrap(), today).unwrap();
+        assert_eq!(both(&v), [75_000, 25_000], "out of one and into the other");
+        let mut new = saved.clone();
+        new["amount"] = json!(10_000);
+        let w = file_of(&act(&v.to_string(), json!({"do": "transfer", "old": saved, "item": new})).unwrap());
+        assert_eq!(both(&w), [90_000, 10_000]);
+        let x = act(&w.to_string(), json!({"do": "transfer", "old": saved, "item": null})).unwrap();
+        assert_eq!(x["missing"], 1, "it was changed since, so it isn't deleted");
+        let x = file_of(&act(&w.to_string(), json!({"do": "transfer", "old": new, "item": null})).unwrap());
+        assert_eq!(x["transfers"], json!([]));
+        for (field, value, want) in [
+            ("amount", json!(0), "Enter an amount."),
+            ("date", json!("2026-02-30"), "Choose a date."),
+            ("to_account", json!("main"), "From and To must be different accounts."),
+            ("to_account", json!("gone"), "That account isn't in your data any more."),
+        ] {
+            let mut bad = t.clone();
+            bad[field] = value;
+            assert_eq!(act(&text, json!({"do": "transfer", "old": null, "item": bad})).unwrap_err(), want);
+        }
+    }
+
+    #[test]
+    fn accounts_can_be_added_renamed_and_removed_when_unused() {
+        let text = home(json!([bill("Rent", 100, 1)]), json!([]), &[]);
+        let v = file_of(&act(&text, json!({"do": "addaccount", "name": " Credit Card ", "starting_balance": -12_345})).unwrap());
+        assert_eq!(v["accounts"][2], json!({"id": "creditcard", "name": "Credit Card", "starting_balance": -12_345}));
+        let rows = ask("holdings", &v.to_string(), json!([]))["result"]["rows"].clone();
+        assert_eq!((&rows[2]["balance"], &rows[2]["free"], &rows[0]["free"]), (&json!(-12_345), &json!(true), &json!(false)));
+        assert!(act(&v.to_string(), json!({"do": "addaccount", "name": "credit card", "starting_balance": 0})).unwrap_err().contains("already have"));
+        assert_eq!(act(&text, json!({"do": "addaccount", "name": " ", "starting_balance": 0})).unwrap_err(), "Enter a name.");
+        // The same letters after a rename still get an id of their own.
+        let v = file_of(&act(&v.to_string(), json!({"do": "renameaccount", "id": "creditcard", "old": "Credit Card", "name": "Visa"})).unwrap());
+        let v = file_of(&act(&v.to_string(), json!({"do": "addaccount", "name": "Credit card", "starting_balance": 0})).unwrap());
+        assert_eq!((&v["accounts"][2]["name"], &v["accounts"][3]["id"]), (&json!("Visa"), &json!("creditcard2")));
+        assert_eq!(act(&v.to_string(), json!({"do": "renameaccount", "id": "main", "old": "Other", "name": "X"})).unwrap()["missing"], 1);
+        assert!(act(&v.to_string(), json!({"do": "removeaccount", "id": "main"})).unwrap_err().contains("uses that account"));
+        let w = file_of(&act(&v.to_string(), json!({"do": "removeaccount", "id": "creditcard"})).unwrap());
+        assert_eq!(w["accounts"].as_array().unwrap().len(), 3);
+        assert_eq!(w["fixed_payments"], v["fixed_payments"]);
     }
 }
