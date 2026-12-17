@@ -21,7 +21,7 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[CLEAR_EARLY];
+pub const NEW_FEATURES: &[Feature] = &[CLEAR_EARLY, SEARCH_ELSEWHERE, ONE_OFF_TODAY];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
@@ -36,6 +36,20 @@ const CLEAR_EARLY: Feature = Feature {
     text: "When your pay comes early, or a bill goes through early, tick it cleared that day. It \
            then counts in your balances from that day instead of its own date. Untick it to put \
            it back.",
+};
+
+const SEARCH_ELSEWHERE: Feature = Feature {
+    name: "Search tells you about other accounts",
+    place: "Transactions > Search",
+    text: "When you search one account and other accounts have matches too, a red bar above the list \
+           says how many. Click Show all to switch to All accounts and see them.",
+};
+
+const ONE_OFF_TODAY: Feature = Feature {
+    name: "New one-offs start on today's date",
+    place: "Agenda > One-Off Deposits & Withdrawals",
+    text: "The date for a new one-off is always today until you change it. A date you type is \
+           used for that one entry, and then the box goes back to today.",
 };
 
 const SKIP_ANY: Feature = Feature {
@@ -337,6 +351,7 @@ pub const SECTIONS: &[Section] = &[
                        matching rows. A line above the list adds up their withdrawals, deposits \
                        and net, within the From/To range.",
             },
+            SEARCH_ELSEWHERE,
             Feature {
                 name: "Add up selected rows",
                 place: "Transactions",
@@ -369,6 +384,7 @@ pub const SECTIONS: &[Section] = &[
             STARTING_LOCK,
             NEWEST_FIRST,
             ONE_OFF_DIRECTION,
+            ONE_OFF_TODAY,
             DELETE_ALL,
             Feature {
                 name: "Income rules",
