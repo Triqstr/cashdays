@@ -21,7 +21,7 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[CLEAR_EARLY, SEARCH_ELSEWHERE, ONE_OFF_TODAY, LOWEST_MONTH];
+pub const NEW_FEATURES: &[Feature] = &[CLEAR_EARLY, SEARCH_ELSEWHERE, ONE_OFF_TODAY, LOWEST_MONTH, NO_TAGS];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
@@ -50,6 +50,13 @@ const ONE_OFF_TODAY: Feature = Feature {
     place: "Agenda > One-Off Deposits & Withdrawals",
     text: "The date for a new one-off is always today until you change it. A date you type is \
            used for that one entry, and then the box goes back to today.",
+};
+
+const NO_TAGS: Feature = Feature {
+    name: "Shorter lines on Daily Balances",
+    place: "Daily Balances",
+    text: "Bills and deposits are listed by name and amount only, without tags such as \
+           \"[Fixed Payment]\" or \"[One-Off Deposit]\" in front.",
 };
 
 const LOWEST_MONTH: Feature = Feature {
@@ -217,8 +224,8 @@ const TEXT_SIZE: Feature = Feature {
 const PLAIN_TRANSFERS: Feature = Feature {
     name: "Transfers written in plain words",
     place: "Daily Balances, Agenda > Transfers",
-    text: "Transfers read \"[Transfer out] to Savings\", \"[Transfer in] from Savings\" and, with \
-           All accounts, \"[Transfer] Main to Savings\". The arrows used before showed as empty \
+    text: "Transfers read \"Transfer to Savings\", \"Transfer from Savings\" and, with All \
+           accounts, \"Transfer Main to Savings\". The arrows used before showed as empty \
            boxes with some fonts. The Agenda uses \"to\" between the two account boxes too.",
 };
 
@@ -277,6 +284,7 @@ pub const SECTIONS: &[Section] = &[
                        balance this month, above the list, turns red too.",
             },
             LOWEST_MONTH,
+            NO_TAGS,
             Feature {
                 name: "Choose which days to show",
                 place: "Daily Balances",

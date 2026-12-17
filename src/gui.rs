@@ -65,6 +65,19 @@ fn main_account_id(cfg: &FinanceConfig) -> Option<String> {
         .map(|a| a.id.clone())
 }
 
+/// What Daily Balances lists for a day, without the tags ("[Fixed Payment]", "[One-Off
+/// Deposit]" and so on). Transfers keep the word: "Transfer to Savings (-50.00)".
+fn day_items(notes: &[String]) -> String {
+    if notes.is_empty() {
+        return "-".to_string();
+    }
+    let plain = |note: &String| {
+        let name = clean_label(note);
+        if note.starts_with("[Transfer") { format!("Transfer {name}") } else { name.to_string() }
+    };
+    notes.iter().map(plain).collect::<Vec<_>>().join("; ")
+}
+
 /// Description without the "[Rule type] " prefix the engine puts in front of it.
 fn clean_label(label: &str) -> &str {
     match label.find("] ") {
@@ -1642,11 +1655,7 @@ impl FinanceGuiApp {
                                             };
                                             ui.add_sized([W_BAL, ROW_H], egui::Label::new(txt));
                                         }
-                                        let events = if row.notes.is_empty() {
-                                            "-".to_string()
-                                        } else {
-                                            row.notes.join("; ")
-                                        };
+                                        let events = day_items(&row.notes);
                                         ui.add(
                                             egui::Label::new(events)
                                                 .wrap_mode(egui::TextWrapMode::Extend),
@@ -1811,11 +1820,7 @@ impl FinanceGuiApp {
                             egui::RichText::new(fmt_dollars(row.ending_balance))
                         };
                         ui.add_sized([W_BAL, ROW_H], egui::Label::new(bal_text));
-                        let events = if row.notes.is_empty() {
-                            "-".to_string()
-                        } else {
-                            row.notes.join("; ")
-                        };
+                        let events = day_items(&row.notes);
                         ui.add(egui::Label::new(events).wrap());
                     });
                 });
@@ -6808,20 +6813,20 @@ mod v017_tests {
         let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_balances_tab;
         let mut app = make_app(cfg.clone());
         let texts = frame(&ctx, &mut app, vec![], draw);
-        let main_row = texts.iter().find(|(t, _)| t.contains("[Transfer out]")).unwrap();
+        let main_row = texts.iter().find(|(t, _)| t.contains("Transfer to ")).unwrap();
         println!("Daily Balances, Main:         {}", main_row.0);
-        assert!(main_row.0.contains("[Transfer out] to Savings (-50.00)"));
+        assert!(main_row.0.starts_with("Transfer to Savings (-50.00)"));
         app.balance_filter_account_id = Some("savings".into());
         let texts = frame(&ctx, &mut app, vec![], draw);
-        let sav_row = texts.iter().find(|(t, _)| t.contains("[Transfer in]")).unwrap();
+        let sav_row = texts.iter().find(|(t, _)| t.contains("Transfer from ")).unwrap();
         println!("Daily Balances, Savings:      {}", sav_row.0);
-        assert!(sav_row.0.contains("[Transfer in] from Main (+50.00)"));
+        assert!(sav_row.0.starts_with("Transfer from Main (+50.00)"));
         app.balance_filter_account_id = None;
         frame(&ctx, &mut app, vec![], draw);
         let texts = frame(&ctx, &mut app, vec![], draw);
-        let all_row = texts.iter().find(|(t, _)| t.contains("[Transfer]")).unwrap();
+        let all_row = texts.iter().find(|(t, _)| t.contains("Transfer Main")).unwrap();
         println!("Daily Balances, All accounts: {}", all_row.0);
-        assert!(all_row.0.contains("[Transfer] Main to Savings (50.00)"));
+        assert!(all_row.0.starts_with("Transfer Main to Savings (50.00)"));
         for (t, _) in &texts {
             assert!(!t.contains('\u{2192}') && !t.contains('\u{2190}'), "{t}");
         }
@@ -7980,6 +7985,41 @@ mod six_fixes_tests {
         }
         assert!(!has(&texts, "Show all") && !has(&texts, "Dentist"));
         println!("Clicked Show all: All accounts, search kept, all 3 phone rows listed");
+    }
+
+    #[test]
+    fn daily_balances_leaves_out_the_tags() {
+        use crate::rules::{FixedPaymentRule, MonthlyIncomeRule};
+        let mut cfg = two_accounts();
+        cfg.fixed_payments.push(FixedPaymentRule {
+            account_id: "main".into(), name: "Rent".into(), amount: 30_000, day_of_month: 10,
+            from_date: None, to_date: None, skip_dates: vec![],
+        });
+        cfg.monthly_incomes.push(MonthlyIncomeRule {
+            account_id: "main".into(), name: "Pension".into(), amount: 90_000, day_of_month: 10,
+            from_date: None, to_date: None,
+        });
+        cfg.one_off_items.push(oneoff("Groceries [weekly]", -6_000, "2026-12-10"));
+        cfg.one_off_items.push(oneoff("[Gift] Aunt May", 2_000, "2026-12-10"));
+        cfg.transfers.push(TransferRule {
+            name: "Save".into(), from_account: "main".into(), to_account: "savings".into(),
+            amount: 5_000, date: "2026-12-10".into(),
+        });
+        let ctx = quiet_ctx();
+        let mut app = make_app(cfg);
+        for (show, want) in [
+            (Some("main"), "Pension (+900.00); Rent (-300.00); Groceries [weekly] (-60.00); [Gift] Aunt May (+20.00); Transfer to Savings (-50.00)"),
+            (Some("savings"), "Transfer from Main (+50.00)"),
+            (None, "Pension [Main] (+900.00); Rent [Main] (-300.00); Groceries [weekly] [Main] (-60.00); [Gift] Aunt May [Main] (+20.00); Transfer Main to Savings (50.00)"),
+        ] {
+            app.balance_filter_account_id = show.map(String::from);
+            frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_balances_tab);
+            let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_balances_tab);
+            let squash = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+            let row = texts.iter().map(|(t, _)| squash(t)).find(|t| t.contains("Transfer ")).unwrap();
+            println!("Dec 10, {:<12} -> {row}", show.unwrap_or("all accounts"));
+            assert_eq!(row, want);
+        }
     }
 
     #[test]
