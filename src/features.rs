@@ -21,7 +21,7 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[CLEAR_EARLY, SEARCH_ELSEWHERE, ONE_OFF_TODAY];
+pub const NEW_FEATURES: &[Feature] = &[CLEAR_EARLY, SEARCH_ELSEWHERE, ONE_OFF_TODAY, LOWEST_MONTH];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
@@ -50,6 +50,14 @@ const ONE_OFF_TODAY: Feature = Feature {
     place: "Agenda > One-Off Deposits & Withdrawals",
     text: "The date for a new one-off is always today until you change it. A date you type is \
            used for that one entry, and then the box goes back to today.",
+};
+
+const LOWEST_MONTH: Feature = Feature {
+    name: "Lowest balance this month",
+    place: "Daily Balances",
+    text: "A line above the list shows the lowest balance from today to the end of this month, \
+           and the day it happens, for one account or all of them together. It is red when it is \
+           under Warn below in Settings.",
 };
 
 const SKIP_ANY: Feature = Feature {
@@ -265,9 +273,10 @@ pub const SECTIONS: &[Section] = &[
             Feature {
                 name: "Low-balance warning",
                 place: "Settings > Daily Balances > Warn below",
-                text: "Any balance under this amount is shown in red, and a line above the list \
-                       names the first date it happens.",
+                text: "Any balance under this amount is shown in red in the list. The lowest \
+                       balance this month, above the list, turns red too.",
             },
+            LOWEST_MONTH,
             Feature {
                 name: "Choose which days to show",
                 place: "Daily Balances",

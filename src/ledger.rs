@@ -1,4 +1,4 @@
-use crate::calendar::CivilDate;
+use crate::calendar::{days_in_month, CivilDate};
 use crate::money::{fmt_cents, fmt_signed, Cents};
 use crate::rules::{
     account_name, counted_items_for_account, transfers_on_date, AccountInfo, FinanceConfig,
@@ -198,6 +198,35 @@ pub fn print_daily_ledger(rows: &[AccountDailyRow], show_all_days: bool) {
     }
     println!();
 }
+/// The lowest end-of-day balance from today through the last day of this month, and the first
+/// day it is reached, whatever Days Ahead is. `account` is None for all accounts together.
+/// None when the Anchor Date is after this month.
+pub fn lowest_this_month(
+    cfg: &FinanceConfig,
+    account: Option<&AccountInfo>,
+    today: CivilDate,
+) -> Result<Option<(Cents, CivilDate)>, String> {
+    let end = CivilDate::new(today.year, today.month, days_in_month(today.year, today.month))?;
+    // Same start as Daily Balances: the Anchor Date, or today when it is not set or not valid.
+    let start = cfg
+        .anchor_date
+        .as_deref()
+        .and_then(|s| CivilDate::parse_ymd(s).ok())
+        .unwrap_or(today);
+    let days = (end.to_days() - start.to_days()) as i64;
+    let ends: Vec<(Cents, CivilDate)> = match account {
+        Some(acc) => project_account_balances(cfg, acc, today, start, days)?
+            .iter()
+            .map(|r| (r.ending_balance, r.date))
+            .collect(),
+        None => project_total_balances(cfg, today, start, days)?
+            .iter()
+            .map(|r| (r.total_balance, r.date))
+            .collect(),
+    };
+    Ok(ends.into_iter().filter(|(_, d)| *d >= today).min_by_key(|(b, _)| *b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,6 +650,48 @@ mod tests {
         crate::rules::set_cleared(&mut cfg, RENT, true, dec31);
         cfg.fixed_payments.clear();
         assert_eq!(show("Rent deleted", &cfg, dec31), [100_000, 100_000, 100_000, 100_000, 150_000, 150_000]);
+    }
+
+    #[test]
+    fn the_lowest_balance_is_from_today_to_the_end_of_this_month() {
+        let one = |name: &str, amount: Cents, date: &str| OneOffItem {
+            account_id: "main".into(), name: name.into(), amount, date: date.into(),
+        };
+        let mut cfg = empty_cfg(&[("main", 100_000), ("savings", 50_000)]);
+        cfg.anchor_date = Some("2026-12-01".into());
+        cfg.days_ahead = 3; // Doesn't matter: the rest of the month always counts.
+        cfg.one_off_items = vec![
+            one("Repair", -90_000, "2026-12-03"),
+            one("Refund", 90_000, "2026-12-05"),
+            one("Tires", -30_000, "2026-12-20"),
+            one("Gift", 10_000, "2026-12-24"),
+            one("Trip", -10_000, "2026-12-31"),
+            one("Roof", -80_000, "2027-01-02"),
+        ];
+        cfg.deposits_wait_since = None;
+        let look = |what: &str, cfg: &FinanceConfig, all: bool, today: CivilDate| {
+            let acc = (!all).then(|| &cfg.accounts[0]);
+            let got = lowest_this_month(cfg, acc, today).unwrap();
+            println!("{what:<38} today {}  -> {}", today.fmt_ymd(),
+                got.map_or("nothing".into(), |(b, d)| format!("{} on {}", crate::money::fmt_dollars(b), d.fmt_ymd())));
+            // Checked against the daily list itself.
+            let mut by_hand: Option<(Cents, CivilDate)> = None;
+            for r in project_total_balances(cfg, today, CivilDate::parse_ymd(cfg.anchor_date.as_ref().unwrap()).unwrap(), 90).unwrap() {
+                let b = if all { r.total_balance } else { r.account_balances[0] };
+                if r.date >= today && (r.date.year, r.date.month) == (today.year, today.month) && by_hand.is_none_or(|(l, _)| b < l) {
+                    by_hand = Some((b, r.date));
+                }
+            }
+            assert_eq!(got, by_hand);
+            got
+        };
+        assert_eq!(look("Main, during the low days", &cfg, false, d(2026, 12, 3)), Some((10_000, d(2026, 12, 3))));
+        assert_eq!(look("Main, past low days over", &cfg, false, d(2026, 12, 7)), Some((70_000, d(2026, 12, 20))));
+        assert_eq!(look("All accounts", &cfg, true, d(2026, 12, 7)), Some((120_000, d(2026, 12, 20))));
+        assert_eq!(look("Main, last day of the month", &cfg, false, d(2026, 12, 31)), Some((70_000, d(2026, 12, 31))));
+        assert_eq!(look("Main, next month begins", &cfg, false, d(2027, 1, 1)), Some((-10_000, d(2027, 1, 2))));
+        cfg.anchor_date = Some("2027-01-01".into());
+        assert_eq!(look("Anchor Date is next month", &cfg, false, d(2026, 12, 7)), None);
     }
 
     /// Whatever is cleared early, the balance before that day and from its own date on stays

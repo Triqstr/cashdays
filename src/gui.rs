@@ -1393,43 +1393,11 @@ impl FinanceGuiApp {
 
         match (self.balance_filter_account_id.clone(), rows_data, single_data) {
             (None, Ok(rows), _) => {
-                let below: Vec<&AccountDailyRow> =
-                    rows
-                    .iter()
-                    .filter(|r| r.date >= self.today && r.total_balance < threshold)
-                    .collect();
-                if !below.is_empty() {
-                    let first = below.first().unwrap();
-                    ui.colored_label(
-                        pal::red(),
-                        format!(
-                            "⚠ Total projected to drop below {} on {}.",
-                            fmt_dollars(threshold),
-                            first.date.fmt_ymd()
-                        ),
-                    );
-                    ui.separator();
-                }
+                self.draw_lowest(ui, None);
                 self.render_multi_rows(ui, &rows, &accounts_snapshot, threshold);
             }
-            (Some(_), _, Ok(rows)) => {
-                let below: Vec<&AccountDayEntry> =
-                    rows
-                    .iter()
-                    .filter(|r| r.date >= self.today && r.ending_balance < threshold)
-                    .collect();
-                if !below.is_empty() {
-                    let first = below.first().unwrap();
-                    ui.colored_label(
-                        pal::red(),
-                        format!(
-                            "⚠ Projected to drop below {} on {}.",
-                            fmt_dollars(threshold),
-                            first.date.fmt_ymd()
-                        ),
-                    );
-                    ui.separator();
-                }
+            (Some(id), _, Ok(rows)) => {
+                self.draw_lowest(ui, Some(id.as_str()));
                 self.render_single_rows(ui, &rows, threshold);
             }
             (_, Err(e), _) if !e.is_empty() => {
@@ -1440,6 +1408,27 @@ impl FinanceGuiApp {
             }
             _ => {}
         }
+    }
+
+    /// The line above the list on Daily Balances: the lowest balance in what is left of this
+    /// month. Red when it is under "Warn below".
+    fn draw_lowest(&self, ui: &mut egui::Ui, account_id: Option<&str>) {
+        let account = account_id.and_then(|id| self.cfg.accounts.iter().find(|a| a.id == id));
+        let Ok(Some((lowest, day))) =
+            crate::ledger::lowest_this_month(&self.cfg, account, self.today)
+        else {
+            return;
+        };
+        let what = if account.is_some() { "balance" } else { "total" };
+        let when = if day == self.today { " (today)" } else { "" };
+        let text =
+            format!("Lowest {what} this month: {} on {}{when}", fmt_dollars(lowest), day.fmt_ymd());
+        if lowest < self.cfg.low_balance_threshold {
+            ui.colored_label(pal::red(), format!("⚠ {text}"));
+        } else {
+            ui.label(text);
+        }
+        ui.separator();
     }
 
     fn render_multi_rows(
@@ -2870,7 +2859,10 @@ impl FinanceGuiApp {
                                 .custom_formatter(drag_fmt)
                                 .custom_parser(drag_parse),
                         )
-                        .on_hover_text("Balances under this amount are shown in red");
+                        .on_hover_text(
+                            "Balances under this amount are shown in red, and so is the lowest \
+                             balance this month above the list",
+                        );
                     });
                     ui.checkbox(&mut self.cfg.show_every_day, "Show every day")
                         .on_hover_text("List every date, not only days with something scheduled");
@@ -4690,7 +4682,7 @@ impl FinanceGuiApp {
                 ui.label("• Weekly = every 7 days; Biweekly = every 14 days from start.");
                 ui.label("• Semiannual = every 6 months; Quarterly = every 3 months from start_month.");
                 ui.label("• Social Security: birth day 1–10: 2nd Wed, 11–20: 3rd Wed, 21–31: 4th Wed. Use \"Fixed day\" for SSI (1st) or pre-1997 (3rd).");
-                ui.label("• Low-balance warning: set \"Warn below\" in Settings.");
+                ui.label("• Daily Balances shows the lowest balance from today to the end of this month. It is red when it is under \"Warn below\" in Settings.");
                 ui.label("• Click a date in Daily Balances to highlight it and every row after.");
                 ui.label("• Click a day on the Perpetual Calendar to see that day's bills and deposits on the Transactions tab.");
                 ui.label("• Perpetual Calendar > Journal view lists each date with its bills; Show empty dates adds the empty days. Under each date, End of day is the balance of every account with something that day.");
@@ -7991,48 +7983,47 @@ mod six_fixes_tests {
     }
 
     #[test]
-    fn fix_2_the_low_balance_warning_ignores_past_dates() {
-        let warning = |app: &mut FinanceGuiApp| -> Option<String> {
-            let ctx = quiet_ctx();
-            frame(&ctx, app, vec![], FinanceGuiApp::draw_balances_tab)
-                .into_iter()
-                .map(|(t, _)| t)
-                .find(|t| t.contains("rojected to drop below"))
-        };
-        // Below $200 on Dec 3 to Dec 4 only, which is over by today, Dec 7.
-        let mut past = two_accounts();
-        past.low_balance_threshold = 20_000;
-        past.one_off_items.push(oneoff("Repair", -90_000, "2026-12-03"));
-        past.one_off_items.push(oneoff("Refund", 90_000, "2026-12-05"));
-        // The same, and low again on Dec 20.
-        let mut future = past.clone();
-        future.one_off_items.push(oneoff("Tires", -95_000, "2026-12-20"));
-        // Low since Dec 3 and still low today.
-        let mut now = two_accounts();
-        now.low_balance_threshold = 20_000;
-        now.one_off_items.push(oneoff("Repair", -90_000, "2026-12-03"));
-        for (what, cfg, want) in [
-            ("Low Dec 3-4 only", past, None),
-            ("Low Dec 3-4 and Dec 20", future, Some("2026-12-20")),
-            ("Low from Dec 3 until now", now, Some("2026-12-07")),
-        ] {
-            let mut app = make_app(cfg);
-            let got = warning(&mut app);
-            println!("Today Dec 7. {what:<25} -> {}", got.as_deref().unwrap_or("no warning"));
-            match want {
-                Some(date) => assert!(got.unwrap().contains(date)),
-                None => assert_eq!(got, None),
+    fn daily_balances_shows_the_lowest_balance_this_month() {
+        // The line and whether it is red.
+        let line = |cfg: &FinanceConfig, all: bool| -> (String, bool) {
+            let mut app = make_app(cfg.clone());
+            if all {
+                app.balance_filter_account_id = None;
             }
-        }
-        // The all-accounts view too ($1,000 + $500, so $1,450 out leaves $50 on Dec 3).
+            let texts = frame(&quiet_ctx(), &mut app, vec![], FinanceGuiApp::draw_balances_tab);
+            assert!(!texts.iter().any(|(t, _)| t.contains("drop below")));
+            let found: Vec<String> =
+                texts.into_iter().map(|(t, _)| t).filter(|t| t.contains("Lowest ")).collect();
+            assert_eq!(found.len(), 1, "{found:?}");
+            (found[0].trim_start_matches("⚠ ").to_string(), found[0].starts_with('⚠'))
+        };
+        // Today is Dec 7. Low on Dec 3 to Dec 4, which is over, then $700 from Dec 20.
         let mut cfg = two_accounts();
-        cfg.low_balance_threshold = 20_000;
-        cfg.one_off_items.push(oneoff("Repair", -145_000, "2026-12-03"));
-        cfg.one_off_items.push(oneoff("Refund", 145_000, "2026-12-05"));
-        let mut app = make_app(cfg);
-        app.balance_filter_account_id = None;
-        assert_eq!(warning(&mut app), None);
-        println!("Today Dec 7. All accounts, low Dec 3-4   -> no warning");
+        cfg.one_off_items.push(oneoff("Repair", -90_000, "2026-12-03"));
+        cfg.one_off_items.push(oneoff("Refund", 90_000, "2026-12-05"));
+        let quiet = cfg.clone();
+        cfg.one_off_items.push(oneoff("Tires", -30_000, "2026-12-20"));
+        let mut short = cfg.clone();
+        short.days_ahead = 3;
+        let mut warn = cfg.clone();
+        warn.low_balance_threshold = 80_000;
+        let mut minus = cfg.clone();
+        minus.one_off_items.push(oneoff("Roof", -80_000, "2026-12-28"));
+        let mut january = cfg.clone();
+        january.one_off_items.push(oneoff("Roof", -80_000, "2027-01-02"));
+        for (what, cfg, all, want, red) in [
+            ("Nothing ahead", &quiet, false, "Lowest balance this month: $1000.00 on 2026-12-07 (today)", false),
+            ("$300 out on Dec 20", &cfg, false, "Lowest balance this month: $700.00 on 2026-12-20", false),
+            ("The same, Days Ahead 3", &short, false, "Lowest balance this month: $700.00 on 2026-12-20", false),
+            ("The same, Warn below $800", &warn, false, "Lowest balance this month: $700.00 on 2026-12-20", true),
+            ("Overdrawn on Dec 28", &minus, false, "Lowest balance this month: -$100.00 on 2026-12-28", true),
+            ("Lower in January", &january, false, "Lowest balance this month: $700.00 on 2026-12-20", false),
+            ("All accounts", &cfg, true, "Lowest total this month: $1200.00 on 2026-12-20", false),
+        ] {
+            let (text, is_red) = line(cfg, all);
+            println!("{what:<26} -> {text}{}", if is_red { "  [red]" } else { "" });
+            assert_eq!((text.as_str(), is_red), (want, red));
+        }
     }
 
     #[test]
