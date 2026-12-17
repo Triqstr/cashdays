@@ -25,7 +25,7 @@ select{flex:1;min-width:0;min-height:40px;border:0;background:var(--bar);color:v
 #opts input[type=number]{width:5.2em;min-height:40px;padding:4px 6px;background:var(--bg);border:1px solid var(--line);border-radius:6px}
 input[type=checkbox]{width:20px;height:20px;accent-color:var(--key)}
 .note{padding:6px 10px;border-bottom:1px solid var(--line)}
-.bill{background:var(--warn);color:var(--warnink)}
+.bill{background:var(--warn);color:var(--warnink)}.more{font-weight:600}
 .low{color:var(--out);font-weight:600}
 h2{font-size:.86em;font-weight:600;margin:0;padding:4px 10px;background:var(--bar);color:var(--soft)}
 .r{display:grid;grid-template-columns:3.9em minmax(0,1fr) auto;gap:0 8px;padding:4px 10px;border-bottom:1px solid var(--line)}
@@ -464,7 +464,7 @@ function transactions(req, all, out, notes) {
   }
   if (seek) notes.push(el("div", "note soft", (all ? "All accounts" : $("acct").selectedOptions[0].text) + ", " + long(r.from) + " to " + long(r.to) + "." + (rows.length ? " Swipe a row sideways to take it off this list. Your data isn't changed." : "")));
   if (find && r.elsewhere && !all) {
-    const bar = el("div", "note split", r.elsewhere + " more in other accounts"), b = el("button", "", "Show all");
+    const bar = el("div", "note split bill more", r.elsewhere + " more in other accounts"), b = el("button", "", "Show all");
     b.id = "seekAll"; b.onclick = () => { $("acct").value = ""; again(); }; bar.append(b); notes.push(bar);
   }
   const state = {};

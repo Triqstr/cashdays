@@ -535,6 +535,9 @@ async def saving(b):
     await g.select_option("#acct", label="Main"); await tab("T"); await g.click("#seekGo"); await g.fill("#find", "vet"); await wait(80); txt = await g.inner_text("#notes")
     ok("a search in one account says there is one more elsewhere", "1 more in other accounts" in txt and (await bar()).startswith("1 found"), txt); ok("the reminders are out of the way of a search", "New year" not in txt)
     if SHOTS: await g.screenshot(path=SHOTS + "/more.png")
+    look = "e => { const s = getComputedStyle(e); return [s.backgroundColor, s.color]; }"
+    plain = await g.eval_on_selector("body", look); red = await g.evaluate("() => { const e = document.createElement('div'); e.className = 'note bill'; document.body.append(e); const s = getComputedStyle(e), c = [s.backgroundColor, s.color]; e.remove(); return c; }")
+    mine = await g.eval_on_selector("#notes .note:has(#seekAll)", look); ok("that line has the colors of the bill reminder", mine == red and mine[0] != plain[0], f"{mine} {red}")
     await g.click("#seekAll"); await wait(80); ok("Show all shows them both", (await bar()).startswith("2 found: -130.00") and "more in other" not in await g.inner_text("#notes") and await g.input_value("#acct") == ""); await g.click("#seekX"); await g.select_option("#acct", label="Main")
     await tab("B"); txt = await g.inner_text("#notes"); ok("the New year reminder shows until it's dismissed", "New year reminder (2026): check your" in txt, txt)
     if SHOTS: await g.screenshot(path=SHOTS + "/year.png")
