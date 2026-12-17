@@ -138,6 +138,32 @@ pub fn local_time_hm() -> Option<(u32, u32)> {
     None
 }
 
+/// "2026-12-17 14:50" in local time, from seconds since 1970.
+pub fn local_stamp(seconds: i64) -> Option<String> {
+    #[cfg(unix)]
+    // SAFETY: same plain libc calls as `local_today_from_libc`.
+    unsafe {
+        let then = seconds as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&then, &mut tm).is_null() {
+            return None;
+        }
+        Some(format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = seconds;
+        None
+    }
+}
+
 /// Three-letter day name: "Sun", "Mon", ... "Sat".
 pub fn weekday_abbr(date: CivilDate) -> &'static str {
     ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][date.weekday_sun0() as usize]

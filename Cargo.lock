@@ -1149,7 +1149,7 @@ dependencies = [
 
 [[package]]
 name = "finance_cal"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "eframe",
  "egui_extras",
@@ -1158,6 +1158,7 @@ dependencies = [
  "notify-rust",
  "serde",
  "serde_json",
+ "zbus 5.19.0",
 ]
 
 [[package]]

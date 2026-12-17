@@ -102,6 +102,16 @@ pub fn claim(data_dir: &Path, request: Request) -> Claim {
     Claim::Unchecked
 }
 
+/// Waits until no running Cashdays uses `data_dir`, for at most `longest`. Used after an
+/// update, when the new version starts while the old one is still closing.
+pub fn wait_until_closed(data_dir: &Path, longest: Duration) {
+    let path = data_dir.join(SOCKET_NAME);
+    let started = std::time::Instant::now();
+    while UnixStream::connect(&path).is_ok() && started.elapsed() < longest {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Sends the request and waits for "ok".
 fn ask(mut stream: UnixStream, request: Request) -> bool {
     let _ = stream.set_read_timeout(Some(ANSWER_WAIT));
@@ -193,6 +203,24 @@ mod tests {
             Claim::First(g) => g,
             other => panic!("expected First, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn after_an_update_the_new_one_waits_for_the_old_one_to_close() {
+        let dir = scratch();
+        let old = first(&dir);
+        old.server().unwrap().serve(|_| {});
+        let t = std::time::Instant::now();
+        wait_until_closed(&dir, Duration::from_millis(400));
+        println!("Old one stays open: waited {:.1} s, then goes on", t.elapsed().as_secs_f32());
+        assert!(t.elapsed() >= Duration::from_millis(400));
+        println!("Nobody there:       {}", {
+            let empty = scratch();
+            let t = std::time::Instant::now();
+            wait_until_closed(&empty, Duration::from_secs(5));
+            assert!(t.elapsed() < Duration::from_secs(1));
+            "no wait"
+        });
     }
 
     #[test]

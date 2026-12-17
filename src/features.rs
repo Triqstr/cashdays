@@ -6,7 +6,7 @@
 //! list the new things in `NEW_FEATURES`.
 
 /// The release whose new features are listed at the top of the tab.
-pub const NEW_IN_VERSION: &str = "0.1.10";
+pub const NEW_IN_VERSION: &str = "0.1.11";
 
 pub struct Feature {
     pub name: &'static str,
@@ -21,7 +21,7 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[CLEAR_EARLY, SEARCH_ELSEWHERE, ONE_OFF_TODAY, LOWEST_MONTH, NO_TAGS];
+pub const NEW_FEATURES: &[Feature] = &[UPDATES];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
@@ -50,6 +50,15 @@ const ONE_OFF_TODAY: Feature = Feature {
     place: "Agenda > One-Off Deposits & Withdrawals",
     text: "The date for a new one-off is always today until you change it. A date you type is \
            used for that one entry, and then the box goes back to today.",
+};
+
+const UPDATES: Feature = Feature {
+    name: "Check for updates",
+    place: "Settings > Updates",
+    text: "Check for updates looks for a newer Cashdays and installs it while you keep working. \
+           Restart to update then appears: it saves, backs up your data and opens the new \
+           version. Works when Cashdays was installed from its web page, as the README \
+           describes. Cashdays itself still has no internet access; Flatpak does the download.",
 };
 
 const NO_TAGS: Feature = Feature {
@@ -555,7 +564,7 @@ pub const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Settings",
-        features: &[SETTINGS_TAB, START_AT_LOGIN],
+        features: &[UPDATES, SETTINGS_TAB, START_AT_LOGIN],
     },
     Section {
         title: "Look and feel",

@@ -320,6 +320,8 @@ pub struct FinanceGuiApp {
     cal_year: i32,
     cal_month: u32,
     status_msg: String,
+    /// Settings > Updates.
+    updater: crate::updates::Updater,
     needs_save: bool,
     highlight_from: Option<CivilDate>,
     /// "All" account view vs a specific account id.
@@ -568,6 +570,7 @@ impl FinanceGuiApp {
             cal_year: today.year,
             cal_month: today.month,
             status_msg: "Ready".to_string(),
+            updater: crate::updates::Updater::detect(),
             needs_save: seeded_reminder || seeded_bills || seeded_deposits,
             highlight_from: None,
             balance_filter_account_id: main_id,
@@ -2953,8 +2956,98 @@ impl FinanceGuiApp {
 
                 group(ui, "Starting Cashdays", |ui| self.draw_autostart_setting(ui));
                 group(ui, "Backups", |ui| self.draw_backups_setting(ui));
+                group(ui, "Updates", |ui| self.draw_updates_setting(ui));
                 ui.add_space(12.0);
             });
+    }
+
+    /// Settings > Updates: look for a newer version, then restart into it.
+    fn draw_updates_setting(&mut self, ui: &mut egui::Ui) {
+        use crate::updates::{version_line, Source, State};
+        ui.label(version_line(env!("CARGO_PKG_VERSION"), option_env!("CASHDAYS_BUILD")));
+        match &self.updater.source {
+            Source::Online { branch } => {
+                let what = if branch == "next" {
+                    "This copy gets every improvement as soon as it is ready."
+                } else {
+                    "This copy gets finished releases."
+                };
+                ui.label(egui::RichText::new(what).color(pal::muted()));
+            }
+            Source::LocalFlatpak => {
+                ui.label(
+                    "This copy was built on this computer, so it can't update itself. The README \
+                     tells how to install the one that can.",
+                );
+                return;
+            }
+            Source::NotFlatpak => {
+                ui.label("Only the installed Flatpak can update itself.");
+                return;
+            }
+        }
+        let state = self.updater.state();
+        ui.horizontal_wrapped(|ui| {
+            let working = matches!(state, State::Working(_));
+            if ui
+                .add_enabled(!working, egui::Button::new("Check for updates"))
+                .on_hover_text(
+                    "Look for a newer Cashdays and install it. You can keep working; nothing \
+                     changes until you restart Cashdays.",
+                )
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.updater.check(move || ctx.request_repaint());
+            }
+            if state == State::Installed
+                && ui
+                    .button("Restart to update")
+                    .on_hover_text("Save, back up your data, and open the new version")
+                    .clicked()
+            {
+                self.restart_to_update(ui.ctx());
+            }
+        });
+        let text = state.text();
+        if matches!(state, State::Failed(_)) {
+            ui.colored_label(pal::red(), text);
+        } else if !text.is_empty() {
+            ui.label(text);
+        }
+    }
+
+    /// Saves and backs up. Err when the restart has to wait, with the reason.
+    fn ready_to_restart(&mut self) -> Result<(), String> {
+        if self.has_unsaved_edits() && self.file_problem.is_none() {
+            self.save_config();
+            if self.has_unsaved_edits() {
+                return Err(format!("Not restarted. {}", self.status_msg));
+            }
+        }
+        crate::backup::create_backup(
+            &self.config_path,
+            &crate::backup::now_stamp(),
+            Some("before-update"),
+        )
+        .map(|_| ())
+        .map_err(|e| format!("Not restarted, because the backup failed: {e}"))
+    }
+
+    fn restart_to_update(&mut self, ctx: &egui::Context) {
+        let started = self.ready_to_restart().and_then(|()| {
+            self.updater.start_new_version().map_err(|e| {
+                format!("Couldn't start the new version ({e}). Quit Cashdays and open it again.")
+            })
+        });
+        match started {
+            Ok(()) => {
+                self.refresh_phone_file();
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(why) => self.status_msg = why,
+        }
     }
 
     /// Settings > Backups: back up now, and restore a backup from the backups folder.
@@ -7985,6 +8078,61 @@ mod six_fixes_tests {
         }
         assert!(!has(&texts, "Show all") && !has(&texts, "Dentist"));
         println!("Clicked Show all: All accounts, search kept, all 3 phone rows listed");
+    }
+
+    #[test]
+    fn settings_shows_the_update_buttons_only_when_they_work() {
+        use crate::updates::{Source, State, Updater};
+        const SETTINGS: Draw = FinanceGuiApp::draw_updates_setting;
+        let ctx = quiet_ctx();
+        let online = || Source::Online { branch: "next".into() };
+        for (what, source, state, check, restart) in [
+            ("cargo run", Source::NotFlatpak, State::Idle, false, false),
+            ("Built on this computer", Source::LocalFlatpak, State::Idle, false, false),
+            ("From the web", online(), State::Idle, true, false),
+            ("Checking", online(), State::Working(0), true, false),
+            ("Newest already", online(), State::UpToDate, true, false),
+            ("New version installed", online(), State::Installed, true, true),
+            ("No internet", online(), State::Failed("Couldn't reach it".into()), true, false),
+        ] {
+            let mut app = make_app(two_accounts());
+            app.updater = Updater::new(source);
+            app.updater.set(state);
+            let texts = frame(&ctx, &mut app, vec![], SETTINGS);
+            let got = (has(&texts, "Check for updates"), has(&texts, "Restart to update"));
+            println!("{what:<24} -> Check button: {:<5} Restart button: {}", got.0, got.1);
+            assert_eq!(got, (check, restart));
+            assert!(texts.iter().any(|(t, _)| t.starts_with("Cashdays 0.")));
+        }
+    }
+
+    #[test]
+    fn restarting_saves_and_backs_up_first() {
+        let mut app = make_app(two_accounts());
+        let dir = std::env::temp_dir().join(format!("cashdays_restart_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.config_path = dir.join("finance_config.json").to_string_lossy().into_owned();
+        app.write_config();
+        let backups = || {
+            std::fs::read_dir(crate::backup::backup_dir(&dir.join("finance_config.json").to_string_lossy()))
+                .map(|d| d.flatten().map(|f| std::fs::read_to_string(f.path()).unwrap()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+
+        app.cfg.one_off_items.push(oneoff("Typed just now", -1_000, "2026-12-09"));
+        app.ready_to_restart().unwrap();
+        let file = std::fs::read_to_string(&app.config_path).unwrap();
+        println!("Unsaved edit: saved {}, in the backup {}", file.contains("Typed just now"), backups()[0].contains("Typed just now"));
+        assert!(file.contains("Typed just now") && backups().len() == 1 && backups()[0].contains("Typed just now"));
+
+        // The phone changed the file too, and there is an unsaved edit here: ask first.
+        std::fs::write(&app.config_path, file.replace("Typed just now", "From the phone")).unwrap();
+        app.cfg.one_off_items.push(oneoff("Another", -2_000, "2026-12-10"));
+        let why = app.ready_to_restart().unwrap_err();
+        println!("Changed in both places: {why}");
+        assert!(why.starts_with("Not restarted.") && backups().len() == 1);
+        assert!(std::fs::read_to_string(&app.config_path).unwrap().contains("From the phone"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
