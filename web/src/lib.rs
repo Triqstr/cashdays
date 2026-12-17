@@ -1055,10 +1055,11 @@ fn balances(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Valu
         rows.push(Day { date: date.fmt_ymd(), today: *date == today, balance: *balance, items });
     }
 
-    let low = ends
-        .iter()
-        .find(|(d, b)| *d >= today && *b < cfg.low_balance_threshold)
-        .map(|(d, _)| d.fmt_ymd());
+    // From today to the end of this month, as on the desktop.
+    let account = req.account.as_ref().and_then(|id| cfg.accounts.iter().find(|a| a.id == *id));
+    let lowest = finance_cal::ledger::lowest_this_month(cfg, account, today)?.map(|(balance, d)| {
+        json!({ "balance": balance, "date": d.fmt_ymd(), "low": balance < cfg.low_balance_threshold })
+    });
     // The same switch as the desktop's, in Settings.
     let bills = if cfg.bill_banner_enabled {
         finance_cal::reminders::due_bills(cfg, today)
@@ -1068,7 +1069,7 @@ fn balances(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Valu
     Ok(json!({
         "days_ahead": ahead,
         "threshold": cfg.low_balance_threshold,
-        "low": low,
+        "lowest": lowest,
         "banner": cfg.bill_banner_enabled,
         "new_year": new_year(cfg, today),
         "reminder": (!bills.is_empty())
@@ -1528,6 +1529,25 @@ mod tests {
         let req = json!({"op": "transactions", "text": text, "today": "2026-12-15", "range": "2026-12", "account": "main", "search": "rent"});
         let got = serde_json::from_str::<Value>(&run(&req.to_string())).unwrap()["result"].clone();
         assert_eq!((got["rows"].as_array().unwrap().len(), &got["elsewhere"]), (1, &json!(1)));
+    }
+
+    #[test]
+    fn balances_tell_the_lowest_one_this_month() {
+        let text = home(json!([bill("Rent", 30_000, 20)]), json!([pay("Pension", 200_000, 25)]), &[]);
+        let look = |today: &str, account: Value, warn: i64| {
+            let mut file: Value = serde_json::from_str(&text).unwrap();
+            file["low_balance_threshold"] = json!(warn);
+            // One day ahead only: the rest of the month still counts.
+            let req = json!({"op": "balances", "text": file.to_string(), "today": today, "account": account, "days": 1});
+            serde_json::from_str::<Value>(&run(&req.to_string())).unwrap()["result"]["lowest"].clone()
+        };
+        let main = look("2026-12-15", json!("main"), 0);
+        println!("Main: {main}\nAll:  {}", look("2026-12-15", Value::Null, 0));
+        assert_eq!((&main["date"], &main["low"]), (&json!("2026-12-20"), &json!(false)));
+        let lowest = main["balance"].as_i64().unwrap();
+        assert_eq!(look("2026-12-15", json!("main"), lowest)["low"], json!(false));
+        assert_eq!(look("2026-12-15", json!("main"), lowest + 1)["low"], json!(true));
+        assert_eq!(look("2026-12-15", Value::Null, 0)["date"], json!("2026-12-20"));
     }
 
     #[test]

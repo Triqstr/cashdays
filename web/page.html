@@ -408,7 +408,7 @@ function draw() {
     no.id = "yearNo"; no.onclick = () => make({ do: "newyear", year: n.year });
     acts.append(see, no); bar.append(acts); notes.push(bar);
   }
-  if (r.low && tab === "B") notes.push(el("div", "note low", "Projected to drop below $" + money(r.threshold) + " on " + r.low));
+  if (r.lowest && tab === "B") notes.push(el("div", "note" + (r.lowest.low ? " low" : ""), "Lowest " + (id ? "balance" : "total") + " this month: " + (r.lowest.balance < 0 ? "-$" : "$") + money(Math.abs(r.lowest.balance)) + " on " + long(r.lowest.date) + (r.lowest.date === now ? " (today)" : "")));
   if (clash) notes.push(el("div", "note low", "Syncthing kept a second copy of your data because both devices changed it at once. Look for sync-conflict in the folder."));
   for (const w of r.warnings) notes.push(el("div", "note low", w));
   if (broken) notes.push(el("div", "note low", "The balances can't be worked out until this is fixed: " + broken));
