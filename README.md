@@ -1,5 +1,7 @@
 # Cashdays
 
+> **Beta:** Cashdays works and is used daily, but it is new and still changing. Back up your data, and double-check important due dates and balances. [What beta means here](#project-status)
+
 Cashdays is a desktop cash-flow calendar. You enter your accounts, bills and income once, and it shows what your balance will be on every future day, so you can see a shortfall coming before it happens.
 
 It runs on Linux. It is free and open source.
@@ -65,6 +67,18 @@ cargo test
 ```
 
 There is also a command-line mode; run it with `--help` to see the options.
+
+## Project status
+
+Cashdays is in beta. The main features work, and automated tests check the code, but expect some bugs and changes. Version numbers starting with 0 (such as 0.1.9) mean the same thing: not yet stable.
+
+I plan to call it 1.0 when:
+
+- I have used it with my own real bills for two or three months with no wrong numbers and no lost data.
+- New versions reliably open data files from older versions.
+- Several other people have used it without serious bugs.
+
+Until then, keep backups (Settings > Backups). If something looks wrong, please [open an issue](https://github.com/Triqstr/cashdays/issues).
 
 ## How this was made
 
