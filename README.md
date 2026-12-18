@@ -54,6 +54,8 @@ The tray icon needs a tray that supports the StatusNotifierItem standard. KDE Pl
 
 Reminders only arrive while Cashdays is running.
 
+**On a phone:** the [phone version](https://github.com/Triqstr/cashdays/tree/phone-web/web) shows a bill banner when you open it, but it can't send notifications. If you mostly use Cashdays on your phone, set a daily reminder in your phone's calendar to check it.
+
 ## Build from source
 
 You need Rust (edition 2024) and a C toolchain.
