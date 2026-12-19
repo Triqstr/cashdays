@@ -1,0 +1,74 @@
+# Builds the phone page whenever phone-web is pushed, tries it, and puts it online at
+# https://triqstr.github.io/sync-test/balances.html (the project Triqstr/sync-test).
+# If any check fails, nothing is uploaded and the phone keeps the page it has.
+# Needs the secret PHONEPAGEKEY (Settings > Secrets and variables > Actions). Its other half
+# is a deploy key with write access in Triqstr/sync-test.
+name: Publish the phone page
+
+on:
+  push:
+    branches: [phone-web]
+
+permissions:
+  contents: read
+
+# One at a time, so an older page can't land on top of a newer one.
+concurrency:
+  group: publish-phone-page
+
+jobs:
+  phone-page:
+    if: github.repository == 'Triqstr/cashdays'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the key is there
+        env:
+          KEY: ${{ secrets.PHONEPAGEKEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::The secret PHONEPAGEKEY is missing. Add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Build the page
+        run: |
+          rustup target add wasm32-unknown-unknown
+          sh web/build.sh
+
+      - name: Compare its balances with the desktop program
+        run: |
+          cargo build --release --locked --no-default-features
+          node web/tests/same_as_desktop.mjs target/release/finance_cal 100
+
+      - name: Try the page in Chrome at phone size
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install -q playwright
+          "$RUNNER_TEMP/py/bin/python" web/tests/before_publishing.py
+
+      - name: Put it online
+        env:
+          KEY: ${{ secrets.PHONEPAGEKEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$KEY" | tr -d '\r' > "$RUNNER_TEMP/key"
+          # GitHub's own published key, so the upload can only go to the real GitHub.
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$RUNNER_TEMP/github"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/github"
+          sh web/publish.sh git@github.com:Triqstr/sync-test.git "phone-web ${GITHUB_SHA:0:7}"
+          rm -f "$RUNNER_TEMP/key"
+
+      - name: Wait until the new page is really online
+        run: |
+          for i in $(seq 60); do
+            if curl -fsS --max-time 30 "https://triqstr.github.io/sync-test/balances.html?check=$GITHUB_RUN_ID-$i" -o "$RUNNER_TEMP/live.html" && cmp -s web/index.html "$RUNNER_TEMP/live.html"; then
+              echo "The new page is online."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The page was uploaded, but isn't showing after 10 minutes. Look under Actions in Triqstr/sync-test."
+          exit 1

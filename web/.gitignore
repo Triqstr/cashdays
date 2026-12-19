@@ -1,1 +1,3 @@
 /target/
+# Made by build.sh. GitHub makes its own and puts it online.
+/index.html
