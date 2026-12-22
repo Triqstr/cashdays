@@ -13,7 +13,10 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::calendar::CivilDate;
-use crate::rules::{early_day, keyed_items_on_date_lenient, prune_cleared_early, FinanceConfig};
+use crate::rules::{
+    early_day, keyed_items_on_date_lenient, keyed_transactions_on_date, prune_cleared_early, transfer_is_valid,
+    transfer_key, FinanceConfig, TransferRule,
+};
 
 /// The lists whose transactions can be marked cleared, as they are called in the data file.
 const ONE_OFFS: &str = "one_off_items";
@@ -187,6 +190,78 @@ fn places(
 #[derive(Default)]
 pub struct MarkKeeper {
     edit: Option<Edit>,
+    transfer: Option<TransferEdit>,
+}
+
+/// The sides of a transfer that are marked cleared: is it the account the money leaves, and the
+/// day it was marked, if that was early.
+type Sides = Vec<(bool, Option<CivilDate>)>;
+
+/// The transfer being edited, like `Edit`.
+struct TransferEdit {
+    index: usize,
+    sides: Sides,
+    rule: TransferRule,
+    marks: Vec<String>,
+}
+
+/// Which sides of a transfer are cleared. Identical ones can't be told apart, so a side counts
+/// only when it is cleared on all of them.
+fn cleared_sides(cfg: &FinanceConfig, t: &TransferRule) -> Sides {
+    let Ok(date) = CivilDate::parse_ymd(&t.date) else { return Vec::new() };
+    if !transfer_is_valid(cfg, t) {
+        return Vec::new();
+    }
+    let rows = keyed_transactions_on_date(cfg, date);
+    [true, false]
+        .into_iter()
+        .filter_map(|out| {
+            let key = transfer_key(t, out, date);
+            let same = rows.iter().filter(|(_, k)| is_one(k, &key)).count();
+            let marked = count(cfg, &key);
+            let last = if marked <= 1 { key.clone() } else { format!("{key}#{marked}") };
+            (marked > 0 && marked >= same).then(|| (out, early_day(cfg, &last)))
+        })
+        .collect()
+}
+
+/// Takes the marks of these sides off, or puts them on for the transfer as it is now. A past
+/// transfer moved to a day that hasn't come yet isn't cleared any more.
+fn take_sides(cfg: &mut FinanceConfig, t: &TransferRule, sides: &Sides) {
+    if let Ok(date) = CivilDate::parse_ymd(&t.date) {
+        for (out, _) in sides {
+            take(cfg, &transfer_key(t, *out, date));
+        }
+    }
+}
+
+fn put_sides(cfg: &mut FinanceConfig, t: &TransferRule, sides: &Sides, today: CivilDate) {
+    let Ok(date) = CivilDate::parse_ymd(&t.date) else { return };
+    if !transfer_is_valid(cfg, t) {
+        return;
+    }
+    for (out, early) in sides {
+        if early.is_some() || date <= today {
+            put(cfg, &transfer_key(t, *out, date), *early);
+        }
+    }
+}
+
+/// Deletes a transfer with its cleared marks.
+pub fn remove_transfer(cfg: &mut FinanceConfig, index: usize) {
+    let t = cfg.transfers[index].clone();
+    let sides = cleared_sides(cfg, &t);
+    take_sides(cfg, &t, &sides);
+    cfg.transfers.remove(index);
+}
+
+/// Changes a transfer in one step, for the phone. It stays cleared.
+pub fn replace_transfer(cfg: &mut FinanceConfig, index: usize, new: TransferRule, today: CivilDate) {
+    let old = cfg.transfers[index].clone();
+    let sides = cleared_sides(cfg, &old);
+    take_sides(cfg, &old, &sides);
+    cfg.transfers[index] = new.clone();
+    put_sides(cfg, &new, &sides, today);
 }
 
 /// The rule being edited.
@@ -208,6 +283,7 @@ impl MarkKeeper {
     /// change was an edit to one bill, paycheck or one-off, its cleared marks are moved to what
     /// its transactions are called now. Anything else is left alone.
     pub fn follow(&mut self, before: &FinanceConfig, cfg: &mut FinanceConfig, today: CivilDate) {
+        self.follow_transfer(before, cfg, today);
         let Some((kind, index, old, new)) = edited_rule(before, cfg) else { return };
         let same_edit = self.edit.take().filter(|e| {
             e.kind == kind
@@ -244,6 +320,26 @@ impl MarkKeeper {
             rule: new,
             marks: cfg.cleared_transactions.clone(),
         });
+    }
+
+    /// The same for a transfer, which has a mark in each of its two accounts.
+    fn follow_transfer(&mut self, before: &FinanceConfig, cfg: &mut FinanceConfig, today: CivilDate) {
+        if before.transfers.len() != cfg.transfers.len() {
+            return;
+        }
+        let mut changed = (0..cfg.transfers.len()).filter(|&i| before.transfers[i] != cfg.transfers[i]);
+        let (Some(index), None) = (changed.next(), changed.next()) else { return };
+        let (old, new) = (before.transfers[index].clone(), cfg.transfers[index].clone());
+        let same = self
+            .transfer
+            .take()
+            .filter(|e| e.index == index && e.rule == old && e.marks == cfg.cleared_transactions);
+        // The marks that are there now belong to `old`; those the edit started with may be more.
+        let there = cleared_sides(before, &old);
+        take_sides(cfg, &old, &there);
+        let sides = same.map_or(there, |e| e.sides);
+        put_sides(cfg, &new, &sides, today);
+        self.transfer = Some(TransferEdit { index, sides, rule: new, marks: cfg.cleared_transactions.clone() });
     }
 }
 

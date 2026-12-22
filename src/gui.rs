@@ -5,9 +5,10 @@ use crate::money::{drag_fmt, drag_parse, fmt_dollars, fmt_signed, Cents};
 use crate::ledger::{
     project_account_balances, project_total_balances, AccountDailyRow, AccountDayEntry,
 };
+#[cfg(test)]
+use crate::rules::keyed_items_on_date_lenient;
 use crate::rules::{
     account_name, all_items_on_date_lenient, config_warnings, items_for_account,
-    keyed_items_on_date_lenient,
     ss_wednesday_ordinal, transfers_on_date, AccountInfo, ConfigError, DAYS_AHEAD_MAX, FONT_SCALE_MAX, FONT_SCALE_MIN,
     BiweeklyIncomeRule, BiweeklyPaymentRule, FinanceConfig, FixedPaymentRule, MonthlyIncomeRule,
     OneOffItem, QuarterlyPaymentRule, SemiannualPaymentRule, SemimonthlyIncomeRule,
@@ -76,6 +77,16 @@ fn day_items(notes: &[String]) -> String {
         if note.starts_with("[Transfer") { format!("Transfer {name}") } else { name.to_string() }
     };
     notes.iter().map(plain).collect::<Vec<_>>().join("; ")
+}
+
+/// "Check with bank" on the Transactions tab.
+struct BankPanel {
+    /// The balance typed in.
+    shows: String,
+    /// From, To, search, Hide cleared and account as they were, to put back when it closes.
+    list_before: (String, String, String, bool, Option<String>),
+    /// What the button for old items ticked, for its Undo.
+    ticked: Vec<String>,
 }
 
 /// Description without the "[Rule type] " prefix the engine puts in front of it.
@@ -429,6 +440,8 @@ pub struct FinanceGuiApp {
     tx_search: String,
     /// The Transactions tab was opened by clicking a day on the Perpetual Calendar.
     tx_from_calendar: bool,
+    /// "Check with bank" is open on the Transactions tab.
+    bank: Option<BankPanel>,
     /// Rows cleared while "Hide cleared" is on stay visible until the toggle is flipped.
     tx_keep_visible: std::collections::HashSet<String>,
     /// Transactions tab date range (text boxes; invalid text falls back to the default).
@@ -668,6 +681,7 @@ impl FinanceGuiApp {
             tx_hide_cleared: false,
             tx_search: String::new(),
             tx_from_calendar: false,
+            bank: None,
             tx_keep_visible: std::collections::HashSet::new(),
             tx_from_buf: today.add_days(-7).fmt_ymd(),
             tx_to_buf: today.add_days(days_ahead).fmt_ymd(),
@@ -1940,8 +1954,7 @@ impl FinanceGuiApp {
         for offset in 0..=span {
             let d = start.add_days(offset);
             {
-                let (items, _warnings) = keyed_items_on_date_lenient(&self.cfg, d);
-                for (tagged, key) in items {
+                for (tagged, key) in crate::rules::keyed_transactions_on_date(&self.cfg, d) {
                     if !search_q.is_empty() {
                         let desc = match tagged.item.label.find("] ") {
                             Some(pos) => &tagged.item.label[pos + 2..],
@@ -1985,6 +1998,120 @@ impl FinanceGuiApp {
             self.new_oneoff_date = now.fmt_ymd();
         }
         self.today = now;
+    }
+
+    /// Opens "Check with bank" with the list showing what isn't ticked through today, or closes
+    /// it and puts the list back the way it was.
+    fn toggle_bank_check(&mut self) {
+        self.tx_keep_visible.clear();
+        self.tx_selected.clear();
+        if let Some(b) = self.bank.take() {
+            (self.tx_from_buf, self.tx_to_buf, self.tx_search, self.tx_hide_cleared, self.transaction_filter_account_id) = b.list_before;
+            return;
+        }
+        let account = self.transaction_filter_account_id.clone();
+        let from = self.anchor_start().fmt_ymd();
+        self.bank = Some(BankPanel {
+            shows: String::new(),
+            list_before: (
+                std::mem::replace(&mut self.tx_from_buf, from),
+                std::mem::replace(&mut self.tx_to_buf, self.today.fmt_ymd()),
+                std::mem::take(&mut self.tx_search),
+                std::mem::replace(&mut self.tx_hide_cleared, true),
+                account.clone(),
+            ),
+            ticked: Vec::new(),
+        });
+        self.tx_from_calendar = false;
+        self.transaction_filter_account_id = account.or_else(|| self.cfg.accounts.first().map(|a| a.id.clone()));
+    }
+
+    /// The bank check: what the bank shows is typed in, and compared with what is ticked. What
+    /// is typed is never saved.
+    fn draw_bank_check(&mut self, ui: &mut egui::Ui) {
+        let Some(mut panel) = self.bank.take() else { return };
+        let check = self
+            .transaction_filter_account_id
+            .as_ref()
+            .and_then(|id| Some((account_name(&self.cfg, id).to_string(), finance_cal::bank::bank_check(&self.cfg, id, self.today)?)));
+        ui.separator();
+        let Some((name, check)) = check else {
+            ui.colored_label(pal::warn(), "Choose one account above to check it with your bank.");
+            self.bank = Some(panel);
+            ui.separator();
+            return;
+        };
+        let bank = crate::money::parse_dollars(&panel.shows);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Your bank shows for {name}:"));
+            ui.add_boxed(
+                egui::TextEdit::singleline(&mut panel.shows).desired_width(110.0).hint_text("balance now"),
+            )
+            .on_hover_text(
+                "Use the current or posted balance. The available balance can leave out payments \
+                 the bank hasn't finished yet.",
+            );
+            ui.separator();
+            ui.label(format!("Ticked here adds up to: {}", fmt_dollars(check.expected)))
+                .on_hover_text("The starting balance and everything ticked for this account");
+            ui.separator();
+            match bank {
+                Some(b) if b == check.expected => {
+                    ui.colored_label(pal::green(), egui::RichText::new("Matches").strong());
+                }
+                Some(b) => {
+                    let off = b - check.expected;
+                    ui.colored_label(
+                        pal::red(),
+                        egui::RichText::new(format!(
+                            "Off by {} (the bank has {})",
+                            fmt_dollars(off.abs()),
+                            if off > 0 { "more" } else { "less" }
+                        ))
+                        .strong(),
+                    );
+                }
+                None if panel.shows.trim().is_empty() => {
+                    ui.label("Type the balance to compare.");
+                }
+                None => {
+                    ui.colored_label(pal::red(), "Type an amount, like 1234.56");
+                }
+            }
+        });
+        for line in bank.map(|b| finance_cal::bank::explain(&check, b)).unwrap_or_default() {
+            ui.label(line);
+        }
+        // For the first time, when many old items were never ticked.
+        let before = self.today.add_days(-10);
+        let old: Vec<String> = check.not_ticked.iter().filter(|r| r.date < before).map(|r| r.key.clone()).collect();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(match check.not_ticked.len() {
+                0 => "Everything through today is ticked.".to_string(),
+                n => format!("Not ticked yet: {n}. Tick what the bank shows."),
+            });
+            if !old.is_empty()
+                && ui
+                    .button(format!("Tick the {} dated before {}", old.len(), before.fmt_ymd()))
+                    .on_hover_text(
+                        "For the first time you check an account. Only if the bank has all of them: \
+                         ticking a deposit also adds it to your balance.",
+                    )
+                    .clicked()
+            {
+                for key in &old {
+                    crate::rules::set_cleared(&mut self.cfg, key, true, self.today);
+                }
+                panel.ticked = old;
+            }
+            if !panel.ticked.is_empty() && ui.button(format!("Undo those {} ticks", panel.ticked.len())).clicked() {
+                for key in panel.ticked.drain(..) {
+                    crate::rules::set_cleared(&mut self.cfg, &key, false, self.today);
+                }
+            }
+        });
+        ui.separator();
+        self.bank = Some(panel);
     }
 
     fn draw_transactions_tab(&mut self, ui: &mut egui::Ui) {
@@ -2037,7 +2164,17 @@ impl FinanceGuiApp {
             if ui.button("Save All Changes").clicked() {
                 self.save_config();
             }
+            ui.separator();
+            let label = if self.bank.is_some() { "Close bank check" } else { "Check with bank" };
+            if ui
+                .button(label)
+                .on_hover_text("Compare what you have ticked with the balance your bank shows")
+                .clicked()
+            {
+                self.toggle_bank_check();
+            }
         });
+        self.draw_bank_check(ui);
 
         if self.tx_from_calendar && self.tx_from_buf.trim() == self.tx_to_buf.trim() {
             let day = self.tx_from_buf.trim().to_string();
@@ -2693,7 +2830,7 @@ impl FinanceGuiApp {
                         "Transfer".to_string()
                     } else {
                         format!("Transfer: {name}")
-                    },
+                    } + &crate::rules::transfer_early_note(t, dt),
                     amount: fmt_dollars(t.amount),
                     account: format!(
                         "{} to {}",
@@ -3516,6 +3653,7 @@ impl FinanceGuiApp {
         self.tx_keep_visible.clear();
         self.tx_selected.clear();
         self.tx_from_calendar = true;
+        self.bank = None;
         self.tab = Tab::Transactions;
     }
 
@@ -3787,7 +3925,7 @@ impl FinanceGuiApp {
                     });
                 }
                 if let Some(idx) = remove_idx {
-                    self.cfg.transfers.remove(idx);
+                    crate::marks::remove_transfer(&mut self.cfg, idx);
                     self.save_config();
                 }
             });
@@ -8105,6 +8243,68 @@ mod six_fixes_tests {
         app.set_today(CivilDate::new(2026, 12, 9).unwrap());
         println!("Midnight, Dec 20 typed      -> date box {}", app.new_oneoff_date);
         assert_eq!(app.new_oneoff_date, "2026-12-20");
+    }
+
+    #[test]
+    fn transfers_can_be_ticked_and_an_account_checked_with_the_bank() {
+        const TAB: Draw = FinanceGuiApp::draw_tab;
+        // Main $1,000 and Savings $500 from Oct 1. Today is Dec 7.
+        let ctx = quiet_ctx();
+        let mut cfg = two_accounts();
+        cfg.yearly_payments.clear();
+        cfg.anchor_date = Some("2026-10-01".into());
+        cfg.one_off_items = vec![oneoff("Old bill", -10_000, "2026-10-20"), oneoff("Groceries", -4_210, "2026-12-05"), oneoff("Next week", -900, "2026-12-14")];
+        cfg.transfers = vec![TransferRule {
+            name: "Rainy day".into(), from_account: "main".into(), to_account: "savings".into(), amount: 20_000, date: "2026-12-04".into(),
+        }];
+        let mut app = make_app(cfg);
+        app.tab = Tab::Transactions;
+        let see = |app: &mut FinanceGuiApp| { frame(&ctx, app, vec![], TAB); frame(&ctx, app, vec![], TAB) };
+        let press = |app: &mut FinanceGuiApp, text: &str| { let t = see(app); click(&ctx, app, find(&t, text).center(), TAB); see(app) };
+        let tick = |app: &mut FinanceGuiApp, text: &str| {
+            let t = see(app);
+            let at = egui::pos2(find(&t, "Cleared").min.x + 8.0, find(&t, text).center().y);
+            click(&ctx, app, at, TAB);
+            see(app)
+        };
+        let line = |t: &[(String, egui::Rect)], with: &str| t.iter().find(|(s, _)| s.contains(with)).map(|(s, _)| s.clone()).unwrap_or_else(|| panic!("no {with:?} in {t:?}"));
+
+        // All accounts lists both sides.
+        let t = see(&mut app);
+        find(&t, "Transfer to Savings: Rainy day");
+        find(&t, "Transfer from Main: Rainy day");
+        let list = (app.tx_from_buf.clone(), app.tx_to_buf.clone());
+
+        let t = press(&mut app, "Check with bank");
+        assert_eq!(app.transaction_filter_account_id.as_deref(), Some("main"));
+        assert!(has(&t, "Old bill") && has(&t, "Transfer to Savings: Rainy day") && !has(&t, "Next week") && !has(&t, "Transfer from Main: Rainy day"));
+        println!("Opened: {}", line(&t, "Not ticked yet"));
+        let t = see(&mut app);
+        click(&ctx, &mut app, find(&t, "balance now").center(), TAB);
+        frame(&ctx, &mut app, vec![egui::Event::Text("657.90".into())], TAB);
+        println!("  {} / {}", line(&see(&mut app), "Off by"), line(&see(&mut app), "adds up to exactly"));
+        let t = press(&mut app, "Tick the 1 dated before 2026-11-27");
+        println!("Ticked the old one: {}", line(&t, "Off by"));
+        press(&mut app, "Undo those 1 ticks");
+        assert!(app.cfg.cleared_transactions.is_empty());
+        press(&mut app, "Tick the 1 dated before 2026-11-27");
+        let t = tick(&mut app, "Transfer to Savings: Rainy day");
+        assert!(app.needs_save);
+        println!("Ticked the transfer: {}\n  {}", line(&t, "Off by"), line(&t, "exactly this amount"));
+        assert_eq!(line(&t, "Off by"), "Off by $42.10 (the bank has less)");
+        assert!(line(&t, "exactly this amount").contains("Groceries on 2026-12-05"));
+        assert!(has(&t, "Transfer to Savings: Rainy day"), "a row ticked just now stays in the list");
+        let t = tick(&mut app, "Groceries");
+        println!("Ticked the groceries: {}", line(&t, "Matches"));
+        find(&t, "Matches");
+        find(&t, "Everything through today is ticked.");
+        assert_eq!(app.cfg.cleared_transactions.len(), 3);
+
+        press(&mut app, "Close bank check");
+        assert_eq!((app.tx_from_buf.clone(), app.tx_to_buf.clone()), list, "the list is back as it was");
+        assert!(!app.tx_hide_cleared && app.transaction_filter_account_id.is_none());
+        let saved = serde_json::to_string(&app.cfg).unwrap();
+        assert!(!saved.contains("65790") && !saved.contains("657.9"), "the bank's balance is never saved");
     }
 
     #[test]
