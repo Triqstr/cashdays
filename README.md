@@ -1,6 +1,6 @@
 # Cashdays
 
-> **Beta:** Cashdays works and is used daily, but it is new and still changing. Back up your data, and double-check important due dates and balances. [What beta means here](#project-status)
+> **Beta:** Cashdays works and is used daily, but it is new and still changing. Back up your data, and double-check important due dates and balances against your bank. [What beta means here](#project-status)
 
 Cashdays is a desktop cash-flow calendar. You enter your accounts, bills and income once, and it shows what your balance will be on every future day, so you can see a shortfall coming before it happens.
 
@@ -72,13 +72,21 @@ There is also a command-line mode; run it with `--help` to see the options.
 
 ## Project status
 
-Cashdays is in beta. The main features work, and automated tests check the code, but expect some bugs and changes. Version numbers starting with 0 (such as 0.1.9) mean the same thing: not yet stable.
+Cashdays is in beta. The main features work, and automated tests check the code, but expect some bugs and changes. Version numbers starting with 0 (such as 0.1.9) mean the same thing: not yet stable. This covers the desktop app and the phone version.
+
+As far as I know, I am the only person using Cashdays day to day so far.
 
 I plan to call it 1.0 when:
 
 - I have used it with my own real bills for two or three months with no wrong numbers and no lost data.
 - New versions reliably open data files from older versions.
 - Several other people have used it without serious bugs.
+
+While it is in beta, please:
+
+- **Copy your backups somewhere else.** Backups are saved in a `backups` folder next to your data file, so losing the disk or phone would lose both. Keep a copy on a USB stick or another computer. On the phone, backups are under Options > Backups.
+- **Check that deposits are marked cleared.** Once a deposit's date comes, it counts in your balance only after you mark it cleared on Transactions.
+- **Update every device before sharing one data file.** Version 0.1.9 and older can erase newer details, such as items cleared early, when they save.
 
 Until then, keep backups (Settings > Backups). If something looks wrong, please [open an issue](https://github.com/Triqstr/cashdays/issues).
 
