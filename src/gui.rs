@@ -78,6 +78,55 @@ fn day_items(notes: &[String]) -> String {
     notes.iter().map(plain).collect::<Vec<_>>().join("; ")
 }
 
+/// The yellow HELD tag of a one-off on hold. Black on yellow reads well in both themes.
+fn held_tag() -> egui::RichText {
+    egui::RichText::new(" HELD ").strong().color(egui::Color32::BLACK).background_color(HELD_YELLOW)
+}
+const HELD_YELLOW: egui::Color32 = egui::Color32::from_rgb(255, 214, 0);
+
+/// "Plumber (-300.00)", or "Plumber [Main] (-300.00)" when all accounts are shown.
+fn held_text(cfg: &FinanceConfig, item: &OneOffItem, with_account: bool) -> String {
+    let of = if with_account {
+        format!(" [{}]", crate::rules::account_name(cfg, &item.account_id))
+    } else {
+        String::new()
+    };
+    format!("{}{of} ({})", item.name, fmt_signed(item.amount))
+}
+
+/// What a day on Daily Balances lists: its items, then the one-offs on hold, each with the
+/// yellow tag and, when its own date has passed, that date.
+fn day_items_with_held(
+    ui: &egui::Ui,
+    cfg: &FinanceConfig,
+    date: CivilDate,
+    notes: &[String],
+    held: &[&OneOffItem],
+    with_account: bool,
+) -> egui::text::LayoutJob {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let normal = egui::TextFormat::simple(font.clone(), ui.visuals().text_color());
+    let mut tag = egui::TextFormat::simple(font, egui::Color32::BLACK);
+    tag.background = HELD_YELLOW;
+    let mut job = egui::text::LayoutJob::default();
+    if !notes.is_empty() || held.is_empty() {
+        job.append(&day_items(notes), 0.0, normal.clone());
+    }
+    for (n, item) in held.iter().enumerate() {
+        if n > 0 || !notes.is_empty() {
+            job.append("; ", 0.0, normal.clone());
+        }
+        // Non-breaking spaces, so the tag is never split at the end of a line.
+        job.append("\u{a0}HELD\u{a0}", 0.0, tag.clone());
+        let due = match CivilDate::parse_ymd(&item.date) {
+            Ok(d) if d < date => format!(", due {}", item.date),
+            _ => String::new(),
+        };
+        job.append(&format!(" {}{due}", held_text(cfg, item, with_account)), 0.0, normal.clone());
+    }
+    job
+}
+
 /// Description without the "[Rule type] " prefix the engine puts in front of it.
 fn clean_label(label: &str) -> &str {
     match label.find("] ") {
@@ -1470,6 +1519,7 @@ impl FinanceGuiApp {
         });
 
         ui.separator();
+        self.draw_held(ui);
 
         let start = self.anchor_start();
         let horizon = self.horizon_days(start);
@@ -1505,6 +1555,48 @@ impl FinanceGuiApp {
             }
             _ => {}
         }
+    }
+
+    /// The one-offs on hold, above the list on Daily Balances. Outside the scrolling part, and
+    /// whatever their date is, so they stay in view until taken off hold or removed.
+    fn draw_held(&mut self, ui: &mut egui::Ui) {
+        let account = self.balance_filter_account_id.as_deref();
+        let held = crate::rules::held_one_offs(&self.cfg, account);
+        let elsewhere = crate::rules::held_one_offs(&self.cfg, None).len() - held.len();
+        if held.is_empty() && elsewhere == 0 {
+            return;
+        }
+        let mut show_all = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(held_tag());
+            for (n, i) in held.iter().enumerate() {
+                if n > 0 {
+                    ui.separator();
+                }
+                ui.colored_label(
+                    pal::warn(),
+                    format!("{}, {}", held_text(&self.cfg, i, account.is_none()), i.date),
+                )
+                .on_hover_text(
+                    "Not counted. Take it off hold or remove it in Agenda > One-Off Deposits & \
+                     Withdrawals.",
+                );
+            }
+            if elsewhere > 0 {
+                if !held.is_empty() {
+                    ui.separator();
+                }
+                ui.colored_label(
+                    pal::warn(),
+                    format!("{elsewhere}{} on hold in other accounts", if held.is_empty() { "" } else { " more" }),
+                );
+                show_all = ui.button("Show all").clicked();
+            }
+        });
+        if show_all {
+            self.balance_filter_account_id = None;
+        }
+        ui.separator();
     }
 
     /// The line above the list on Daily Balances: the lowest balance in what is left of this
@@ -1546,10 +1638,11 @@ impl FinanceGuiApp {
         let hide_past = self.cfg.hide_past_dates;
         let today = self.today;
         let highlight_from = self.highlight_from;
+        let held_on = |date| crate::rules::held_shown_on(&self.cfg, None, date, today);
         let visible: Vec<&AccountDailyRow> = rows
             .iter()
             .filter(|r| !(hide_past && r.date < today))
-            .filter(|r| show_all || r.is_today || !r.notes.is_empty())
+            .filter(|r| show_all || r.is_today || !r.notes.is_empty() || !held_on(r.date).is_empty())
             .collect();
         let fill_for = |date: CivilDate| -> egui::Color32 {
             if highlight_from.map_or(false, |h| date >= h) {
@@ -1739,7 +1832,9 @@ impl FinanceGuiApp {
                                             };
                                             ui.add_sized([W_BAL, ROW_H], egui::Label::new(txt));
                                         }
-                                        let events = day_items(&row.notes);
+                                        let events = day_items_with_held(
+                                            ui, &self.cfg, row.date, &row.notes, &held_on(row.date), true,
+                                        );
                                         ui.add(
                                             egui::Label::new(events)
                                                 .wrap_mode(egui::TextWrapMode::Extend),
@@ -1844,7 +1939,13 @@ impl FinanceGuiApp {
 
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             for row in rows {
-                let has_events = !row.notes.is_empty();
+                let held = crate::rules::held_shown_on(
+                    &self.cfg,
+                    self.balance_filter_account_id.as_deref(),
+                    row.date,
+                    self.today,
+                );
+                let has_events = !row.notes.is_empty() || !held.is_empty();
                 if !self.cfg.show_every_day && !row.is_today && !has_events {
                     continue;
                 }
@@ -1904,7 +2005,7 @@ impl FinanceGuiApp {
                             egui::RichText::new(fmt_dollars(row.ending_balance))
                         };
                         ui.add_sized([W_BAL, ROW_H], egui::Label::new(bal_text));
-                        let events = day_items(&row.notes);
+                        let events = day_items_with_held(ui, &self.cfg, row.date, &row.notes, &held, false);
                         ui.add(egui::Label::new(events).wrap());
                     });
                 });
@@ -3799,6 +3900,10 @@ impl FinanceGuiApp {
                     "Type amounts without a plus or minus sign. Deposit or Withdrawal decides \
                      which way the money goes.",
                 );
+                ui.label(
+                    "The last box on each line puts it on hold or removes it. While it says Held, \
+                     it isn't counted anywhere. Daily Balances shows it with a yellow HELD tag.",
+                );
                 ui.horizontal(|ui| {
                     ui.label("Item:");
                     ui.text_boxed(&mut self.new_oneoff_name);
@@ -3825,6 +3930,7 @@ impl FinanceGuiApp {
                                 name,
                                 amount: self.new_oneoff_amount.abs(),
                                 date: d,
+                                on_hold: false,
                             });
                             self.new_oneoff_date = self.today.fmt_ymd();
                             self.save_config();
@@ -3848,6 +3954,7 @@ impl FinanceGuiApp {
                                 name,
                                 amount: -self.new_oneoff_amount.abs(),
                                 date: d,
+                                on_hold: false,
                             });
                             self.new_oneoff_date = self.today.fmt_ymd();
                             self.save_config();
@@ -3873,7 +3980,7 @@ impl FinanceGuiApp {
                             ui.label("Date:");
                             ui.text_boxed(&mut item.date);
                             Self::date_note(ui, &item.date, true);
-                            if ui.button("Remove").clicked() {
+                            if Self::oneoff_hold_dropdown(ui, idx, &mut item.on_hold) {
                                 remove_idx = Some(idx);
                             }
                         });
@@ -4969,7 +5076,7 @@ impl FinanceGuiApp {
                     .cfg
                     .one_off_items
                     .iter()
-                    .filter(|i| CivilDate::parse_ymd(&i.date).map_or(false, |d| d < a))
+                    .filter(|i| crate::rules::is_old_one_off(i, a))
                     .count(),
                 None => 0,
             };
@@ -4981,7 +5088,8 @@ impl FinanceGuiApp {
                     )
                     .on_hover_text(
                         "Removes only one-off entries dated before the anchor date. They no \
-                         longer affect any balance. Entries on or after the anchor date are kept.",
+                         longer affect any balance. Entries on or after the anchor date are kept, and so are \
+                         ones on hold.",
                     )
                     .clicked()
                 {
@@ -5067,7 +5175,7 @@ impl FinanceGuiApp {
                         .cfg
                         .one_off_items
                         .iter()
-                        .filter(|i| CivilDate::parse_ymd(&i.date).map_or(false, |d| d < a))
+                        .filter(|i| crate::rules::is_old_one_off(i, a))
                         .count();
                     egui::Window::new("Clear old one-off entries?")
                         .collapsible(false)
@@ -5106,7 +5214,7 @@ impl FinanceGuiApp {
                         let before = self.cfg.one_off_items.len();
                         self.cfg
                             .one_off_items
-                            .retain(|i| !CivilDate::parse_ymd(&i.date).map_or(false, |d| d < a));
+                            .retain(|i| !crate::rules::is_old_one_off(i, a));
                         let removed = before - self.cfg.one_off_items.len();
                         // Drop the matching "cleared" check marks (keys start with the date).
                         self.cfg.cleared_transactions.retain(|k| {
@@ -5283,6 +5391,29 @@ impl FinanceGuiApp {
             // one cent when it is made a withdrawal.
             *amount = if withdrawal { -amount.abs().max(1) } else { amount.abs() };
         }
+    }
+
+    /// "Active" or "Held" for a one-off already in the list, with Hold / Take off hold and Remove
+    /// to choose from. True when Remove was picked.
+    fn oneoff_hold_dropdown(ui: &mut egui::Ui, idx: usize, on_hold: &mut bool) -> bool {
+        let mut remove = false;
+        let shown = if *on_hold {
+            egui::RichText::new("Held").color(pal::warn()).strong()
+        } else {
+            egui::RichText::new("Active")
+        };
+        egui::ComboBox::from_id_salt(("oneoff_hold", idx))
+            .selected_text(shown)
+            .show_boxed(ui, |ui| {
+                let hold = if *on_hold { "Take off hold" } else { "Hold" };
+                if ui.selectable_label(false, hold).clicked() {
+                    *on_hold = !*on_hold;
+                }
+                if ui.selectable_label(false, "Remove").clicked() {
+                    remove = true;
+                }
+            });
+        remove
     }
 
     /// Amount box for a one-off already in the list. It shows and takes the plain amount, and
@@ -6106,6 +6237,7 @@ mod v017_tests {
             name: "Dentist".into(),
             amount: -8_000,
             date: "2026-12-16".into(),
+            on_hold: false,
         });
         let ctx = quiet_ctx();
         let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
@@ -6174,6 +6306,7 @@ mod v017_tests {
             name: "Birthday money".into(),
             amount: 5_000,
             date: "2026-12-10".into(),
+            on_hold: false,
         });
         let mut app = make_app(cfg);
         app.tab = Tab::Calendar;
@@ -6371,6 +6504,7 @@ mod v017_tests {
             name: long.into(),
             amount: -61_234,
             date: "2026-12-15".into(),
+            on_hold: false,
         });
         // Many bills on one day, more than fit in a short window.
         for i in 0..40 {
@@ -6379,6 +6513,7 @@ mod v017_tests {
                 name: format!("Small bill {i}"),
                 amount: -100,
                 date: "2026-12-28".into(),
+                on_hold: false,
             });
         }
         let mut app = make_app(cfg);
@@ -6501,6 +6636,7 @@ mod v017_tests {
             name: "Test bill".into(),
             amount: -1_200,
             date: "2026-12-20".into(),
+            on_hold: false,
         });
         cfg.transfers.push(TransferRule {
             name: "Top up".into(),
@@ -6762,6 +6898,7 @@ mod v017_tests {
                 name: format!("Kids {n:02}"),
                 amount: -1_000,
                 date: format!("2026-12-{:02}", 1 + n / 2),
+                on_hold: false,
             });
         }
         let mut app = make_app(cfg);
@@ -7869,7 +8006,7 @@ mod six_fixes_tests {
     const AGENDA: Draw = FinanceGuiApp::draw_rules_and_guides_tab;
 
     fn oneoff(name: &str, amount: Cents, date: &str) -> OneOffItem {
-        OneOffItem { account_id: "main".into(), name: name.into(), amount, date: date.into() }
+        OneOffItem { account_id: "main".into(), name: name.into(), amount, date: date.into(), on_hold: false }
     }
 
     /// Main $1,000 and Savings $500 from Dec 1. Today is Dec 7.
@@ -8065,6 +8202,129 @@ mod six_fixes_tests {
         click(&ctx, &mut app, find(&texts, "- Withdrawal").center(), AGENDA);
         println!("Adding a $0.00 withdrawal: \"{}\"", app.status_msg);
         assert_eq!(app.cfg.one_off_items.len(), 1);
+    }
+
+    /// Opens the box at the end of the only one-off and picks something from it.
+    fn pick(ctx: &egui::Context, app: &mut FinanceGuiApp, shown: &str, choice: &str) -> Vec<(String, egui::Rect)> {
+        let texts = frame(ctx, app, vec![], FinanceGuiApp::draw_tab);
+        click(ctx, app, find(&texts, shown).center(), FinanceGuiApp::draw_tab);
+        let texts = frame(ctx, app, vec![], FinanceGuiApp::draw_tab);
+        click(ctx, app, find(&texts, choice).center(), FinanceGuiApp::draw_tab);
+        frame(ctx, app, vec![], FinanceGuiApp::draw_tab)
+    }
+
+    #[test]
+    fn hold_leaves_a_one_off_out_until_it_is_taken_off_hold() {
+        // $1,000 on Dec 1. Today is Dec 7. A $300 withdrawal is due on Dec 9.
+        let ctx = quiet_ctx();
+        let mut cfg = two_accounts();
+        cfg.yearly_payments.clear();
+        cfg.one_off_items.push(oneoff("Plumber", -30_000, "2026-12-09"));
+        let mut app = make_app(cfg);
+        app.tab = Tab::RulesAndGuides;
+        open(&ctx, &mut app, "One-Off Deposits & Withdrawals");
+        let on_dec_9 = |app: &FinanceGuiApp| {
+            project_total_balances(&app.cfg, app.today, app.anchor_start(), 30).unwrap()[8].account_balances[0]
+        };
+        let on_disk = |app: &mut FinanceGuiApp| {
+            assert!(app.needs_save, "picking something is saved");
+            app.save_config();
+            app.needs_save = false;
+            std::fs::read_to_string(&app.config_path).unwrap()
+        };
+        println!("Box says Active         -> Dec 9 balance {}", fmt_dollars(on_dec_9(&app)));
+        assert_eq!(on_dec_9(&app), 70_000);
+
+        let texts = pick(&ctx, &mut app, "Active", "Hold");
+        println!("Picked Hold, says Held  -> Dec 9 balance {}", fmt_dollars(on_dec_9(&app)));
+        assert!(has(&texts, "Held") && !has(&texts, "Active"));
+        assert_eq!(on_dec_9(&app), 100_000);
+        assert!(on_disk(&mut app).contains("\"on_hold\": true"), "saved");
+
+        let texts = pick(&ctx, &mut app, "Held", "Take off hold");
+        println!("Picked Take off hold    -> Dec 9 balance {}", fmt_dollars(on_dec_9(&app)));
+        assert!(has(&texts, "Active"));
+        assert_eq!(on_dec_9(&app), 70_000);
+        assert!(!on_disk(&mut app).contains("on_hold"), "nothing extra left in the file");
+
+        pick(&ctx, &mut app, "Active", "Hold");
+        pick(&ctx, &mut app, "Held", "Remove");
+        println!("Picked Remove           -> {} one-offs left", app.cfg.one_off_items.len());
+        assert!(app.cfg.one_off_items.is_empty());
+    }
+
+    #[test]
+    fn a_held_one_off_stays_in_view_on_daily_balances() {
+        // Main has three on hold: before, on and after Dec 9. Savings has one.
+        let held = |name: &str, date: &str| OneOffItem { on_hold: true, ..oneoff(name, -30_000, date) };
+        let mut cfg = two_accounts();
+        cfg.yearly_payments.clear();
+        cfg.one_off_items = vec![held("Plumber", "2026-12-05"), held("Tires", "2026-12-09"), held("Vet", "2026-12-20")];
+        cfg.one_off_items.push(OneOffItem { account_id: "savings".into(), ..held("Roof", "2026-12-10") });
+        let mut app = make_app(cfg);
+        let draw: Draw = FinanceGuiApp::draw_balances_tab;
+        // The list's rows with a HELD tag, as "date of the row: what it says".
+        let tagged = |texts: &[(String, egui::Rect)]| -> Vec<String> {
+            let is_date = |t: &str| t.len() == 10 && t.starts_with("202");
+            texts.iter().filter(|(t, _)| t.contains("\u{a0}HELD\u{a0}"))
+                .map(|(t, r)| {
+                    let row = texts.iter().filter(|(d, _)| is_date(d)).min_by_key(|(_, d)| (d.center().y - r.min.y).abs() as i64).unwrap();
+                    format!("{}: {}", row.0, t.replace("\u{a0}HELD\u{a0}", "HELD"))
+                })
+                .collect()
+        };
+        for hide_past in [false, true] {
+            app.cfg.hide_past_dates = hide_past;
+            for (day, want) in [
+                (7, ["2026-12-07: HELD Plumber (-300.00), due 2026-12-05", "2026-12-09: HELD Tires (-300.00)", "2026-12-20: HELD Vet (-300.00)"].as_slice()),
+                (15, &["2026-12-15: HELD Plumber (-300.00), due 2026-12-05; HELD Tires (-300.00), due 2026-12-09", "2026-12-20: HELD Vet (-300.00)"]),
+                (30, &["2026-12-30: HELD Plumber (-300.00), due 2026-12-05; HELD Tires (-300.00), due 2026-12-09; HELD Vet (-300.00), due 2026-12-20"]),
+            ] {
+                app.set_today(CivilDate::new(2026, 12, day).unwrap());
+                let ctx = quiet_ctx();
+                app.balance_filter_account_id = Some("main".into());
+                let texts = frame(&ctx, &mut app, vec![], draw);
+                let got = tagged(&texts);
+                println!("Today Dec {day}, hide past {hide_past}:");
+                for g in &got { println!("   {g}"); }
+                assert_eq!(got, want);
+                for above in ["Plumber (-300.00), 2026-12-05", "Tires (-300.00), 2026-12-09", "Vet (-300.00), 2026-12-20", "1 more on hold in other accounts"] {
+                    find(&texts, above);
+                }
+                click(&ctx, &mut app, find(&texts, "Show all").center(), draw);
+                assert_eq!(app.balance_filter_account_id, None);
+                let texts = frame(&ctx, &mut app, vec![], draw);
+                assert_eq!(tagged(&texts).join("; ").matches("HELD").count(), 4, "all accounts");
+                find(&texts, "Roof [Savings] (-300.00), 2026-12-10");
+            }
+        }
+        app.cfg.one_off_items.iter_mut().for_each(|i| i.on_hold = false);
+        let ctx = quiet_ctx();
+        assert!(!frame(&ctx, &mut app, vec![], draw).iter().any(|(t, _)| t.contains("HELD")), "gone once off hold");
+    }
+
+    #[test]
+    fn scrolling_the_days_leaves_the_held_line_above_them() {
+        let mut cfg = two_accounts();
+        cfg.show_every_day = true;
+        cfg.days_ahead = 300;
+        cfg.one_off_items.push(OneOffItem { on_hold: true, ..oneoff("Plumber", -30_000, "2026-12-05") });
+        let mut app = make_app(cfg);
+        let draw: Draw = FinanceGuiApp::draw_balances_tab;
+        let ctx = quiet_ctx();
+        let line = "Plumber (-300.00), 2026-12-05";
+        for _ in 0..5 { frame(&ctx, &mut app, vec![], draw); }
+        frame(&ctx, &mut app, vec![egui::Event::PointerMoved(egui::pos2(300.0, 400.0))], draw);
+        let first_row = |t: &[(String, egui::Rect)]| t.iter().find(|(s, _)| s.starts_with("202") && s.len() == 10).unwrap().0.clone();
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        let (before, at_first) = (first_row(&texts), find(&texts, line));
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -2_000.0), modifiers: Default::default() };
+        frame(&ctx, &mut app, vec![wheel], draw);
+        for _ in 0..60 { frame(&ctx, &mut app, vec![], draw); }
+        let texts = frame(&ctx, &mut app, vec![], draw);
+        println!("List scrolled from {before} to {}, held line didn't move", first_row(&texts));
+        assert_ne!(before, first_row(&texts));
+        assert_eq!(find(&texts, line), at_first);
     }
 
     #[test]

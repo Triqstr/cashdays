@@ -389,10 +389,27 @@ mod tests {
     }
 
     #[test]
+    fn holding_a_cleared_one_off_takes_its_mark_and_an_undo_brings_it_back() {
+        let mut cfg = FinanceConfig::default();
+        cfg.one_off_items.push(OneOffItem {
+            account_id: "main".into(), name: "Check".into(), amount: 7_000, date: "2026-12-10".into(), on_hold: false,
+        });
+        let key = "2026-12-10|main|[One-Off Deposit] Check|7000".to_string();
+        cfg.cleared_transactions.push(key.clone());
+        let mut keeper = MarkKeeper::default();
+        change(&mut keeper, &mut cfg, |c| c.one_off_items[0].on_hold = true);
+        assert!(cfg.cleared_transactions.is_empty(), "held: not cleared any more");
+        change(&mut keeper, &mut cfg, |c| c.one_off_items[0].on_hold = false);
+        assert_eq!(cfg.cleared_transactions, [key], "a wrong click is undone completely");
+        println!("Held: mark gone. Off hold right after: mark back");
+    }
+
+    #[test]
     fn one_offs_keep_their_mark_through_a_half_typed_date() {
         let (mut cfg, mut keeper) = (home(), MarkKeeper::default());
         cfg.one_off_items.push(OneOffItem {
             account_id: "main".into(), name: "Check".into(), amount: 7_000, date: "2026-12-10".into(),
+            on_hold: false,
         });
         cfg.cleared_transactions.push("2026-12-10|main|[One-Off Deposit] Check|7000".into());
         let was = balance(&cfg);

@@ -468,6 +468,40 @@ pub struct OneOffItem {
     pub name: String,
     pub amount: Cents,
     pub date: String,
+    /// On hold: it counts nowhere until it is taken off hold. Left out of the file otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_hold: bool,
+}
+
+/// The one-offs on hold, earliest first, for one account or all of them. They aren't part
+/// of the schedule, because they don't count.
+pub fn held_one_offs<'a>(cfg: &'a FinanceConfig, account_id: Option<&str>) -> Vec<&'a OneOffItem> {
+    let mut held: Vec<&OneOffItem> = cfg
+        .one_off_items
+        .iter()
+        .filter(|i| i.on_hold && account_id.is_none_or(|id| id == i.account_id))
+        .collect();
+    held.sort_by_key(|i| CivilDate::parse_ymd(&i.date).ok().map(|d| d.to_days()));
+    held
+}
+
+/// The one-offs on hold that Daily Balances lists on `date`: on their own date, and from then on
+/// always on today, so the days never leave one behind.
+pub fn held_shown_on<'a>(
+    cfg: &'a FinanceConfig,
+    account_id: Option<&str>,
+    date: CivilDate,
+    today: CivilDate,
+) -> Vec<&'a OneOffItem> {
+    let mut held = held_one_offs(cfg, account_id);
+    held.retain(|i| CivilDate::parse_ymd(&i.date).is_ok_and(|d| d.max(today) == date));
+    held
+}
+
+/// The one-offs that "Clear One-Off Entries Before Anchor Date" deletes. One on hold stays until
+/// it is taken off hold or removed by itself.
+pub fn is_old_one_off(item: &OneOffItem, anchor: CivilDate) -> bool {
+    !item.on_hold && CivilDate::parse_ymd(&item.date).is_ok_and(|d| d < anchor)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -790,6 +824,7 @@ pub fn items_for_account_lenient(
     for item in cfg.one_off_items.iter().filter(|i| m(&i.account_id)) {
         let problems: Vec<String> = required_date_problem("Date", &item.date).into_iter().collect();
         if !rule_usable(&mut warnings, "One-Off item", &item.name, problems) { continue; }
+        if item.on_hold { continue; }
         if same_day(&item.date, date) {
             let tag = if item.amount >= 0 { "[One-Off Deposit]" } else { "[One-Off Withdrawal]" };
             items.push(ScheduledItem {
@@ -1493,6 +1528,7 @@ mod tests {
             name: "Gift".into(),
             amount: -5_000,
             date: "2026-12-20".into(),
+            on_hold: false,
         });
         cfg.transfers.push(TransferRule {
             name: "t".into(),
@@ -1762,6 +1798,7 @@ mod tests {
         });
         cfg.one_off_items.push(OneOffItem {
             account_id: a(), name: "o".into(), amount: -1, date: "tomorrow".into(),
+            on_hold: false,
         });
 
         let w = config_warnings(&cfg);
@@ -1938,6 +1975,7 @@ mod tests {
             name: "Test bill".into(),
             amount: -1200,
             date: "2026-12-20".into(),
+            on_hold: false,
         });
         cfg.fixed_payments[0].account_id = "test".into();
         cfg.transfers.push(TransferRule {
@@ -2088,5 +2126,19 @@ mod tests {
             assert!(w.len() == 1 && !w[0].rule_left_out && w[0].problem.contains("this skip is ignored"), "{w:?}");
             assert_eq!(on(&bad, due), 1, "{kind}: a bad skip date doesn't stop the bill");
         }
+    }
+
+    #[test]
+    fn files_from_before_hold_still_open_and_old_held_ones_are_kept() {
+        let old = r#"{"account_id": "main", "name": "Gas", "amount": -4000, "date": "2026-11-20"}"#;
+        let mut item: OneOffItem = serde_json::from_str(old).unwrap();
+        assert!(!item.on_hold);
+        assert!(!serde_json::to_string(&item).unwrap().contains("on_hold"));
+        let anchor = CivilDate::new(2026, 12, 1).unwrap();
+        assert!(is_old_one_off(&item, anchor));
+        item.on_hold = true;
+        assert!(!is_old_one_off(&item, anchor));
+        assert_eq!(serde_json::from_str::<OneOffItem>(&serde_json::to_string(&item).unwrap()).unwrap(), item);
+        println!("Old file opens as Active; Clear One-Off Entries Before Anchor Date keeps held ones");
     }
 }

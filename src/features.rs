@@ -21,7 +21,7 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[UPDATES];
+pub const NEW_FEATURES: &[Feature] = &[UPDATES, HOLD];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
@@ -50,6 +50,17 @@ const ONE_OFF_TODAY: Feature = Feature {
     place: "Agenda > One-Off Deposits & Withdrawals",
     text: "The date for a new one-off is always today until you change it. A date you type is \
            used for that one entry, and then the box goes back to today.",
+};
+
+const HOLD: Feature = Feature {
+    name: "Put a one-off on hold",
+    place: "Agenda > One-Off Deposits & Withdrawals",
+    text: "The box at the end of each one-off has Hold and Remove. While it says Held, the one-off \
+           isn't counted anywhere: not in balances, Transactions, the calendar or bill \
+           reminders. Daily Balances lists it with a yellow HELD tag, on its own date and, \
+           once that has passed, on today, until you take it off hold or remove it. It also \
+           stays in view above the list. Off hold, it counts on its own date \
+           again. A cleared one-off loses its cleared mark when you hold it.",
 };
 
 const UPDATES: Feature = Feature {
@@ -411,6 +422,7 @@ pub const SECTIONS: &[Section] = &[
             NEWEST_FIRST,
             ONE_OFF_DIRECTION,
             ONE_OFF_TODAY,
+            HOLD,
             DELETE_ALL,
             Feature {
                 name: "Income rules",
