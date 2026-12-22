@@ -1046,7 +1046,7 @@ pub fn deposit_is_waiting(
         && !cfg.cleared_transactions.iter().any(|k| k == key)
 }
 
-/// Deletes every one-off and every transfer, with the one-offs' cleared marks and dismissed
+/// Deletes every one-off and every transfer, with their cleared marks and dismissed
 /// reminders. Accounts and repeating rules stay, and so do the rules' cleared marks: without
 /// those, past paychecks would go back to waiting and drop out of the balances. Returns how many
 /// one-offs and transfers were deleted.
@@ -1057,7 +1057,9 @@ pub fn delete_all_transactions(cfg: &mut FinanceConfig) -> (usize, usize) {
     // A key is date|account|label|amount, and a one-off's label starts with its tag.
     let rule_key = |k: &String| {
         let label = k.splitn(3, '|').nth(2).unwrap_or("");
-        !label.starts_with("[One-Off Deposit] ") && !label.starts_with("[One-Off Withdrawal] ")
+        !label.starts_with("[One-Off Deposit] ")
+            && !label.starts_with("[One-Off Withdrawal] ")
+            && !is_transfer_key(k)
     };
     cfg.cleared_transactions.retain(rule_key);
     prune_cleared_early(cfg);
@@ -1234,8 +1236,9 @@ pub fn remove_account(
     handle!(cfg.biweekly_payments);
     handle!(cfg.social_security_incomes);
     handle!(cfg.one_off_items);
-    cfg.transfers
-        .retain(|t| t.from_account != acc_id && t.to_account != acc_id);
+    while let Some(i) = cfg.transfers.iter().position(|t| t.from_account == acc_id || t.to_account == acc_id) {
+        crate::marks::remove_transfer(cfg, i);
+    }
     cfg.accounts.retain(|a| a.id != acc_id);
     if let Some(to) = &target {
         // Their cleared marks go along, or past paychecks would go back to waiting.
@@ -1247,11 +1250,106 @@ pub fn remove_account(
     })
 }
 
-/// Transfers that happen on `date`. Dates are compared as dates, so "2026-12-5" and
-/// "2026-12-05" are the same day; a transfer whose date is not valid never matches (the
-/// window's warning bar reports it, see `config_warnings`).
+/// A transfer only counts when both of its accounts exist. Otherwise money would leave one
+/// account and arrive nowhere (or the reverse), and the forecast would be wrong.
+pub fn transfer_is_valid(cfg: &FinanceConfig, t: &TransferRule) -> bool {
+    let has = |id: &str| cfg.accounts.iter().any(|a| a.id == id);
+    has(&t.from_account) && has(&t.to_account)
+}
+
+/// The clear key of one side of a transfer: the account it leaves (`out`) or the one it reaches.
+/// Each bank shows it separately, so each side has its own. It holds the accounts' ids, not
+/// their names, so renaming an account or the transfer doesn't lose the mark.
+pub fn transfer_key(t: &TransferRule, out: bool, date: CivilDate) -> String {
+    let (account, label, delta) = if out {
+        (&t.from_account, format!("[Transfer out] {}", t.to_account), -t.amount)
+    } else {
+        (&t.to_account, format!("[Transfer in] {}", t.from_account), t.amount)
+    };
+    transaction_clear_key(&date.fmt_ymd(), account, &label, delta)
+}
+
+pub fn is_transfer_key(key: &str) -> bool {
+    key.splitn(3, '|').nth(2).is_some_and(|l| l.starts_with("[Transfer out] ") || l.starts_with("[Transfer in] "))
+}
+
+/// The transfers dated `date`, each with the clear keys of its two sides (out, in). A second
+/// identical one gets "#2", like other transactions.
+fn transfers_with_keys(cfg: &FinanceConfig, date: CivilDate) -> Vec<(&TransferRule, [String; 2])> {
+    let mut seen: std::collections::HashMap<String, u32> = Default::default();
+    let mut numbered = |base: String| {
+        let n = seen.entry(base.clone()).or_insert(0);
+        *n += 1;
+        if *n == 1 { base } else { format!("{base}#{n}") }
+    };
+    cfg.transfers
+        .iter()
+        .filter(|t| same_day(&t.date, date) && transfer_is_valid(cfg, t))
+        .map(|t| (t, [numbered(transfer_key(t, true, date)), numbered(transfer_key(t, false, date))]))
+        .collect()
+}
+
+/// The two sides of each transfer dated `date`, as rows for the Transactions tab.
+fn keyed_transfers_on_date(cfg: &FinanceConfig, date: CivilDate) -> Vec<(TaggedItem, String)> {
+    let mut rows = Vec::new();
+    for (t, [out, into]) in transfers_with_keys(cfg, date) {
+        let name = match t.name.trim() {
+            "" | "Transfer" => String::new(),
+            name => format!(": {name}"),
+        };
+        let mut row = |account_id: &str, label: String, delta, key| {
+            rows.push((TaggedItem { account_id: account_id.into(), item: ScheduledItem { label, delta } }, key));
+        };
+        row(&t.from_account, format!("[Transfer] Transfer to {}{name}", account_name(cfg, &t.to_account)), -t.amount, out);
+        row(&t.to_account, format!("[Transfer] Transfer from {}{name}", account_name(cfg, &t.from_account)), t.amount, into);
+    }
+    rows
+}
+
+/// Everything on `date` that can be ticked on the Transactions tab: bills, deposits and
+/// transfers, each with its clear key.
+pub fn keyed_transactions_on_date(cfg: &FinanceConfig, date: CivilDate) -> Vec<(TaggedItem, String)> {
+    let mut rows = keyed_items_on_date_lenient(cfg, date).0;
+    rows.extend(keyed_transfers_on_date(cfg, date));
+    rows
+}
+
+/// The sides of later transfers that were ticked early on `date`.
+pub fn transfers_ticked_early_on(cfg: &FinanceConfig, date: CivilDate) -> Vec<(TaggedItem, String)> {
+    let ymd = date.fmt_ymd();
+    cfg.cleared_early
+        .iter()
+        .filter(|(k, day)| **day == ymd && is_transfer_key(k) && early_day(cfg, k).is_some())
+        .filter_map(|(k, _)| keyed_transfers_on_date(cfg, key_date(k)?).into_iter().find(|(_, key)| key == k))
+        .collect()
+}
+
+/// Transfers that count on `date`. That is their own date, or the day one of their sides was
+/// ticked before it: both sides move together, so the total never changes. Dates are compared as
+/// dates, so "2026-12-5" and "2026-12-05" are the same day; a transfer whose date is not valid
+/// never matches (the window's warning bar reports it, see `config_warnings`).
 pub fn transfers_on_date<'a>(cfg: &'a FinanceConfig, date: CivilDate) -> Vec<&'a TransferRule> {
-    cfg.transfers.iter().filter(|t| same_day(&t.date, date)).collect()
+    let mut dues = vec![date];
+    let ymd = date.fmt_ymd();
+    for (key, _) in cfg.cleared_early.iter().filter(|(k, day)| **day == ymd && is_transfer_key(k)) {
+        dues.extend(key_date(key).filter(|d| !dues.contains(d)));
+    }
+    dues.into_iter()
+        .flat_map(|due| transfers_with_keys(cfg, due).into_iter().map(move |(t, keys)| (due, t, keys)))
+        .filter(|(due, _, keys)| {
+            keys.iter().filter_map(|k| early_day(cfg, k)).min().unwrap_or(*due) == date
+        })
+        .map(|(_, t, _)| t)
+        .collect()
+}
+
+/// " (early, due 2026-12-30)" for a transfer that counts on `date` because it was ticked before
+/// its own date. Empty otherwise.
+pub fn transfer_early_note(t: &TransferRule, date: CivilDate) -> String {
+    match CivilDate::parse_ymd(&t.date) {
+        Ok(due) if due != date => format!(" (early, due {})", due.fmt_ymd()),
+        _ => String::new(),
+    }
 }
 
 /// Keys whose numeric value is money.

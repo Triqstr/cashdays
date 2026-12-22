@@ -1,7 +1,8 @@
 use crate::calendar::{days_in_month, CivilDate};
 use crate::money::{fmt_cents, fmt_signed, Cents};
 use crate::rules::{
-    account_name, counted_items_for_account, transfers_on_date, AccountInfo, FinanceConfig,
+    account_name, counted_items_for_account, transfer_early_note, transfer_is_valid, transfers_on_date,
+    AccountInfo, FinanceConfig,
 };
 
 #[derive(Debug, Clone)]
@@ -26,13 +27,6 @@ pub struct AccountDailyRow {
 /// Added to a deposit listed on Daily Balances that doesn't count yet ("Deposits wait until
 /// cleared" in Settings).
 pub const WAITING: &str = "waiting to clear";
-
-/// A transfer is only applied when both of its accounts exist. Otherwise money would leave one
-/// account and arrive nowhere (or the reverse), and the forecast would be wrong.
-fn transfer_is_valid(cfg: &FinanceConfig, t: &crate::rules::TransferRule) -> bool {
-    let has = |id: &str| cfg.accounts.iter().any(|a| a.id == id);
-    has(&t.from_account) && has(&t.to_account)
-}
 
 /// Project balances for a single account.
 pub fn project_account_balances(
@@ -73,8 +67,9 @@ pub fn project_account_balances(
                 running -= t.amount;
                 day_net -= t.amount;
                 notes.push(format!(
-                    "[Transfer out] to {} ({})",
+                    "[Transfer out] to {}{} ({})",
                     account_name(cfg, &t.to_account),
+                    transfer_early_note(t, d),
                     fmt_cents(-t.amount)
                 ));
             }
@@ -82,8 +77,9 @@ pub fn project_account_balances(
                 running += t.amount;
                 day_net += t.amount;
                 notes.push(format!(
-                    "[Transfer in] from {} ({})",
+                    "[Transfer in] from {}{} ({})",
                     account_name(cfg, &t.from_account),
+                    transfer_early_note(t, d),
                     fmt_signed(t.amount)
                 ));
             }
@@ -150,9 +146,10 @@ pub fn project_total_balances(
                 running[ti] += t.amount;
             }
             notes.push(format!(
-                "[Transfer] {} to {} ({})",
+                "[Transfer] {} to {}{} ({})",
                 account_name(cfg, &t.from_account),
                 account_name(cfg, &t.to_account),
+                transfer_early_note(t, d),
                 fmt_cents(t.amount)
             ));
         }

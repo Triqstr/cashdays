@@ -21,7 +21,7 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[UPDATES];
+pub const NEW_FEATURES: &[Feature] = &[UPDATES, BANK_CHECK, TICK_TRANSFERS];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
@@ -50,6 +50,23 @@ const ONE_OFF_TODAY: Feature = Feature {
     place: "Agenda > One-Off Deposits & Withdrawals",
     text: "The date for a new one-off is always today until you change it. A date you type is \
            used for that one entry, and then the box goes back to today.",
+};
+
+const BANK_CHECK: Feature = Feature {
+    name: "Check with bank",
+    place: "Transactions",
+    text: "Type the balance your bank shows for an account. Cashdays compares it with everything \
+           you have ticked, and says whether it matches or how much it is off. The list shows what \
+           isn't ticked yet, and an item for exactly the missing amount is pointed out. What you \
+           type isn't saved.",
+};
+
+const TICK_TRANSFERS: Feature = Feature {
+    name: "Tick transfers",
+    place: "Transactions",
+    text: "Transfers are listed on Transactions with a tick box for each of the two accounts, \
+           because each one shows up separately at the bank. A transfer counts on its date whether \
+           it is ticked or not. Tick it early and it counts from that day, in both accounts.",
 };
 
 const UPDATES: Feature = Feature {
@@ -279,6 +296,8 @@ pub const SECTIONS: &[Section] = &[
             HIDE_NET,
             DEPOSITS_WAIT,
             CLEAR_EARLY,
+            BANK_CHECK,
+            TICK_TRANSFERS,
             Feature {
                 name: "One account or all accounts",
                 place: "Daily Balances > Show",
