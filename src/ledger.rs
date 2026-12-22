@@ -341,7 +341,6 @@ mod tests {
                 name: "Refund".into(),
                 amount: 2_000,
                 date: "2026-12-12".into(),
-                on_hold: false,
             });
         }
         let bal = |cfg: &FinanceConfig| {
@@ -422,7 +421,6 @@ mod tests {
             name: "Repair".into(),
             amount: -20_000,
             date: "2026-12-02".into(),
-            on_hold: false,
         });
         let rows = project_total_balances(&cfg, d(2026, 12, 1), d(2026, 12, 1), 2).unwrap();
         assert_eq!(rows[0].total_balance, 5_000);
@@ -658,7 +656,6 @@ mod tests {
     fn the_lowest_balance_is_from_today_to_the_end_of_this_month() {
         let one = |name: &str, amount: Cents, date: &str| OneOffItem {
             account_id: "main".into(), name: name.into(), amount, date: date.into(),
-            on_hold: false,
         };
         let mut cfg = empty_cfg(&[("main", 100_000), ("savings", 50_000)]);
         cfg.anchor_date = Some("2026-12-01".into());
@@ -730,35 +727,5 @@ mod tests {
         }
         println!("{tried} bills and deposits cleared early, 121 days checked for each");
         assert!(tried > 300);
-    }
-
-    /// On hold means left out everywhere: every balance is as if the one-off weren't there.
-    #[test]
-    fn a_held_one_off_counts_nowhere() {
-        let day = |d| CivilDate::new(2026, 12, d).unwrap();
-        for amount in [-5_000, 5_000] {
-            let mut cfg = FinanceConfig { anchor_date: Some("2026-12-01".into()), ..Default::default() };
-            cfg.ensure_accounts();
-            let without = project_total_balances(&cfg, day(7), day(1), 40).unwrap();
-            cfg.one_off_items.push(OneOffItem {
-                account_id: "main".into(),
-                name: "Maybe".into(),
-                amount,
-                date: "2026-12-08".into(),
-                on_hold: false,
-            });
-            let ends = |rows: &[AccountDailyRow]| rows.iter().map(|r| r.total_balance).collect::<Vec<_>>();
-            let active = project_total_balances(&cfg, day(7), day(1), 40).unwrap();
-            cfg.reminders_since = Some("2026-12-01".into());
-            let due = crate::reminders::due_bills(&cfg, day(7)).iter().filter(|b| b.key.contains("Maybe")).count();
-            cfg.one_off_items[0].on_hold = true;
-            let held = project_total_balances(&cfg, day(7), day(1), 40).unwrap();
-            let due_held = crate::reminders::due_bills(&cfg, day(7)).iter().filter(|b| b.key.contains("Maybe")).count();
-            println!("{amount:>6} cents: Dec 8 ends at {} active, {} held, {} without it; reminders {due} active, {due_held} held",
-                active[7].total_balance, held[7].total_balance, without[7].total_balance);
-            assert_ne!(ends(&active), ends(&without));
-            assert_eq!(ends(&held), ends(&without));
-            assert_eq!((due, due_held), (usize::from(amount < 0), 0));
-        }
     }
 }
