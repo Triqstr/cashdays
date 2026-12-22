@@ -1,6 +1,6 @@
 [package]
 name = "finance_cal"
-version = "0.1.10"
+version = "0.1.11"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 # The desktop window, tray icon and notifications. Build without them for just the engine
 # and the command-line tools: cargo build --no-default-features
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:egui_extras", "dep:ksni", "dep:notify-rust"]
+desktop = ["dep:eframe", "dep:egui_extras", "dep:ksni", "dep:notify-rust", "dep:zbus"]
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -23,3 +23,5 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"], optional = true }
 notify-rust = { version = "4", optional = true }
+# Asks Flatpak for updates. The same zbus that ksni uses, so it adds nothing to the build.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"], optional = true }

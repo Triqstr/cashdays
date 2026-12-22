@@ -7,6 +7,8 @@ mod features;
 mod guides;
 #[cfg(feature = "desktop")]
 mod gui;
+#[cfg(feature = "desktop")]
+mod updates;
 
 // The engine lives in the library crate; these names keep `crate::calendar::...` style paths
 // working in the modules of this program.
@@ -93,12 +95,15 @@ fn run() -> Result<(), String> {
     let mut today_fixed = false;
     // Started by the desktop at login: go straight to the tray.
     let mut start_in_tray = false;
+    // Started by "Restart to update": the old Cashdays is about to close.
+    let mut after_update = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--cli" => force_cli = true,
             "--autostart" => start_in_tray = true,
+            "--after-update" => after_update = true,
             "--today" => {
                 today_fixed = true;
                 i += 1;
@@ -126,6 +131,8 @@ fn run() -> Result<(), String> {
     let window_mode = positional.is_empty() && !force_cli && cfg!(feature = "desktop");
 
     let resolved = resolve_config_path();
+    #[cfg(not(all(feature = "desktop", unix)))]
+    let _ = after_update;
 
     // Only one window per data folder: if Cashdays is already running (often hidden in the
     // tray), ask it to show its window and stop here. Checked before the data file is read,
@@ -135,6 +142,12 @@ fn run() -> Result<(), String> {
         (Ok(path), true) => {
             use finance_cal::single_instance::{claim, Claim, Request};
             let dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
+            if after_update {
+                finance_cal::single_instance::wait_until_closed(
+                    dir,
+                    std::time::Duration::from_secs(20),
+                );
+            }
             let request = if start_in_tray { Request::StayHidden } else { Request::Show };
             match claim(dir, request) {
                 Claim::AlreadyRunning => {

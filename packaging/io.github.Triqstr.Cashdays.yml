@@ -21,7 +21,8 @@ modules:
   - name: cashdays
     buildsystem: simple
     build-commands:
-      - cargo --offline build --release --locked
+      # build-time.txt is made by GitHub (.github/workflows/flatpak.yml); Settings > Updates shows it.
+      - if [ -f packaging/build-time.txt ]; then export CASHDAYS_BUILD="$(cat packaging/build-time.txt)"; fi; cargo --offline build --release --locked
       - install -Dm755 target/release/finance_cal /app/bin/cashdays
       - install -Dm644 packaging/io.github.Triqstr.Cashdays.desktop /app/share/applications/io.github.Triqstr.Cashdays.desktop
       - install -Dm644 packaging/cashdays-icon.png /app/share/icons/hicolor/256x256/apps/io.github.Triqstr.Cashdays.png

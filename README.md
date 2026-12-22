@@ -25,12 +25,16 @@ It runs on Linux. It is free and open source.
 
 ## Install
 
-Download `Cashdays.flatpak` from the [latest release](https://github.com/Triqstr/cashdays/releases/latest), then:
+You need [Flatpak](https://flatpak.org/setup/). Then:
 
 ```
-flatpak install --user Cashdays.flatpak
+flatpak install --user https://triqstr.github.io/cashdays/cashdays.flatpakref
 flatpak run io.github.Triqstr.Cashdays
 ```
+
+To update, click **Check for updates** in Settings, then **Restart to update**. `flatpak update` works too. Flatpak does the download and checks its signature; Cashdays itself has no internet access.
+
+To get every improvement before it is released, install `cashdays-next.flatpakref` instead. Use one or the other, not both.
 
 The app is about 21 MB installed. It needs the Freedesktop runtime, which Flatpak downloads if you don't have it.
 

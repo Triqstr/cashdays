@@ -239,6 +239,7 @@ mod tests {
             name: "Dentist".into(),
             amount: -9_900,
             date: "2026-12-09".into(),
+            on_hold: false,
         });
         let bills = due_bills(&cfg, d(2026, 12, 9));
         assert!(bills.iter().any(|b| b.name == "Dentist" && b.amount == 9_900));
