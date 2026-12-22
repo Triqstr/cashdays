@@ -66,7 +66,7 @@ dialog input:not([type=radio]),dialog select{width:100%;min-width:0;min-height:4
 .sq{flex-direction:column;justify-content:center;gap:2px;min-height:40px;min-width:0;padding:2px 0;border-color:transparent;color:var(--ink)}.sq.sun{color:var(--sun)}.sq.now{background:var(--now);border-color:var(--key);font-weight:600}
 .dots{display:flex;gap:3px;height:6px}.dot{width:6px;height:6px;border-radius:3px;background:var(--soft)}.dot.out{background:var(--out)}.dot.in{background:var(--in)}
 .j{display:grid;grid-template-columns:3.9em minmax(0,1fr);gap:0 8px;align-items:start;width:100%;min-height:0;padding:4px 10px;border:0;border-bottom:1px solid var(--line);border-radius:0;color:var(--ink);text-align:left}.j.now{background:var(--now)}.j.now .d{font-weight:600}.jl{display:flex;justify-content:space-between;gap:8px}.jl.end{font-weight:600}.pair{display:flex;gap:8px}
-.line{display:flex;align-items:center}.line #status{flex:1;min-width:0}#addUp{flex:none;min-height:34px;margin:3px 10px 3px 0;padding:2px 12px}
+.line{display:flex;align-items:center}.line #status{flex:1;min-width:0}#bank{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:6px 10px;border-top:1px solid var(--line)}#bank[hidden]{display:none}#bank label{flex:1}#bankAmt{width:8em}#bankSays{flex-basis:100%;max-height:30vh;overflow:auto}#bankGo,#addUp{flex:none;min-height:34px;margin:3px 10px 3px 0;padding:2px 12px}
 #sum{font-size:min(var(--size),17px);display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line)}#sum[hidden]{display:none}#sumText{flex:1;min-width:0}#sumText b{display:block}
 button.t{width:100%;border-width:0 0 1px;border-radius:0;color:var(--ink);text-align:left;user-select:none;-webkit-user-select:none;touch-action:manipulation}button.t .n,button.t .a{display:block}
 .dotp{width:20px;height:20px;border:2px solid var(--soft);border-radius:10px}.t.sel{background:var(--now);box-shadow:inset 4px 0 var(--key)}.t.sel .dotp{background:var(--key);border-color:var(--key)}.adding .t.now:not(.sel){background:none}
@@ -114,12 +114,13 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
       <span id="info"></span>
       <span id="version"></span>
     </div>
+    <div id="bank" hidden><label>Your bank shows <input type="text" id="bankAmt" inputmode="decimal" placeholder="balance now" autocomplete="off"></label><button id="bankX">Close</button><div id="bankSays" role="status"></div></div>
   </header>
   <div id="notes"></div>
   <div id="rows"></div>
   <footer>
     <div id="sum" hidden><div id="sumText" role="status"></div><button id="offUndo">Undo</button><button id="sumClear">Clear</button><button id="sumDone" class="main">Done</button></div>
-    <div class="line"><div id="status" role="status"><span id="said"></span><button id="retry" hidden>Try again</button></div><button id="addUp" hidden>Add up</button></div>
+    <div class="line"><div id="status" role="status"><span id="said"></span><button id="retry" hidden>Try again</button></div><button id="bankGo" hidden>Check bank</button><button id="addUp" hidden>Add up</button></div>
     <nav><button id="tabB">Balances</button><button id="tabT">Transactions</button><button id="tabC">Calendar</button><button id="tabA">Agenda</button></nav>
   </footer>
 </main>
@@ -393,6 +394,9 @@ function draw() {
   $("info").textContent = where();
   for (const e of document.querySelectorAll(".forB")) e.hidden = tab !== "B";
   for (const e of document.querySelectorAll(".forT")) e.hidden = tab !== "T";
+  if (seeking || oneDay || adding) banking = false;
+  $("bank").hidden = tab !== "T" || !banking; $("bankGo").hidden = tab !== "T" || banking || adding || seeking;
+  if (!$("bank").hidden) bankSays(req);
   $("seekGo").hidden = tab === "B" || tab === "C"; $("seek").hidden = !seeking || $("seekGo").hidden; $("seekGo").setAttribute("aria-expanded", !$("seek").hidden); whenShown();
   for (const t of "BTCA") if (t === tab) $("tab" + t).setAttribute("aria-current", "page"); else $("tab" + t).removeAttribute("aria-current");
   const notes = [];
@@ -451,10 +455,10 @@ function transactions(req, all, out, notes) {
   const dates = when(), seek = find || dates;
   if (dates && backwards()) { found = { rows: [], off: 0 }; out.append(el("div", "note low", "The From date is after the To date.")); return; }
   let r;
-  try { r = ask({ op: "transactions", ...req, range: seek ? dates || "all" : oneDay || view.range || null, search: find }); }
+  try { r = ask({ op: "transactions", ...req, range: seek ? dates || "all" : oneDay || (banking ? ".." + req.today : view.range) || null, search: find }); }
   catch (e) { if (!dates) throw e; found = { rows: [], off: 0 }; out.append(el("div", "note low", "Check the dates. " + e.message)); return; }
   const off = new Set(sweptOff);
-  const rows = r.rows.filter(t => seek ? !off.has(t.key) : oneDay || !view.hide || !t.cleared || fresh.has(t.key));
+  const rows = r.rows.filter(t => seek ? !off.has(t.key) : oneDay || !(view.hide || banking) || !t.cleared || fresh.has(t.key));
   found = seek ? { rows, off: r.rows.length - rows.length } : null;
   document.body.classList.toggle("seeking", !!seek);
   if (oneDay) {
@@ -484,8 +488,27 @@ function transactions(req, all, out, notes) {
     line.append(c, day, nameOf(t, all, "div"), el("div", "a " + (t.amount < 0 ? "out" : "in"), (t.amount > 0 ? "+" : "") + money(t.amount)));
     out.append(line);
   }
-  if (!rows.length) out.append(el("div", "note", seek ? found.off ? "Everything found is swiped off." : find ? "Nothing matches your search." : "Nothing on these dates." : oneDay ? "No bills or deposits on this day. Transfers are under Agenda." : "No transactions to show."));
+  if (!rows.length) out.append(el("div", "note", seek ? found.off ? "Everything found is swiped off." : find ? "Nothing matches your search." : "Nothing on these dates." : oneDay ? "Nothing on this day." : banking ? "Everything through today is ticked." : "No transactions to show."));
 }
+// ─── Check with bank ───
+// What the bank shows, against everything ticked. The list is what isn't ticked through today.
+// What is typed is never saved.
+let banking = false;
+function bankSays(req) {
+  const out = $("bankSays"), typed = $("bankAmt").value.trim();
+  if (!req.account) { out.replaceChildren("Choose one account at the top."); return; }
+  const r = ask({ op: "bank", ...req, bank: typed }), off = r.off, sum = c => (c < 0 ? "-$" : "$") + money(Math.abs(c));
+  const says = off === 0 ? el("b", "in", "Matches") : off ? el("b", "out", "Off by " + sum(Math.abs(off)) + " (the bank has " + (off > 0 ? "more" : "less") + ")") : el("span", "", typed ? "Type an amount, like 1234.56." : "Type the current or posted balance, not the available one.");
+  out.replaceChildren(says, el("div", "", "Ticked here adds up to " + sum(r.expected) + ". Not ticked yet: " + r.left + "."), ...r.why.map(w => el("div", "", w)));
+}
+$("bankGo").onclick = () => {
+  banking = true; oneDay = null; fresh.clear(); $("bankAmt").value = "";
+  if (!$("acct").value && $("acct").options.length > 1) $("acct").value = [...$("acct").options].find(o => o.value).value;
+  again(); scrollTo(0, 0); $("bankAmt").focus({ preventScroll: true });
+};
+$("bankX").onclick = () => { banking = false; fresh.clear(); again(); scrollTo(0, 0); };
+$("bankAmt").oninput = () => bankSays({ text: now_(), today: today(), account: $("acct").value || null });
+
 // ─── Add up ───
 // Picking transactions to see their total. It never changes the data. Picks stay while you
 // search, change the dates or look at another account, so any mix can be added up.

@@ -1,7 +1,7 @@
 """The last check before a page goes online. Opens web/index.html in Chrome at phone size with
 made-up data, and stops the upload if anything fails. page_test.py tries far more.
 python3 web/tests/before_publishing.py"""
-import asyncio, functools, http.server, json, pathlib, sys, threading
+import re, asyncio, functools, http.server, json, pathlib, sys, threading
 from playwright.async_api import async_playwright
 WEB = pathlib.Path(__file__).resolve().parent.parent
 DATA = {"version": 2, "anchor_date": "2026-12-01", "low_balance_threshold": 5000, "days_ahead": 60,
@@ -57,6 +57,18 @@ async def main():
         await g.click("#tabB"); ok("the deposit now counts: 1015.00", await balance() == "1015.00", await balance())
         for name, tab in (("Calendar", "#tabC"), ("Agenda", "#tabA")):
             await g.click(tab); await g.wait_for_timeout(200); ok(f"{name} opens", not errs, errs)
+        await g.click("#tabT"); await g.click("#bankGo"); await g.select_option("#acct", "main"); await g.fill("#bankAmt", "1.00")
+        first = await g.inner_text("#bankSays"); ok("the bank check says how far off it is", "Off by" in first and "bank has less" in first, first)
+        want = re.search(r"adds up to (\S+?)\. ", first).group(1); await g.fill("#bankAmt", want)
+        ok("the right balance matches", (await g.inner_text("#bankSays")).startswith("Matches"), await g.inner_text("#bankSays"))
+        await g.click("#bankX")
+        box = g.locator("#rows label.t", has_text="Transfer to").first; await box.click()
+        for _ in range(50):
+            d = json.loads(await g.evaluate("disk().catch(() => '')") or "null") or d
+            if any("[Transfer out]" in k for k in d["cleared_transactions"]): break
+            await g.wait_for_timeout(100)
+        ok("a transfer can be ticked, and it is saved", any("[Transfer out]" in k for k in d["cleared_transactions"]), d["cleared_transactions"])
+        await g.click("#tabB")
         await g.evaluate("navigator.serviceWorker.ready"); await c.set_offline(True)
         await g.reload(); ok("opens without internet", await g.title() == "Cashdays" and await g.locator("#start h1").count() == 1)
         ok("no errors in the page", not errs, errs)

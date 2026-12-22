@@ -33,6 +33,8 @@ struct Request {
     range: Option<String>,
     /// Transactions: only those with this in their name.
     search: Option<String>,
+    /// Bank: the balance the bank shows, as typed.
+    bank: Option<String>,
     /// Change: what to do, in order.
     #[serde(default)]
     changes: Vec<Change>,
@@ -160,6 +162,7 @@ fn answer(request: &str) -> Result<Value, String> {
         )),
         "balances" => balances(&req, &cfg, today),
         "transactions" => transactions(&req, &cfg, today),
+        "bank" => bank(&req, &cfg, today),
         "oneoffs" => Ok(one_offs(&req, &cfg)),
         "transfers" => Ok(transfer_list(&req, &cfg)),
         "holdings" => Ok(holdings(&cfg, today)),
@@ -178,6 +181,20 @@ fn answer(request: &str) -> Result<Value, String> {
 fn matches(name: &str, search: &str) -> bool {
     let name = name.to_lowercase();
     search.to_lowercase().split_whitespace().all(|word| name.contains(word))
+}
+
+/// "Check with bank", as on the desktop: what the bank should show, and what may explain a
+/// difference. What is typed is never saved.
+fn bank(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Value, String> {
+    let id = req.account.as_deref().unwrap_or("");
+    let check = finance_cal::bank::bank_check(cfg, id, today).ok_or("Choose one account.")?;
+    let shows = req.bank.as_deref().and_then(finance_cal::money::parse_dollars);
+    Ok(json!({
+        "expected": check.expected,
+        "left": check.not_ticked.len(),
+        "off": shows.map(|b| b - check.expected),
+        "why": shows.map(|b| finance_cal::bank::explain(&check, b)).unwrap_or_default(),
+    }))
 }
 
 /// Everything that can be marked cleared, as on the desktop's Transactions tab.
@@ -222,11 +239,12 @@ fn transactions(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<
     let mut rows = Vec::new();
     for offset in 0..=(to.to_days() - from.to_days()) {
         let date = from.add_days(offset);
-        let mut found = keyed_items_on_date_lenient(cfg, date).0;
+        let mut found = rules::keyed_transactions_on_date(cfg, date);
         if from == to {
             // A single day also has the ones that count on it because they were cleared early.
             let early = rules::day_items(cfg, date).into_iter().filter(|i| i.due.is_some());
             found.extend(early.map(|i| (i.tagged, i.key)));
+            found.extend(rules::transfers_ticked_early_on(cfg, date));
         }
         for (t, key) in found {
             let name = plain(&t.item.label);
@@ -335,7 +353,7 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
                     .next()
                     .and_then(|d| CivilDate::parse_ymd(d).ok())
                     .is_some_and(|d| {
-                        keyed_items_on_date_lenient(&cfg, d).0.iter().any(|(_, k)| k == key)
+                        rules::keyed_transactions_on_date(&cfg, d).iter().any(|(_, k)| k == key)
                     });
                 if there {
                     // Before its date, it counts from today.
@@ -388,9 +406,9 @@ fn change(req: &Request, mut cfg: FinanceConfig, today: CivilDate) -> Result<Val
                     None => None,
                 };
                 match (at, item) {
-                    (Some(at), Some(item)) => cfg.transfers[at] = item,
+                    (Some(at), Some(item)) => finance_cal::marks::replace_transfer(&mut cfg, at, item, today),
                     (Some(at), None) => {
-                        cfg.transfers.remove(at);
+                        finance_cal::marks::remove_transfer(&mut cfg, at);
                     }
                     (None, Some(item)) => cfg.transfers.push(item),
                     (None, None) => {}
@@ -544,7 +562,7 @@ fn month(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Value, 
             let name = if t.name.trim().is_empty() { "Transfer" } else { t.name.trim() };
             let out = req.account.as_ref() == Some(&t.from_account);
             items.push(json!({
-                "name": name,
+                "name": format!("{name}{}", rules::transfer_early_note(t, date)),
                 "account": format!("{} to {}", account_name(cfg, &t.from_account), account_name(cfg, &t.to_account)),
                 "amount": if out { -t.amount } else { t.amount },
                 "transfer": true,
@@ -1037,17 +1055,18 @@ fn balances(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Valu
             }
             let (from, to) =
                 (account_name(cfg, &t.from_account), account_name(cfg, &t.to_account));
+            let note = rules::transfer_early_note(t, *date);
             let mut add = |name: String, amount: Cents, neutral: bool| {
                 items.push(Item { name, amount, waiting: false, neutral })
             };
             match &req.account {
-                None => add(format!("Transfer {from} to {to}"), t.amount, true),
+                None => add(format!("Transfer {from} to {to}{note}"), t.amount, true),
                 Some(id) => {
                     if t.from_account == *id {
-                        add(format!("Transfer to {to}"), -t.amount, false);
+                        add(format!("Transfer to {to}{note}"), -t.amount, false);
                     }
                     if t.to_account == *id {
-                        add(format!("Transfer from {from}"), t.amount, false);
+                        add(format!("Transfer from {from}{note}"), t.amount, false);
                     }
                 }
             }
@@ -1373,6 +1392,36 @@ mod tests {
     }
     fn file_of(got: &Value) -> Value {
         serde_json::from_str(got["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn transfers_are_ticked_and_checked_with_the_bank() {
+        let t = json!({"name": "Rainy day", "from_account": "main", "to_account": "save", "amount": 2500, "date": "2026-12-10"});
+        let mut v: Value = serde_json::from_str(&home(json!([]), json!([]), &[])).unwrap();
+        if v["accounts"].as_array().unwrap().iter().all(|a| a["id"] != "save") {
+            v["accounts"].as_array_mut().unwrap().push(json!({"id": "save", "name": "Savings", "starting_balance": 0}));
+        }
+        v["transfers"] = json!([t]);
+        let asks = |v: &Value, more: Value| {
+            let mut q = json!({"op": "transactions", "text": v.to_string(), "today": "2026-12-15", "range": "all"});
+            q.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            answer(&q.to_string()).unwrap()
+        };
+        let rows = asks(&v, json!({}))["rows"].clone();
+        let names: Vec<&str> = rows.as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Transfer to Savings: Rainy day", "Transfer from Main: Rainy day"]);
+        let start = asks(&v, json!({"op": "bank", "account": "main"}))["expected"].as_i64().unwrap();
+        let v = file_of(&act(&v.to_string(), json!({"do": "mark", "key": rows[0]["key"], "on": true})).unwrap());
+        let b = asks(&v, json!({"op": "bank", "account": "main", "bank": format!("{}", (start - 2500) / 100)}));
+        println!("Transfer ticked: {b}");
+        assert_eq!((b["expected"].as_i64().unwrap(), b["off"].as_i64(), b["left"].as_i64()), (start - 2500, Some(0), Some(0)));
+        // Edited, it stays ticked. Deleted, its tick goes too.
+        let mut new = t.clone();
+        new["amount"] = json!(3000);
+        let v = file_of(&act(&v.to_string(), json!({"do": "transfer", "old": v["transfers"][0], "item": new})).unwrap());
+        assert_eq!(asks(&v, json!({"op": "bank", "account": "main"}))["expected"].as_i64().unwrap(), start - 3000);
+        let v = file_of(&act(&v.to_string(), json!({"do": "transfer", "old": v["transfers"][0], "item": null})).unwrap());
+        assert_eq!(v["cleared_transactions"], json!([]));
     }
 
     #[test]

@@ -49,6 +49,14 @@ for (let k = 0; k < N; k++) {
       if (!rnd(3)) { cfg.cleared_early[cfg.cleared_transactions.at(-1)] = day(d - 1 - rnd(12)); early++; } } }
   for (const r of cfg.fixed_payments) for (let d = 20; d < 400; d++) if (Number(day(d).slice(8)) === r.day_of_month && !rnd(4)) {
     const key = `${day(d)}|${r.account_id}|[Fixed Payment] ${r.name}|${-r.amount}`; cfg.cleared_transactions.push(key); cfg.cleared_early[key] = day(d - 1 - rnd(12)); early++; }
+  // Tick some transfers, either side or both. Early, both accounts move on the first day it was ticked.
+  const counts = new Map();
+  for (const t of cfg.transfers) for (const [me, you, tag, sign] of [["from_account", "to_account", "out", -1], ["to_account", "from_account", "in", 1]]) if (rnd(2)) {
+    const key = `${t.date}|${t[me]}|[Transfer ${tag}] ${t[you]}|${sign * t.amount}`, twin = cfg.transfers.filter(x => x !== t && x.date === t.date).length;
+    if (twin) continue;
+    cfg.cleared_transactions.push(key); cleared++;
+    if (rnd(2)) { const d = new Date(Date.parse(t.date) - (1 + rnd(12)) * 864e5).toISOString().slice(0, 10); cfg.cleared_early[key] = d; early++; if (!counts.has(t) || d < counts.get(t)) counts.set(t, d); }
+  }
   const span = Math.round((Date.parse(today) - Date.parse(cfg.anchor_date)) / 864e5) + ahead, text = JSON.stringify(cfg);
   const all = ask({ op: "balances", text, today, account: null, days: ahead });
   waiting += all.rows.reduce((n, r) => n + r.items.filter(i => i.waiting).length, 0);
@@ -58,8 +66,8 @@ for (let k = 0; k < N; k++) {
     const only = { ...cfg, accounts: cfg.accounts.filter(a => a.id === id), transfers: [], cleared_transactions: [...cfg.cleared_transactions] };
     for (const kind of [...Object.keys(kinds), "one_off_items"]) only[kind] = cfg[kind].filter(r => r.account_id === id);
     cfg.transfers.forEach((t, i) => { for (const [side, sign] of [["from_account", -1], ["to_account", 1]]) if (t[side] === id) {
-      only.one_off_items.push({ account_id: id, name: "move" + i, amount: sign * t.amount, date: t.date });
-      if (sign > 0) only.cleared_transactions.push(`${t.date}|${id}|[One-Off Deposit] move${i}|${t.amount}`); } });
+      only.one_off_items.push({ account_id: id, name: "move" + i, amount: sign * t.amount, date: counts.get(t) || t.date });
+      if (sign > 0) only.cleared_transactions.push(`${counts.get(t) || t.date}|${id}|[One-Off Deposit] move${i}|${t.amount}`); } });
     const mine = ask({ op: "balances", text, today, account: id, days: ahead });
     same(id + ", file " + k, desktop(only, today, span), mine.rows.map(r => [r.date, r.balance]));
     // What a row lists must add up to how the balance moved.
