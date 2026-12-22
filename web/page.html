@@ -27,6 +27,7 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--key)}
 .note{padding:6px 10px;border-bottom:1px solid var(--line)}
 .bill{background:var(--warn);color:var(--warnink)}.more{font-weight:600}
 .low{color:var(--out);font-weight:600}
+#held{max-height:30vh;overflow:auto;padding:4px 10px;border-top:1px solid var(--line)}#held div{overflow-wrap:anywhere}.hold{padding:0 4px;border-radius:3px;background:#ffd600;color:#000;font-size:.86em;font-weight:600}
 h2{font-size:.86em;font-weight:600;margin:0;padding:4px 10px;background:var(--bar);color:var(--soft)}
 .r{display:grid;grid-template-columns:3.9em minmax(0,1fr) auto;gap:0 8px;padding:4px 10px;border-bottom:1px solid var(--line)}
 .r.now{background:var(--now)}.r.now .d,.b{font-weight:600}
@@ -114,6 +115,7 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
       <span id="info"></span>
       <span id="version"></span>
     </div>
+    <div id="held" hidden></div>
   </header>
   <div id="notes"></div>
   <div id="rows"></div>
@@ -134,6 +136,7 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
     <label>Name <input type="text" id="fName" maxlength="80" autocapitalize="sentences"></label>
     <label>Date <input type="date" id="fDate" required></label>
     <label>Account <select id="fAcct"></select></label>
+    <label id="fHoldBox">Status <select id="fHold"><option value="">Active</option><option value="1">Held</option></select></label>
     <p id="fNote"></p>
     <p id="fMsg" role="alert"></p>
     <div class="acts"><button id="fSave" class="main">Save</button><button type="button" id="fCancel">Cancel</button><button type="button" id="fDelete" class="del">Delete</button></div>
@@ -408,6 +411,15 @@ function draw() {
     no.id = "yearNo"; no.onclick = () => make({ do: "newyear", year: n.year });
     acts.append(see, no); bar.append(acts); notes.push(bar);
   }
+  // In the bar at the top, so scrolling the days doesn't move them out of sight.
+  const held = tab === "B" && r.held || [], more = tab === "B" && r.held_elsewhere || 0;
+  $("held").hidden = !held.length && !more;
+  $("held").replaceChildren(...held.map(h => { const line = el("div"); line.append(el("span", "hold", "HELD"), " " + heldText(h, !id) + ", " + (h.date ? long(h.date) : "bad date")); return line; }));
+  if (more) {
+    const line = el("div", "split", more + (held.length ? " more" : "") + " on hold in other accounts"), b = el("button", "", "Show all");
+    b.id = "heldAll"; b.onclick = () => { $("acct").value = ""; $("acct").dispatchEvent(new Event("change")); };
+    line.append(b); $("held").append(line);
+  }
   if (r.lowest && tab === "B") notes.push(el("div", "note" + (r.lowest.low ? " low" : ""), "Lowest " + (id ? "balance" : "total") + " this month: " + (r.lowest.balance < 0 ? "-$" : "$") + money(Math.abs(r.lowest.balance)) + " on " + long(r.lowest.date) + (r.lowest.date === now ? " (today)" : "")));
   if (clash) notes.push(el("div", "note low", "Syncthing kept a second copy of your data because both devices changed it at once. Look for sync-conflict in the folder."));
   for (const w of r.warnings) notes.push(el("div", "note low", w));
@@ -419,10 +431,13 @@ function draw() {
   total();
   if (focus) for (const e of $("rows").querySelectorAll("input, button.t")) if (e.dataset.key === focus) e.focus({ preventScroll: true });
 }
+const heldText = (h, all) => h.item.name + (all ? " [" + h.account + "]" : "") + " " + (h.item.amount > 0 ? "+" : "") + money(h.item.amount);
 function balances(r, now, out) {
   const state = {};
   for (const row of r.rows) {
-    if (!row.today && !row.items.length && !view.every) continue;
+    // One on hold is on its own date, and from then on always on today.
+    const held = r.held.filter(h => h.date && (h.date < now ? now : h.date) === row.date);
+    if (!row.today && !row.items.length && !held.length && !view.every) continue;
     if (!view.past && row.date < now) continue;
     const day = heading(out, state, row.date), line = el("div", "r" + (row.today ? " now" : "")), items = el("div", "i");
     line.dataset.date = row.date;
@@ -431,7 +446,11 @@ function balances(r, now, out) {
       items.append(early(it.name) + "\u00a0", el("span", "a " + (it.neutral || it.waiting ? "" : it.amount < 0 ? "out" : "in"), (it.amount > 0 && !it.neutral ? "+" : "") + money(it.amount)));
       if (it.waiting) items.append(el("span", "w", " waiting to clear"));
     });
-    if (!row.items.length && row.today) items.append(el("span", "w", "Today"));
+    held.forEach((h, n) => {
+      if (n || row.items.length) items.append(", ");
+      items.append(el("span", "hold", "HELD"), " " + heldText(h, !$("acct").value) + (h.date < now ? ", due " + long(h.date) : ""));
+    });
+    if (!row.items.length && !held.length && row.today) items.append(el("span", "w", "Today"));
     line.append(day, items, el("div", "b" + (row.balance < r.threshold ? " out" : ""), money(row.balance)));
     out.append(line);
   }
@@ -634,6 +653,7 @@ function oneOffs(req, all, out) {
       when.textContent = DAY[wd] + ", " + MONTH[m - 1].slice(0, 3) + " " + d + (y === year ? "" : " " + y);
       if (wd === 0) when.className = "d sun";
     } else { when.textContent = "Bad date"; when.className = "d low"; }
+    if (o.item.on_hold) when.append(" ", el("span", "hold", "HELD"));
     const mid = el("div", "i"); mid.append(el("div", "n", o.item.name + (all ? " [" + o.account + "]" : "")), when);
     line.append(mid, el("div", "a " + (o.item.amount < 0 ? "out" : "in"), (o.item.amount > 0 ? "+" : "") + money(o.item.amount)));
     line.onclick = () => form(o.item, r.anchor);
@@ -653,6 +673,7 @@ function form(item, from) {
   $("fDate").value = item ? (/^\d{4}-\d\d-\d\d$/.test(item.date) ? item.date : item.date.split("-").map(x => two(x)).join("-")) : today();
   $("fAcct").replaceChildren(...[...$("acct").options].filter(o => o.value).map(o => new Option(o.text, o.value)));
   $("fAcct").value = item ? item.account_id : $("acct").value || $("fAcct").options[0].value;
+  $("fHoldBox").hidden = !item; $("fHold").value = item && item.on_hold ? "1" : "";
   $("fDelete").hidden = !item; $("fSure").hidden = true; $("fMsg").textContent = ""; dateNote();
   $("form").showModal(); $("form").scrollTop = 0;
   (item ? $("fTitle") : $("fAmount")).focus();
@@ -665,16 +686,17 @@ function cents(t) {
 }
 function dateNote() {
   const early = anchor && $("fDate").value && $("fDate").value < anchor;
-  $("fNote").textContent = early ? "This is before your Anchor Date (" + anchor + "), so it won't count in your balances."
+  $("fNote").textContent = $("fHold").value ? "On hold, it isn't counted anywhere. Balances keeps it at the top until you set it back to Active or delete it." : early ? "This is before your Anchor Date (" + anchor + "), so it won't count in your balances."
     : $("fIn").checked && $("fDate").value && $("fDate").value <= today() && !old ? "It counts once you mark it cleared on Transactions." : "";
 }
 $("form").addEventListener("input", () => { $("fMsg").textContent = ""; });
-for (const id of ["fDate", "fIn", "fOut"]) $(id).addEventListener("input", dateNote);
+for (const id of ["fDate", "fIn", "fOut", "fHold"]) $(id).addEventListener("input", dateNote);
 $("fSave").onclick = async e => {
   e.preventDefault(); if (saving) return;
   const amount = cents($("fAmount").value);
   if (amount === null) { $("fMsg").textContent = $("fAmount").value.trim() ? "That isn't an amount. Type it like 45.50." : "Enter an amount."; $("fAmount").focus(); return; }
   const item = { account_id: $("fAcct").value, name: $("fName").value, amount: $("fIn").checked ? amount : -amount, date: $("fDate").value };
+  if ($("fHold").value) item.on_hold = true;
   const change = old ? { do: "edit", old, item } : { do: "add", item };
   // The engine checks it before the form closes.
   try { apply(now_(), [change]); } catch (x) { $("fMsg").textContent = x.message; return; }

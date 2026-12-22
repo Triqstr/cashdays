@@ -39,7 +39,7 @@ for (let k = 0; k < N; k++) {
   if (rnd(5)) cfg.deposits_wait_since = day(60 + rnd(250));
   for (const [kind, make] of Object.entries(kinds)) { cfg[kind] = []; for (let i = rnd(3); i > 0; i--) { used[kind] = (used[kind] || 0) + 1;
     cfg[kind].push({ account_id: pick(), name: kind + i, amount: 1 + rnd(200000), from_date: rnd(4) ? null : day(rnd(200)), to_date: rnd(4) ? null : day(200 + rnd(300)), ...make() }); } }
-  for (let i = rnd(8); i > 0; i--) cfg.one_off_items.push({ account_id: pick(), name: "one" + rnd(3), amount: (rnd(2) ? 1 : -1) * (1 + rnd(3) * 5000), date: day(rnd(500)) });
+  for (let i = rnd(8); i > 0; i--) cfg.one_off_items.push({ account_id: pick(), name: "one" + rnd(3), amount: (rnd(2) ? 1 : -1) * (1 + rnd(3) * 5000), date: day(rnd(500)), ...(rnd(5) ? {} : { on_hold: true }) });
   if (ids.length > 1) for (let i = rnd(5); i > 0; i--) { const a = rnd(ids.length); transfers++; cfg.transfers.push({ name: "t" + i, from_account: ids[a], to_account: ids[(a + 1) % ids.length], amount: 1 + rnd(90000), date: day(rnd(500)) }); }
   const today = day(130 + rnd(250)), ahead = 1 + rnd(400);
   // Mark some deposits cleared, as the Transactions tab would.

@@ -1066,7 +1066,14 @@ fn balances(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Valu
     } else {
         Vec::new()
     };
+    // The page tags them in the list, and keeps them in view above it, as the desktop does.
+    let held: Vec<Value> = rules::held_one_offs(cfg, req.account.as_deref())
+        .into_iter()
+        .map(|i| json!({ "item": i, "account": account_name(cfg, &i.account_id), "date": CivilDate::parse_ymd(&i.date).ok().map(|d| d.fmt_ymd()) }))
+        .collect();
     Ok(json!({
+        "held": held,
+        "held_elsewhere": rules::held_one_offs(cfg, None).len() - held.len(),
         "days_ahead": ahead,
         "threshold": cfg.low_balance_threshold,
         "lowest": lowest,
@@ -1128,7 +1135,7 @@ mod tests {
     use super::*;
 
     fn one(name: &str, amount: Cents, date: &str) -> OneOffItem {
-        OneOffItem { account_id: "main".into(), name: name.into(), amount, date: date.into() }
+        OneOffItem { account_id: "main".into(), name: name.into(), amount, date: date.into(), on_hold: false }
     }
 
     /// A file with these one-offs, the ones marked true cleared.
@@ -1195,6 +1202,27 @@ mod tests {
         let y = one("Oil", -1, "2026-12-01");
         let text = file(&[(x.clone(), true), (y.clone(), false)]);
         assert_eq!(after(&text, json!([{"do": "edit", "old": y, "item": x}])), [row("Gas", -4000, true), row("Gas", -4000, false)]);
+    }
+
+    #[test]
+    fn a_held_one_off_counts_nowhere_and_stays_held_through_other_changes() {
+        let x = one("Tires", -9000, "2026-12-16");
+        let text = file(&[(x.clone(), false), (one("Gas", -4000, "2026-12-17"), false)]);
+        let held = OneOffItem { on_hold: true, ..x.clone() };
+        let last = |text: &str| {
+            let r = ask("balances", text, json!([]))["result"].clone();
+            (r["rows"].as_array().unwrap().last().unwrap()["balance"].as_i64().unwrap(), r["held"].as_array().unwrap().len())
+        };
+        let step = |text: &str, c: Value| ask("change", text, json!([c]))["result"]["text"].as_str().unwrap().to_string();
+        let before = last(&text);
+        let text = step(&text, json!({"do": "edit", "old": x, "item": held}));
+        assert_eq!(last(&text), (before.0 + 9000, 1));
+        // Marking something else saves the file again: the hold is still in it.
+        let text = step(&text, json!({"do": "mark", "key": "2026-12-17|main|[One-Off Withdrawal] Gas|-4000", "on": true}));
+        assert!(text.contains("\"on_hold\": true"));
+        let text = step(&text, json!({"do": "edit", "old": held, "item": x}));
+        assert_eq!(last(&text), before);
+        assert!(!text.contains("on_hold"));
     }
 
     #[test]

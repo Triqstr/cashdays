@@ -57,6 +57,17 @@ async def main():
         await g.click("#tabB"); ok("the deposit now counts: 1015.00", await balance() == "1015.00", await balance())
         for name, tab in (("Calendar", "#tabC"), ("Agenda", "#tabA")):
             await g.click(tab); await g.wait_for_timeout(200); ok(f"{name} opens", not errs, errs)
+        await g.locator(".o", has_text="Groceries").click(); await g.select_option("#fHold", "1"); await g.click("#fSave")
+        for _ in range(50):
+            d = json.loads(await g.evaluate("disk().catch(() => '')") or "null") or d
+            if d["one_off_items"][0].get("on_hold"): break
+            await g.wait_for_timeout(100)
+        ok("Held is saved in the file", d["one_off_items"][0].get("on_hold") is True, d["one_off_items"][0])
+        await g.click("#tabB"); ok("the held one stops counting: 1040.00", await balance() == "1040.00", await balance())
+        today = await g.inner_text(".now"); ok("its date has passed, so it is on today, tagged", "HELD" in today and "Groceries -25.00, due Dec 12" in today, today)
+        await g.set_viewport_size({"width": 390, "height": 300}); await g.evaluate("scrollTo(0, 99999)"); await g.wait_for_timeout(200); box = await g.locator("#held").bounding_box()
+        ok("it stays in view after scrolling to the end", await g.evaluate("scrollY") > 0 and box and 0 <= box["y"] < 200 and "Groceries" in await g.inner_text("#held"), box)
+        await g.set_viewport_size({"width": 390, "height": 800})
         await g.evaluate("navigator.serviceWorker.ready"); await c.set_offline(True)
         await g.reload(); ok("opens without internet", await g.title() == "Cashdays" and await g.locator("#start h1").count() == 1)
         ok("no errors in the page", not errs, errs)
