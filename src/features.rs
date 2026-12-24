@@ -21,7 +21,7 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[UPDATES, BANK_CHECK, TICK_TRANSFERS, END_OF_CLEARED];
+pub const NEW_FEATURES: &[Feature] = &[UPDATES, BANK_CHECK, TICK_TRANSFERS, END_OF_CLEARED, SPLIT];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
@@ -50,6 +50,15 @@ const ONE_OFF_TODAY: Feature = Feature {
     place: "Agenda > One-Off Deposits & Withdrawals",
     text: "The date for a new one-off is always today until you change it. A date you type is \
            used for that one entry, and then the box goes back to today.",
+};
+
+const SPLIT: Feature = Feature {
+    name: "Split one purchase",
+    place: "Agenda > One-Off Deposits & Withdrawals",
+    text: "One trip to the store can cover groceries, household things and more. Click Split on the \
+           one-off and give each part a name and an amount. It stays one payment with one tick, as \
+           at your bank, and what you don't split is worked out for you. Search Transactions for a \
+           part's name and only that part is added up.",
 };
 
 const BANK_CHECK: Feature = Feature {
@@ -438,6 +447,7 @@ pub const SECTIONS: &[Section] = &[
             NEWEST_FIRST,
             ONE_OFF_DIRECTION,
             ONE_OFF_TODAY,
+            SPLIT,
             DELETE_ALL,
             Feature {
                 name: "Income rules",
