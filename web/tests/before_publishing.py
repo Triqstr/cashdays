@@ -68,7 +68,36 @@ async def main():
             if any("[Transfer out]" in k for k in d["cleared_transactions"]): break
             await g.wait_for_timeout(100)
         ok("a transfer can be ticked, and it is saved", any("[Transfer out]" in k for k in d["cleared_transactions"]), d["cleared_transactions"])
-        await g.click("#tabB")
+        # End of Cleared, in a list far longer than the screen.
+        shop = [{"account_id": "main", "name": f"Shop {n:03}", "amount": -1000, "date": f"2026-12-{8 + n // 6:02}"} for n in range(120)]
+        async def cleared(which):
+            """Puts a file with these cleared in place, as syncing would, and waits until it shows."""
+            keys = [f"{shop[n]['date']}|main|[One-Off Withdrawal] {shop[n]['name']}|-1000" for n in which]
+            t = json.dumps({**DATA, "one_off_items": shop, "cleared_transactions": keys}); await g.evaluate("t => diskSet(t)", t)
+            await g.wait_for_function("([n, last]) => document.querySelectorAll('.t.done').length === n && document.querySelector('#rows').textContent.includes(last)", arg=[len(which), "Shop 119"], timeout=30000)
+            return t
+        async def go():
+            """Taps the button, and says which rows are then in sight between the two bars."""
+            await g.click("#toCleared"); at = None
+            while at != (at := await g.evaluate("scrollY")): await g.wait_for_timeout(250)
+            return await g.evaluate("""() => { const top = document.querySelector("header").getBoundingClientRect().bottom, end = document.querySelector("footer").getBoundingClientRect().top;
+              return [...document.querySelectorAll(".t")].filter(l => { const r = l.getBoundingClientRect(); return r.top >= top && r.bottom <= end; }).map(l => (l.textContent.match(/Shop \\d+/) || [""])[0]).filter(Boolean); }""")
+        span = lambda v: f"{v[0]} to {v[-1]}" if v else "nothing"
+        await g.select_option("#acct", ""); await cleared([]); await g.evaluate("scrollTo(0, 0)"); v = await go()
+        ok(f"End of Cleared, nothing cleared: stays at {span(v)} and says so", "Shop 000" in v and "Nothing in this list is cleared" in await g.inner_text("#status"), await g.inner_text("#status"))
+        file = await cleared([0, 1, 40, 70]); v = await go()
+        ok(f"End of Cleared, 000 001 040 070 cleared: shows {span(v)}", "Shop 070" in v and "Shop 071" in v and "Shop 000" not in v, v)
+        ok("End of Cleared changes nothing in the file", await g.evaluate("disk()") == file)
+        await cleared([0, 1]); v = await go()
+        ok(f"End of Cleared, 000 001 cleared: goes back up to {span(v)}", "Shop 001" in v, v)
+        await cleared([0, 1, 119]); v = await go()
+        ok(f"End of Cleared, the last one cleared: shows {span(v)}", "Shop 119" in v, v)
+        await g.click("#addUp"); await g.evaluate("scrollTo(0, 0)"); v = await go(); await g.click("#sumDone")
+        ok(f"End of Cleared while adding up: shows {span(v)}", "Shop 119" in v, v)
+        await g.click("#more"); await g.check("#hide"); await g.click("#more"); await go()
+        ok("End of Cleared with Hide cleared on says why it can't", "Untick Hide cleared" in await g.inner_text("#status"), await g.inner_text("#status"))
+        wide = await g.evaluate("document.documentElement.scrollWidth <= innerWidth"); ok("nothing sticks out sideways", wide)
+        await g.click("#tabB"); ok("End of Cleared is only on Transactions", await g.locator("#toCleared").is_hidden())
         await g.evaluate("navigator.serviceWorker.ready"); await c.set_offline(True)
         await g.reload(); ok("opens without internet", await g.title() == "Cashdays" and await g.locator("#start h1").count() == 1)
         ok("no errors in the page", not errs, errs)
