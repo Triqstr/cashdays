@@ -68,6 +68,54 @@ async def main():
             if any("[Transfer out]" in k for k in d["cleared_transactions"]): break
             await g.wait_for_timeout(100)
         ok("a transfer can be ticked, and it is saved", any("[Transfer out]" in k for k in d["cleared_transactions"]), d["cleared_transactions"])
+        # One purchase split into parts.
+        async def one_off(test):
+            """The Walmart one-off in the file, once `test` is true for it."""
+            i = {}
+            for _ in range(50):
+                f = json.loads(await g.evaluate("disk().catch(() => '')") or "null") or {}
+                i = next((i for i in f.get("one_off_items", []) if i["name"] == "Walmart"), i)
+                if test(i): break
+                await g.wait_for_timeout(100)
+            return i
+        async def add_part(name, amount):
+            row = g.locator(".part").last
+            if await row.locator("input").first.input_value(): await g.click("#fPart"); row = g.locator(".part").last
+            await row.locator("input").nth(0).fill(name); await row.locator("input").nth(1).fill(amount)
+        fit = lambda: g.evaluate("document.documentElement.scrollWidth <= innerWidth && document.querySelector('#form').scrollWidth <= document.querySelector('#form').clientWidth")
+        await g.click("#tabA"); await g.click("#add"); await g.fill("#fAmount", "100"); await g.fill("#fName", "Walmart"); await g.click("#fSplit summary")
+        await add_part("Groceries", "62.10"); await add_part("Household", "25.40"); left = await g.inner_text("#fLeft")
+        ok("Split: 62.10 and 25.40 of 100.00 leaves 12.50", left == "Not split: 12.50", left)
+        await add_part("Toys", "20"); left = await g.inner_text("#fLeft"); await g.click("#fSave"); said = await g.inner_text("#fMsg")
+        ok("Split: parts that are too big are refused", left == "7.50 too much" and "$7.50 more than the amount" in said, [left, said])
+        await g.locator(".part").last.locator("button").click(); ok("Split: the form fits the screen", await fit())
+        await g.click("#fSave"); want = [{"name": "Groceries", "amount": 6210}, {"name": "Household", "amount": 2540}]
+        i = await one_off(lambda i: i); ok("Split: saved as one payment with two parts", i.get("amount") == -10000 and i.get("parts") == want, i)
+        note = "Groceries $62.10, Household $25.40, Not split $12.50"
+        await g.click("#tabT"); await g.click("#seekGo"); sums = {}
+        for word in ("groceries", "household", "walmart"):
+            await g.fill("#find", word); await g.wait_for_function("w => [...document.querySelectorAll('#rows .t')].some(l => l.textContent.includes('Walmart')) && document.querySelector('#sumText').textContent.includes('found')", arg=word); await g.wait_for_timeout(400)
+            sums[word] = await g.inner_text("#sumText b")
+        # The made-up file also has "Groceries" for 25.00.
+        ok("Split: a search counts only the matching part", sums == {"groceries": "2 found: -87.10", "household": "1 found: -25.40", "walmart": "1 found: -100.00"}, sums)
+        await g.fill("#find", "groceries"); await g.wait_for_timeout(400)
+        out = await g.evaluate("[...document.querySelectorAll('#rows .t *')].filter(e => e.getBoundingClientRect().right > innerWidth).map(e => e.textContent)")
+        ok("Split: 'of 100.00' under the part's amount stays on the screen", not out and "of 100.00" in await g.locator("#rows .t", has_text="Walmart").inner_text(), out)
+        ok("Split: the parts are listed under the name", note in await g.locator("#rows .t", has_text="Walmart").inner_text())
+        await g.fill("#find", "household"); await g.wait_for_timeout(400); await g.click("#addUp"); await g.locator("#rows .t", has_text="Walmart").click(); a = await g.inner_text("#sumText b")
+        await g.click("#seekX"); await g.wait_for_timeout(400); z = await g.inner_text("#sumText b"); await g.click("#sumDone")
+        ok("Split: Add up counts what the row shows, 25.40, then 100.00", a == "1 selected: -25.40" and z == "1 selected: -100.00", [a, z])
+        await g.locator("#rows label.t", has_text="Walmart").first.click()
+        for _ in range(50):
+            f = json.loads(await g.evaluate("disk().catch(() => '')") or "null") or {}
+            if any("Walmart" in k for k in f.get("cleared_transactions", [])): break
+            await g.wait_for_timeout(100)
+        i = await one_off(lambda i: i); ok("Split: ticking it keeps the parts", i.get("parts") == want and any("Walmart" in k for k in f["cleared_transactions"]), i)
+        await g.click("#tabA"); row = g.locator("#rows .o", has_text="Walmart"); ok("Split: Agenda lists the parts too", note in await row.inner_text(), await row.inner_text())
+        await row.click(); await g.fill("#fName", "Walmart"); await g.locator(".part").first.locator("input").nth(1).fill("60"); await g.click("#fSave")
+        i = await one_off(lambda i: i.get("parts", [{}])[0].get("amount") == 6000)
+        f = json.loads(await g.evaluate("disk()")); ok("Split: changing a part keeps the tick and the other part", i.get("parts") == [{"name": "Groceries", "amount": 6000}, want[1]] and any("Walmart" in k for k in f["cleared_transactions"]), i)
+        await g.click("#tabT")
         # End of Cleared, in a list far longer than the screen.
         shop = [{"account_id": "main", "name": f"Shop {n:03}", "amount": -1000, "date": f"2026-12-{8 + n // 6:02}"} for n in range(120)]
         async def cleared(which):

@@ -74,6 +74,8 @@ button.t{width:100%;border-width:0 0 1px;border-radius:0;color:var(--ink);text-a
 #seek{display:flex;flex-wrap:wrap;gap:8px;padding:0 10px 6px}#seek[hidden]{display:none}#seekGo{padding:4px 12px;min-height:38px}.soft{color:var(--soft);font-size:.9em}.seeking #rows{overflow-x:clip}.seeking .t{touch-action:pan-y;user-select:none;-webkit-user-select:none}
 .o .i .d{white-space:normal;overflow-wrap:anywhere}.ear{display:inline-block;margin-left:.4em;font-size:.86em;color:var(--in);text-decoration:none}.note.year{background:var(--now)}.skipped{background:var(--key);color:var(--bg);font-weight:600}#sform p{color:var(--soft);margin-top:0}#sform #sMsg{color:var(--out)}
 .o.over .n,.o.over .a{color:var(--soft)}
+.t .a{text-align:right}.ps{display:inline-block;width:100%;font-size:.86em;color:var(--soft);text-decoration:none}.t .a .ps{display:block;width:auto;color:inherit;text-align:right}
+.part{display:grid;grid-template-columns:minmax(0,1fr) 6.2em 44px;gap:6px;margin:6px 0}.part button{justify-content:center;min-height:44px;padding:0}#fLeft{font-weight:600}
 .tick{display:flex;align-items:center;gap:8px;min-height:44px}dialog .tick input{width:22px;min-height:22px;height:22px;flex:none}
 details{margin:8px 0}summary{min-height:40px;display:flex;align-items:center;color:var(--key);cursor:pointer}summary::before{content:"+";width:1.2em}details[open] summary::before{content:"\2212"}summary span{white-space:pre}
 #rAsk{font-weight:600}#rRows{margin:6px 0;padding-left:1.2em}#rSkips{margin:0}#rSkips button{min-height:38px}
@@ -135,6 +137,11 @@ nav button{padding:6px 2px;min-width:0;font-size:min(var(--size),17px)}
     <label>Name <input type="text" id="fName" maxlength="80" autocapitalize="sentences"></label>
     <label>Date <input type="date" id="fDate" required></label>
     <label>Account <select id="fAcct"></select></label>
+    <details id="fSplit"><summary>Split into parts<span id="fCount"></span></summary>
+      <p>Say what it was for, like Groceries. It stays one payment.</p>
+      <div id="fParts"></div>
+      <div class="acts"><button type="button" id="fPart">+ Part</button><span id="fLeft" role="status"></span></div>
+    </details>
     <p id="fNote"></p>
     <p id="fMsg" role="alert"></p>
     <div class="acts"><button id="fSave" class="main">Save</button><button type="button" id="fCancel">Cancel</button><button type="button" id="fDelete" class="del">Delete</button></div>
@@ -446,6 +453,13 @@ const early = name => name.replace(/\(early, due (\d{4}-\d\d-\d\d)\)/, (_, d) =>
 function nameOf(t, all, tag) {
   const box = el(tag, "i n", early(t.name) + (all ? " [" + t.account + "]" : ""));
   if (t.early) { box.append(" ", el("span", "ear", "Counts " + long(t.early))); }
+  if (t.split) box.append(" ", el("span", "ps", t.split));
+  return box;
+}
+// The amount of a transaction. When a search finds only a part, that part, and the total under it.
+function amountOf(t, tag) {
+  const box = el(tag, "a " + (t.amount < 0 ? "out" : "in"), (t.amount > 0 ? "+" : "") + money(t.counted));
+  if (t.counted !== t.amount) box.append(" ", el("span", "ps", "of " + money(Math.abs(t.amount))));
   return box;
 }
 function transactions(req, all, out, notes) {
@@ -477,15 +491,16 @@ function transactions(req, all, out, notes) {
     const before = now_();
     if (before !== checkedIn) { checkedIn = before; recheck(req); }
     for (const t of rows) {
+      t.find = find; if (picks.has(t.key)) picks.set(t.key, t);   // a pick counts what its row shows
       const day = heading(out, state, t.date), line = el("button", "t" + (t.today ? " now" : "") + (t.cleared ? " done" : ""));
-      line.dataset.key = t.key; line.item = t; line.append(el("span", "dotp"), day, nameOf(t, all, "span"), el("span", "a " + (t.amount < 0 ? "out" : "in"), (t.amount > 0 ? "+" : "") + money(t.amount)));
+      line.dataset.key = t.key; line.item = t; line.append(el("span", "dotp"), day, nameOf(t, all, "span"), amountOf(t, "span"));
       out.append(line);
     }
   } else for (const t of rows) {
     const day = heading(out, state, t.date), line = el("label", "t" + (t.today ? " now" : "") + (t.cleared ? " done" : "")), c = el("input"); line.dataset.key = t.key;
     c.type = "checkbox"; c.checked = t.cleared; c.dataset.key = t.key; c.setAttribute("aria-label", t.name + ", " + t.date + ", cleared");
     c.onchange = () => tap(t.key, c.checked);
-    line.append(c, day, nameOf(t, all, "div"), el("div", "a " + (t.amount < 0 ? "out" : "in"), (t.amount > 0 ? "+" : "") + money(t.amount)));
+    line.append(c, day, nameOf(t, all, "div"), amountOf(t, "div"));
     out.append(line);
   }
   if (!rows.length) out.append(el("div", "note", seek ? found.off ? "Everything found is swiped off." : find ? "Nothing matches your search." : "Nothing on these dates." : oneDay ? "Nothing on this day." : banking ? "Everything through today is ticked." : "No transactions to show."));
@@ -526,12 +541,15 @@ $("toCleared").onclick = () => {
 // search, change the dates or look at another account, so any mix can be added up.
 let adding = false, lastPick = null, held = false, press = 0, pressAt = null, checkedIn = null;
 const picks = new Map();
-// The data has changed: a pick that isn't there any more can't count.
+// The data has changed: a pick that isn't there any more can't count. The others are read
+// again, with the search they were picked in, because the parts of a split may have changed.
 function recheck(req) {
   const days = new Map();
   for (const [key, t] of picks) {
-    if (!days.has(t.date)) days.set(t.date, new Set(ask({ op: "transactions", ...req, account: null, range: t.date, search: "" }).rows.map(x => x.key)));
-    if (!days.get(t.date).has(key)) picks.delete(key);
+    const id = t.date + "|" + t.find;
+    if (!days.has(id)) days.set(id, new Map(ask({ op: "transactions", ...req, account: null, range: t.date, search: t.find }).rows.map(x => [x.key, x])));
+    const is = days.get(id).get(key);
+    if (is) picks.set(key, { ...is, find: t.find }); else picks.delete(key);
   }
 }
 function total() {
@@ -539,7 +557,7 @@ function total() {
   $("sum").hidden = !on && !seek; $("sumDone").hidden = $("sumClear").hidden = !on; $("offUndo").hidden = !seek || !found.off; $("addUp").hidden = tab !== "T" || adding;
   for (const l of lines) { const yes = picks.has(l.dataset.key); l.classList.toggle("sel", yes); l.setAttribute("aria-pressed", yes); }
   if (on || seek) {
-    const all = on ? [...picks.values()] : found.rows, add = f => all.reduce((n, t) => n + (f(t.amount) ? t.amount : 0), 0), away = on && all.length - lines.filter(l => picks.has(l.dataset.key)).length;
+    const all = on ? [...picks.values()] : found.rows, add = f => all.reduce((n, t) => n + (f(t.counted) ? t.counted : 0), 0), away = on && all.length - lines.filter(l => picks.has(l.dataset.key)).length;
     const net = add(() => true), plus = c => (c > 0 ? "+" : "") + money(c);
     if (on) $("sumClear").hidden = !all.length;
     const which = on ? " selected: " : " found: ", off = !on && found.off ? " (" + found.off + " swiped off)" : "";
@@ -670,6 +688,7 @@ function oneOffs(req, all, out) {
       if (wd === 0) when.className = "d sun";
     } else { when.textContent = "Bad date"; when.className = "d low"; }
     const mid = el("div", "i"); mid.append(el("div", "n", o.item.name + (all ? " [" + o.account + "]" : "")), when);
+    if (o.split) mid.append(el("div", "ps", o.split));
     line.append(mid, el("div", "a " + (o.item.amount < 0 ? "out" : "in"), (o.item.amount > 0 ? "+" : "") + money(o.item.amount)));
     line.onclick = () => form(o.item, r.anchor);
     out.append(line);
@@ -689,6 +708,8 @@ function form(item, from) {
   $("fAcct").replaceChildren(...[...$("acct").options].filter(o => o.value).map(o => new Option(o.text, o.value)));
   $("fAcct").value = item ? item.account_id : $("acct").value || $("fAcct").options[0].value;
   $("fDelete").hidden = !item; $("fSure").hidden = true; $("fMsg").textContent = ""; dateNote();
+  const parts = item && item.parts || [];
+  $("fParts").replaceChildren(); parts.forEach(partRow); $("fSplit").open = parts.length > 0; left();
   $("form").showModal(); $("form").scrollTop = 0;
   (item ? $("fTitle") : $("fAmount")).focus();
 }
@@ -698,18 +719,40 @@ function cents(t) {
   const m = t.replace(/[\s$,+-]/g, "").match(/^(\d{0,9})(?:\.(\d{0,2}))?$/);
   return !m || !(m[1] || m[2]) ? null : Number(m[1] || 0) * 100 + Number((m[2] || "").padEnd(2, "0"));
 }
+// ─── The parts of a split one-off ───
+function partRow(p) {
+  const line = el("div", "part"), what = el("input"), much = el("input"), x = el("button", "", "\u00d7");
+  what.type = much.type = "text"; what.maxLength = 80; what.placeholder = "What for"; what.setAttribute("aria-label", "Part"); what.setAttribute("autocapitalize", "sentences");
+  much.inputMode = "decimal"; much.placeholder = "0.00"; much.setAttribute("aria-label", "Amount of this part");
+  what.value = p ? p.name : ""; much.value = p && p.amount ? money(Math.abs(p.amount)) : "";
+  x.type = "button"; x.setAttribute("aria-label", "Take this part out"); x.onclick = () => { line.remove(); $("fMsg").textContent = ""; left(); $("fPart").focus(); };
+  line.append(what, much, x); $("fParts").append(line);
+  return what;
+}
+// The parts as typed, without the empty lines. An amount that can't be read is null.
+const partsNow = () => [...$("fParts").children].map(l => { const [name, much] = [...l.querySelectorAll("input")].map(i => i.value.trim()); return { name, amount: much ? cents(much) : 0 }; }).filter(p => p.name || p.amount !== 0);
+function left() {
+  const parts = partsNow(), all = cents($("fAmount").value) || 0, rest = parts.reduce((n, p) => n - (p.amount || 0), all);
+  $("fCount").textContent = parts.length ? " (" + parts.length + ")" : "";
+  $("fLeft").className = rest < 0 ? "low" : "";
+  $("fLeft").textContent = !all || !parts.length ? "" : rest < 0 ? money(-rest) + " too much" : rest ? "Not split: " + money(rest) : "All of it is split";
+}
+$("fPart").onclick = () => partRow().focus();
+$("fSplit").addEventListener("toggle", () => { if ($("fSplit").open && !$("fParts").children.length) partRow(); });
 function dateNote() {
   const early = anchor && $("fDate").value && $("fDate").value < anchor;
   $("fNote").textContent = early ? "This is before your Anchor Date (" + anchor + "), so it won't count in your balances."
     : $("fIn").checked && $("fDate").value && $("fDate").value <= today() && !old ? "It counts once you mark it cleared on Transactions." : "";
 }
-$("form").addEventListener("input", () => { $("fMsg").textContent = ""; });
+$("form").addEventListener("input", () => { $("fMsg").textContent = ""; left(); });
 for (const id of ["fDate", "fIn", "fOut"]) $(id).addEventListener("input", dateNote);
 $("fSave").onclick = async e => {
   e.preventDefault(); if (saving) return;
   const amount = cents($("fAmount").value);
   if (amount === null) { $("fMsg").textContent = $("fAmount").value.trim() ? "That isn't an amount. Type it like 45.50." : "Enter an amount."; $("fAmount").focus(); return; }
-  const item = { account_id: $("fAcct").value, name: $("fName").value, amount: $("fIn").checked ? amount : -amount, date: $("fDate").value };
+  const item = { account_id: $("fAcct").value, name: $("fName").value, amount: $("fIn").checked ? amount : -amount, date: $("fDate").value, parts: partsNow() };
+  const odd = item.parts.find(p => !p.amount);
+  if (odd) { $("fMsg").textContent = "Enter an amount for " + (odd.name || "each part") + ", like 45.50, or take it out."; $("fSplit").open = true; return; }
   const change = old ? { do: "edit", old, item } : { do: "add", item };
   // The engine checks it before the form closes.
   try { apply(now_(), [change]); } catch (x) { $("fMsg").textContent = x.message; return; }

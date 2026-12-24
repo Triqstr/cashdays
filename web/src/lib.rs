@@ -8,7 +8,7 @@
 use finance_cal::marks::{count, is_one, put, set_count, take};
 use finance_cal::calendar::{CivilDate, days_in_month};
 use finance_cal::ledger::{project_account_balances, project_total_balances};
-use finance_cal::money::Cents;
+use finance_cal::money::{Cents, fmt_dollars};
 use finance_cal::rules::{
     self, AccountInfo, FinanceConfig, OneOffItem, ScheduledItem, TransferRule, account_name, counted_items_for_account,
     keyed_items_on_date_lenient, parse_config_text, transfers_on_date,
@@ -91,6 +91,10 @@ struct Transaction {
     cleared: bool,
     /// The day it counts on, when it was cleared before its date.
     early: Option<String>,
+    /// The parts of a split one-off, in one line.
+    split: Option<String>,
+    /// What the totals add up: all of `amount`, or only the parts the search found.
+    counted: Cents,
 }
 
 #[derive(Serialize)]
@@ -183,6 +187,22 @@ fn matches(name: &str, search: &str) -> bool {
     search.to_lowercase().split_whitespace().all(|word| name.contains(word))
 }
 
+/// How much of a transaction a search counts, or None when it doesn't match. A part of a split
+/// one-off matches when at least one word is in the part's own name and the others are there or
+/// in the one-off's name, so "walmart groceries" finds the groceries bought at Walmart.
+fn search_counts(name: &str, item: &ScheduledItem, search: &str) -> Option<Cents> {
+    let search = search.to_lowercase();
+    let words: Vec<&str> = search.split_whitespace().collect();
+    if words.is_empty() {
+        return Some(item.delta);
+    }
+    let whole = name.to_lowercase();
+    rules::search_amount(name, item, |part| {
+        let part = part.to_lowercase();
+        words.iter().any(|w| part.contains(w)) && words.iter().all(|w| part.contains(w) || whole.contains(w))
+    })
+}
+
 /// "Check with bank", as on the desktop: what the bank should show, and what may explain a
 /// difference. What is typed is never saved.
 fn bank(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Value, String> {
@@ -248,9 +268,7 @@ fn transactions(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<
         }
         for (t, key) in found {
             let name = plain(&t.item.label);
-            if !matches(name, search) {
-                continue;
-            }
+            let Some(counted) = search_counts(name, &t.item, search) else { continue };
             if req.account.as_ref().is_some_and(|id| *id != t.account_id) {
                 elsewhere += 1;
                 continue;
@@ -263,6 +281,8 @@ fn transactions(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<
                 amount: t.item.delta,
                 cleared: cleared.contains(key.as_str()),
                 early: rules::early_day(cfg, &key).map(|d| d.fmt_ymd()),
+                split: rules::split_note(t.item.delta, &t.item.parts),
+                counted,
                 key,
             });
         }
@@ -319,6 +339,10 @@ fn check(cfg: &FinanceConfig, item: &OneOffItem) -> Result<(), String> {
     if item.amount.abs() > 99_999_999_999 {
         return Err("That amount is too large.".to_string());
     }
+    let over = rules::not_split(item.amount, &item.parts);
+    if over < 0 {
+        return Err(format!("The parts are {} more than the amount.", fmt_dollars(over.saturating_abs())));
+    }
     CivilDate::parse_ymd(&item.date).map_err(|_| "Choose a date.".to_string())?;
     if !cfg.accounts.iter().any(|a| a.id == item.account_id) {
         return Err("That account isn't in your data any more.".to_string());
@@ -329,6 +353,11 @@ fn check(cfg: &FinanceConfig, item: &OneOffItem) -> Result<(), String> {
 fn tidy(item: &OneOffItem) -> OneOffItem {
     let mut item = item.clone();
     item.name = item.name.trim().to_string();
+    item.parts.retain(|p| !p.is_blank());
+    for p in &mut item.parts {
+        p.name = p.name.trim().to_string();
+        p.amount = p.amount.saturating_abs();
+    }
     if item.name.is_empty() {
         item.name = if item.amount > 0 { "Deposit" } else { "Withdrawal" }.to_string();
     }
@@ -998,12 +1027,14 @@ fn one_offs(req: &Request, cfg: &FinanceConfig) -> Value {
             nth_key(&k, *n - 1)
         });
         if req.account.as_ref().is_some_and(|id| *id != item.account_id)
-            || !matches(&item.name, search)
+            || !(matches(&item.name, search)
+                || item.parts.iter().any(|p| matches(&format!("{} {}", item.name, p.name), search)))
         {
             continue;
         }
         rows.push(json!({
             "item": item,
+            "split": rules::split_note(item.amount, &item.parts),
             "account": account_name(cfg, &item.account_id),
             "cleared": key.is_some_and(|k| cfg.cleared_transactions.contains(&k)),
             "date": CivilDate::parse_ymd(&item.date).ok().map(|d| d.fmt_ymd()),
@@ -1147,7 +1178,7 @@ mod tests {
     use super::*;
 
     fn one(name: &str, amount: Cents, date: &str) -> OneOffItem {
-        OneOffItem { account_id: "main".into(), name: name.into(), amount, date: date.into() }
+        OneOffItem { account_id: "main".into(), name: name.into(), amount, date: date.into(), parts: Vec::new() }
     }
 
     /// A file with these one-offs, the ones marked true cleared.
@@ -1648,5 +1679,69 @@ mod tests {
         assert_eq!((w["cleared_early"].clone(), w["cleared_transactions"].as_array().unwrap().len()), (Value::Null, 1));
         let w = file_of(&act(&v.to_string(), json!({"do": "delete", "old": item("Refund", "2026-12-20")})).unwrap());
         assert_eq!((w["cleared_early"].clone(), w["cleared_transactions"].clone()), (Value::Null, json!([])));
+    }
+
+    /// Walmart -$100.00, with $62.10 of groceries and $25.40 of household things.
+    fn walmart() -> OneOffItem {
+        let part = |name: &str, amount| rules::SplitPart { name: name.into(), amount };
+        OneOffItem { parts: vec![part("Groceries", 6_210), part("Household", 2_540)], ..one("Walmart", -10_000, "2026-12-14") }
+    }
+
+    fn parts(text: &str) -> Value {
+        serde_json::from_str::<Value>(text).unwrap()["one_off_items"][0]["parts"].clone()
+    }
+
+    #[test]
+    fn saving_on_the_phone_keeps_the_parts() {
+        let w = walmart();
+        let want = json!([{"name": "Groceries", "amount": 6210}, {"name": "Household", "amount": 2540}]);
+        let text = file(&[(w.clone(), false), (one("Gas", -3_850, "2026-12-14"), false)]);
+        let save = |change: Value| ask("change", &text, json!([change]))["result"]["text"].as_str().unwrap().to_string();
+        let key = "2026-12-14|main|[One-Off Withdrawal] Walmart|-10000";
+        for (what, change) in [
+            ("ticking it", json!({"do": "mark", "key": key, "on": true})),
+            ("deleting another", json!({"do": "delete", "old": one("Gas", -3_850, "2026-12-14")})),
+            ("adding an account", json!({"do": "addaccount", "name": "X", "starting_balance": 0})),
+            ("changing its date", json!({"do": "edit", "old": w, "item": OneOffItem { date: "2026-12-13".into(), ..walmart() }})),
+        ] {
+            assert_eq!(parts(&save(change)), want, "{what}");
+            println!("{what:<18}: the parts are still there");
+        }
+        // Blank lines go, signs and spaces too, and taking every part out leaves an ordinary one-off.
+        let messy = json!([{"name": " Toys ", "amount": -500}, {"name": " ", "amount": 0}]);
+        let edit = |parts: Value| json!({"do": "edit", "old": w, "item": {"account_id": "main", "name": "Walmart", "amount": -10_000, "date": "2026-12-14", "parts": parts}});
+        assert_eq!(parts(&save(edit(messy))), json!([{"name": "Toys", "amount": 500}]));
+        assert_eq!(parts(&save(edit(json!([])))), Value::Null);
+        let over = ask("change", &text, json!([edit(json!([{"name": "TV", "amount": 10_500}]))]));
+        println!("Parts too big     : {}", over["error"]);
+        assert_eq!(over["error"], "The parts are $5.00 more than the amount.");
+    }
+
+    #[test]
+    fn changing_the_parts_keeps_the_tick() {
+        let text = file(&[(walmart(), true)]);
+        let new = OneOffItem { parts: walmart().parts[..1].to_vec(), ..walmart() };
+        assert_eq!(after(&text, json!([{"do": "edit", "old": walmart(), "item": new}])), [row("Walmart", -10_000, true)]);
+    }
+
+    #[test]
+    fn a_search_counts_only_the_matching_part() {
+        let text = file(&[(walmart(), false), (one("Farm stand groceries", -2_000, "2026-12-14"), false)]);
+        for (search, want) in [
+            ("", vec![-10_000, -2_000]),
+            ("groceries", vec![-6_210, -2_000]),
+            ("house", vec![-2_540]),
+            ("walmart", vec![-10_000]),
+            ("walmart groceries", vec![-6_210]),
+            ("groceries household", vec![]),
+        ] {
+            let r: Value = serde_json::from_str(&run(&json!({"op": "transactions", "text": text, "today": "2026-12-15", "search": search}).to_string())).unwrap();
+            let got: Vec<i64> = r["result"]["rows"].as_array().unwrap().iter().filter(|r| r["date"] == "2026-12-14").map(|r| r["counted"].as_i64().unwrap()).collect();
+            println!("Search {search:<22?} counts {got:?} cents");
+            assert_eq!(got, want);
+        }
+        let r: Value = serde_json::from_str(&run(&json!({"op": "oneoffs", "text": text, "today": "2026-12-15", "search": "household"}).to_string())).unwrap();
+        assert_eq!(r["result"]["rows"][0]["split"], "Groceries $62.10, Household $25.40, Not split $12.50");
+        assert_eq!(r["result"]["rows"].as_array().unwrap().len(), 1);
     }
 }
