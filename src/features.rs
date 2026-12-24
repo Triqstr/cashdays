@@ -21,7 +21,7 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[UPDATES, BANK_CHECK, TICK_TRANSFERS];
+pub const NEW_FEATURES: &[Feature] = &[UPDATES, BANK_CHECK, TICK_TRANSFERS, END_OF_CLEARED, SPLIT];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
@@ -52,6 +52,15 @@ const ONE_OFF_TODAY: Feature = Feature {
            used for that one entry, and then the box goes back to today.",
 };
 
+const SPLIT: Feature = Feature {
+    name: "Split one purchase",
+    place: "Agenda > One-Off Deposits & Withdrawals",
+    text: "One trip to the store can cover groceries, household things and more. Click Split on the \
+           one-off and give each part a name and an amount. It stays one payment with one tick, as \
+           at your bank, and what you don't split is worked out for you. Search Transactions for a \
+           part's name and only that part is added up.",
+};
+
 const BANK_CHECK: Feature = Feature {
     name: "Check with bank",
     place: "Transactions",
@@ -67,6 +76,13 @@ const TICK_TRANSFERS: Feature = Feature {
     text: "Transfers are listed on Transactions with a tick box for each of the two accounts, \
            because each one shows up separately at the bank. A transfer counts on its date whether \
            it is ticked or not. Tick it early and it counts from that day, in both accounts.",
+};
+
+const END_OF_CLEARED: Feature = Feature {
+    name: "End of Cleared",
+    place: "Transactions",
+    text: "A button beside Hide cleared that scrolls to the latest cleared transaction, so you can pick \
+           up where you left off in a long list. It is gray when no cleared transaction is showing.",
 };
 
 const UPDATES: Feature = Feature {
@@ -383,6 +399,7 @@ pub const SECTIONS: &[Section] = &[
                        separately.",
             },
             MARKS_FOLLOW,
+            END_OF_CLEARED,
             Feature {
                 name: "Hide cleared",
                 place: "Transactions",
@@ -430,6 +447,7 @@ pub const SECTIONS: &[Section] = &[
             NEWEST_FIRST,
             ONE_OFF_DIRECTION,
             ONE_OFF_TODAY,
+            SPLIT,
             DELETE_ALL,
             Feature {
                 name: "Income rules",

@@ -338,6 +338,7 @@ mod tests {
                 name: "Refund".into(),
                 amount: 2_000,
                 date: "2026-12-12".into(),
+                parts: Vec::new(),
             });
         }
         let bal = |cfg: &FinanceConfig| {
@@ -418,6 +419,7 @@ mod tests {
             name: "Repair".into(),
             amount: -20_000,
             date: "2026-12-02".into(),
+            parts: Vec::new(),
         });
         let rows = project_total_balances(&cfg, d(2026, 12, 1), d(2026, 12, 1), 2).unwrap();
         assert_eq!(rows[0].total_balance, 5_000);
@@ -653,6 +655,7 @@ mod tests {
     fn the_lowest_balance_is_from_today_to_the_end_of_this_month() {
         let one = |name: &str, amount: Cents, date: &str| OneOffItem {
             account_id: "main".into(), name: name.into(), amount, date: date.into(),
+            parts: Vec::new(),
         };
         let mut cfg = empty_cfg(&[("main", 100_000), ("savings", 50_000)]);
         cfg.anchor_date = Some("2026-12-01".into());

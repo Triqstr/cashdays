@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::CivilDate;
-use crate::money::{legacy_dollars_to_cents, Cents};
+use crate::money::{fmt_dollars, legacy_dollars_to_cents, Cents};
 
 /// Config file format version. 1 = old (amounts were decimal dollars as floats),
 /// 2 = amounts are whole cents stored as integers.
@@ -468,12 +468,76 @@ pub struct OneOffItem {
     pub name: String,
     pub amount: Cents,
     pub date: String,
+    /// What the money was for, when one purchase covers several things. Only for showing and
+    /// searching: balances, clear keys and the bank check use `amount`. Left out of the file
+    /// while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<SplitPart>,
+}
+
+/// One part of a split one-off. The amount has no sign: the one-off itself is the deposit or
+/// the withdrawal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitPart {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub amount: Cents,
+}
+
+impl SplitPart {
+    /// Added, but nothing typed in it yet.
+    pub fn is_blank(&self) -> bool {
+        self.name.trim().is_empty() && self.amount == 0
+    }
+}
+
+/// What is left of an amount after its parts. Below zero when the parts come to more.
+pub fn not_split(amount: Cents, parts: &[SplitPart]) -> Cents {
+    parts.iter().fold(amount.saturating_abs(), |left, p| left.saturating_sub(p.amount.saturating_abs()))
+}
+
+/// The parts in one line: "Groceries $62.10, Household $25.40, Not split $12.50". None when
+/// the item isn't split.
+pub fn split_note(amount: Cents, parts: &[SplitPart]) -> Option<String> {
+    let mut out: Vec<String> = parts
+        .iter()
+        .filter(|p| !p.is_blank())
+        .map(|p| {
+            let name = if p.name.trim().is_empty() { "No name" } else { p.name.trim() };
+            format!("{name} {}", fmt_dollars(p.amount.saturating_abs()))
+        })
+        .collect();
+    if out.is_empty() {
+        return None;
+    }
+    match not_split(amount, parts) {
+        0 => {}
+        left if left > 0 => out.push(format!("Not split {}", fmt_dollars(left))),
+        over => out.push(format!("{} too much", fmt_dollars(over.saturating_abs()))),
+    }
+    Some(out.join(", "))
+}
+
+/// How much of an item a search counts, with the item's own sign. When parts match, only they
+/// count, and never more than the item itself. Otherwise the item's name has to match, and
+/// then all of it counts. None when nothing matches. `hit` says whether a name matches.
+pub fn search_amount(name: &str, item: &ScheduledItem, hit: impl Fn(&str) -> bool) -> Option<Cents> {
+    let mut found = item.parts.iter().filter(|p| !p.is_blank() && hit(&p.name)).peekable();
+    if found.peek().is_some() {
+        let sum = found.fold(0, |sum: Cents, p| sum.saturating_add(p.amount.saturating_abs()));
+        let sum = sum.min(item.delta.saturating_abs());
+        return Some(if item.delta < 0 { -sum } else { sum });
+    }
+    hit(name).then_some(item.delta)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledItem {
     pub label: String,
     pub delta: Cents,
+    /// The parts of a split one-off. Empty for everything else.
+    pub parts: Vec<SplitPart>,
 }
 
 pub fn transaction_clear_key(date_ymd: &str, account_id: &str, label: &str, delta: Cents) -> String {
@@ -655,6 +719,7 @@ pub fn items_for_account_lenient(
             items.push(ScheduledItem {
                 label: format!("[Monthly Income] {}", r.name),
                 delta: r.amount.abs(),
+                parts: Vec::new(),
             });
         }
     }
@@ -669,6 +734,7 @@ pub fn items_for_account_lenient(
             items.push(ScheduledItem {
                 label: format!("[Semimonthly Income] {}", r.name),
                 delta: r.amount.abs(),
+                parts: Vec::new(),
             });
         }
     }
@@ -683,6 +749,7 @@ pub fn items_for_account_lenient(
             items.push(ScheduledItem {
                 label: format!("[Weekly Income] {}", r.name),
                 delta: r.amount.abs(),
+                parts: Vec::new(),
             });
         }
     }
@@ -700,6 +767,7 @@ pub fn items_for_account_lenient(
             items.push(ScheduledItem {
                 label: format!("[Social Security] {}", r.name),
                 delta: r.amount.abs(),
+                parts: Vec::new(),
             });
         }
     }
@@ -713,6 +781,7 @@ pub fn items_for_account_lenient(
             items.push(ScheduledItem {
                 label: format!("[Fixed Payment] {}", r.name),
                 delta: -r.amount.abs(),
+                parts: Vec::new(),
             });
         }
     }
@@ -726,6 +795,7 @@ pub fn items_for_account_lenient(
             items.push(ScheduledItem {
                 label: format!("[Yearly Payment] {}", r.name),
                 delta: -r.amount.abs(),
+                parts: Vec::new(),
             });
         }
     }
@@ -740,6 +810,7 @@ pub fn items_for_account_lenient(
             items.push(ScheduledItem {
                 label: format!("[Semiannual Payment] {}", r.name),
                 delta: -r.amount.abs(),
+                parts: Vec::new(),
             });
         }
     }
@@ -754,6 +825,7 @@ pub fn items_for_account_lenient(
             items.push(ScheduledItem {
                 label: format!("[Quarterly Payment] {}", r.name),
                 delta: -r.amount.abs(),
+                parts: Vec::new(),
             });
         }
     }
@@ -768,6 +840,7 @@ pub fn items_for_account_lenient(
             items.push(ScheduledItem {
                 label: format!("[Biweekly Income] {}", r.name),
                 delta: r.amount.abs(),
+                parts: Vec::new(),
             });
         }
     }
@@ -783,6 +856,7 @@ pub fn items_for_account_lenient(
             items.push(ScheduledItem {
                 label: format!("[Biweekly Payment] {}", r.name),
                 delta: -r.amount.abs(),
+                parts: Vec::new(),
             });
         }
     }
@@ -795,6 +869,7 @@ pub fn items_for_account_lenient(
             items.push(ScheduledItem {
                 label: format!("{tag} {}", item.name),
                 delta: item.amount,
+                parts: item.parts.clone(),
             });
         }
     }
@@ -1298,7 +1373,7 @@ fn keyed_transfers_on_date(cfg: &FinanceConfig, date: CivilDate) -> Vec<(TaggedI
             name => format!(": {name}"),
         };
         let mut row = |account_id: &str, label: String, delta, key| {
-            rows.push((TaggedItem { account_id: account_id.into(), item: ScheduledItem { label, delta } }, key));
+            rows.push((TaggedItem { account_id: account_id.into(), item: ScheduledItem { label, delta, parts: Vec::new() } }, key));
         };
         row(&t.from_account, format!("[Transfer] Transfer to {}{name}", account_name(cfg, &t.to_account)), -t.amount, out);
         row(&t.to_account, format!("[Transfer] Transfer from {}{name}", account_name(cfg, &t.from_account)), t.amount, into);
@@ -1591,6 +1666,7 @@ mod tests {
             name: "Gift".into(),
             amount: -5_000,
             date: "2026-12-20".into(),
+            parts: Vec::new(),
         });
         cfg.transfers.push(TransferRule {
             name: "t".into(),
@@ -1860,6 +1936,7 @@ mod tests {
         });
         cfg.one_off_items.push(OneOffItem {
             account_id: a(), name: "o".into(), amount: -1, date: "tomorrow".into(),
+            parts: Vec::new(),
         });
 
         let w = config_warnings(&cfg);
@@ -2036,6 +2113,7 @@ mod tests {
             name: "Test bill".into(),
             amount: -1200,
             date: "2026-12-20".into(),
+            parts: Vec::new(),
         });
         cfg.fixed_payments[0].account_id = "test".into();
         cfg.transfers.push(TransferRule {
@@ -2185,6 +2263,125 @@ mod tests {
             let w = config_warnings(&bad);
             assert!(w.len() == 1 && !w[0].rule_left_out && w[0].problem.contains("this skip is ignored"), "{w:?}");
             assert_eq!(on(&bad, due), 1, "{kind}: a bad skip date doesn't stop the bill");
+        }
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    fn part(name: &str, amount: Cents) -> SplitPart {
+        SplitPart { name: name.into(), amount }
+    }
+
+    /// One $100.00 trip to Walmart on Dec 5, from an account that starts at $1,000.
+    fn walmart(parts: Vec<SplitPart>) -> FinanceConfig {
+        let mut cfg = FinanceConfig { anchor_date: Some("2026-12-01".into()), ..Default::default() };
+        cfg.monthly_incomes.clear();
+        cfg.fixed_payments.clear();
+        cfg.biweekly_incomes.clear();
+        cfg.accounts[0].starting_balance = 100_000;
+        cfg.one_off_items = vec![OneOffItem {
+            account_id: "main".into(),
+            name: "Walmart".into(),
+            amount: -10_000,
+            date: "2026-12-05".into(),
+            parts,
+        }];
+        cfg
+    }
+
+    fn splits() -> Vec<(&'static str, Vec<SplitPart>)> {
+        vec![
+            ("not split", vec![]),
+            ("partly split", vec![part("Groceries", 6_210), part("Household", 2_540)]),
+            ("split too far", vec![part("Groceries", 6_210), part("Household", 9_000)]),
+        ]
+    }
+
+    #[test]
+    fn a_split_never_changes_balances_ticks_or_the_bank_check() {
+        let today = CivilDate::new(2026, 12, 7).unwrap();
+        let start = CivilDate::new(2026, 12, 1).unwrap();
+        let day = CivilDate::new(2026, 12, 5).unwrap();
+        for (what, parts) in splits() {
+            let mut cfg = walmart(parts);
+            let keys: Vec<String> = keyed_transactions_on_date(&cfg, day).into_iter().map(|(_, k)| k).collect();
+            assert_eq!(keys, ["2026-12-05|main|[One-Off Withdrawal] Walmart|-10000"]);
+            let rows = crate::ledger::project_account_balances(&cfg, &cfg.accounts[0], today, start, 10).unwrap();
+            assert_eq!(rows[4].notes, ["[One-Off Withdrawal] Walmart (-100.00)"]);
+            set_cleared(&mut cfg, &keys[0], true, today);
+            let bank = crate::bank::bank_check(&cfg, "main", today).unwrap();
+            println!("{what:<14}: 1 row to tick, balance {}, the bank should show {}", fmt_dollars(rows[10].ending_balance), fmt_dollars(bank.expected));
+            assert_eq!((rows[10].ending_balance, bank.expected), (90_000, 90_000));
+        }
+    }
+
+    #[test]
+    fn what_is_left_and_what_a_search_counts() {
+        let day = CivilDate::new(2026, 12, 5).unwrap();
+        let count = |cfg: &FinanceConfig, search: &str| {
+            let (item, _) = items_for_account_lenient(cfg, "main", day);
+            search_amount("Walmart", &item[0], |name| name.to_lowercase().contains(search))
+        };
+        for ((what, parts), (note, groceries, both)) in splits().into_iter().zip([
+            (None, None, None),
+            (Some("Groceries $62.10, Household $25.40, Not split $12.50"), Some(-6_210), Some(-8_750)),
+            (Some("Groceries $62.10, Household $90.00, $52.10 too much"), Some(-6_210), Some(-10_000)),
+        ]) {
+            let cfg = walmart(parts.clone());
+            let got = split_note(-10_000, &parts);
+            println!("{what:<14}: {}", got.as_deref().unwrap_or("(no second line)"));
+            assert_eq!(got.as_deref(), note);
+            assert_eq!(count(&cfg, "groceries"), groceries);
+            assert_eq!(count(&cfg, "o"), both, "two parts match: both, but never more than was paid");
+            assert_eq!(count(&cfg, "walmart"), Some(-10_000), "the store's name: all of it");
+            assert_eq!(count(&cfg, "dentist"), None);
+        }
+        let mut refund = walmart(vec![part("Groceries", 1_500)]);
+        refund.one_off_items[0].amount = 4_000;
+        assert_eq!(count(&refund, "groceries"), Some(1_500), "a deposit counts as a deposit");
+        // "Walmart groceries" with a groceries part: the part decides, not the name.
+        let item = ScheduledItem { label: String::new(), delta: -10_000, parts: vec![part("Groceries", 6_210)] };
+        assert_eq!(search_amount("Walmart groceries", &item, |n| n.to_lowercase().contains("groceries")), Some(-6_210));
+    }
+
+    #[test]
+    fn the_data_file_changes_only_when_something_is_split() {
+        let old = r#"{"version": 2, "accounts": [{"id": "main", "name": "Main", "starting_balance": 100000}],
+            "one_off_items": [{"account_id": "main", "name": "Walmart", "amount": -10000, "date": "2026-12-05"}]}"#;
+        let cfg = parse_config_text(old, "p").unwrap().cfg;
+        assert!(cfg.one_off_items[0].parts.is_empty());
+        let text = serde_json::to_string(&cfg).unwrap();
+        assert!(!text.contains("parts"));
+        println!("A file from before splits opens, and is saved without \"parts\"");
+
+        let cfg = walmart(vec![part("Groceries", 6_210)]);
+        let text = serde_json::to_string(&cfg).unwrap();
+        assert!(text.contains(r#""parts":[{"name":"Groceries","amount":6210}]"#));
+        assert_eq!(parse_config_text(&text, "p").unwrap().cfg, cfg);
+        println!("A split is saved and comes back the same");
+    }
+
+    #[test]
+    fn editing_the_parts_keeps_the_tick() {
+        let today = CivilDate::new(2026, 12, 7).unwrap();
+        // Two trips for the same amount on the same day: one ticked, then both.
+        for ticks in [1, 2] {
+            let mut cfg = walmart(vec![]);
+            let twin = cfg.one_off_items[0].clone();
+            cfg.one_off_items.push(twin);
+            let key = "2026-12-05|main|[One-Off Withdrawal] Walmart|-10000";
+            cfg.cleared_transactions = vec![key.to_string(), format!("{key}#2")][..ticks].to_vec();
+            let mut keeper = crate::marks::MarkKeeper::default();
+            for amount in [0, 6, 62, 6_210] {
+                let before = cfg.clone();
+                cfg.one_off_items[1].parts = vec![part("Groceries", amount)];
+                keeper.follow(&before, &mut cfg, today);
+                assert_eq!(cfg.cleared_transactions.len(), ticks);
+            }
+            println!("{ticks} of 2 ticked, parts typed in: still {} ticked", cfg.cleared_transactions.len());
         }
     }
 }

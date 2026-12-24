@@ -489,6 +489,7 @@ mod tests {
         let (mut cfg, mut keeper) = (home(), MarkKeeper::default());
         cfg.one_off_items.push(OneOffItem {
             account_id: "main".into(), name: "Check".into(), amount: 7_000, date: "2026-12-10".into(),
+            parts: Vec::new(),
         });
         cfg.cleared_transactions.push("2026-12-10|main|[One-Off Deposit] Check|7000".into());
         let was = balance(&cfg);

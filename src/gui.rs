@@ -8,11 +8,11 @@ use crate::ledger::{
 #[cfg(test)]
 use crate::rules::keyed_items_on_date_lenient;
 use crate::rules::{
-    account_name, all_items_on_date_lenient, config_warnings, items_for_account,
+    account_name, all_items_on_date_lenient, config_warnings, items_for_account, not_split,
     ss_wednesday_ordinal, transfers_on_date, AccountInfo, ConfigError, DAYS_AHEAD_MAX, FONT_SCALE_MAX, FONT_SCALE_MIN,
     BiweeklyIncomeRule, BiweeklyPaymentRule, FinanceConfig, FixedPaymentRule, MonthlyIncomeRule,
     OneOffItem, QuarterlyPaymentRule, SemiannualPaymentRule, SemimonthlyIncomeRule,
-    SocialSecurityRule, ThemeChoice, TransferRule, WeeklyIncomeRule, YearlyPaymentRule,
+    SocialSecurityRule, SplitPart, ThemeChoice, TransferRule, WeeklyIncomeRule, YearlyPaymentRule,
 };
 
 const DONATE_URL: &str = "https://ko-fi.com/futureflow";
@@ -303,6 +303,14 @@ fn tx_drag_scroll_step(y: f32, clip: egui::Rect, row_h: f32, dt: f32) -> f32 {
     }
 }
 
+/// What a Transactions row shows and counts when a one-off is split.
+struct TxSplit {
+    /// The parts in one line. None when it isn't split.
+    note: Option<String>,
+    /// What the totals add up: all of the amount, or only the parts a search found.
+    counted: Cents,
+}
+
 fn tx_cell(ui: &mut egui::Ui, text: egui::RichText, selected: bool) -> egui::Response {
     let text = if selected {
         text.background_color(pal::highlight())
@@ -436,8 +444,12 @@ pub struct FinanceGuiApp {
     multi_content_w: f32,
     /// Transactions tab: hide rows already marked cleared.
     tx_hide_cleared: bool,
+    /// Transactions tab: the list has a cleared row, so "End of Cleared" can be clicked.
+    tx_has_cleared: bool,
     /// Transactions tab: text typed into the description search box.
     tx_search: String,
+    /// Agenda: the one-off whose parts are open for editing.
+    split_open: Option<usize>,
     /// The Transactions tab was opened by clicking a day on the Perpetual Calendar.
     tx_from_calendar: bool,
     /// "Check with bank" is open on the Transactions tab.
@@ -679,7 +691,9 @@ impl FinanceGuiApp {
             multi_scroll_x: 0.0,
             multi_content_w: 0.0,
             tx_hide_cleared: false,
+            tx_has_cleared: false,
             tx_search: String::new(),
+            split_open: None,
             tx_from_calendar: false,
             bank: None,
             tx_keep_visible: std::collections::HashSet::new(),
@@ -991,6 +1005,10 @@ impl FinanceGuiApp {
         let loaded = loaded.map_err(|e| e.to_string());
         match loaded {
             Ok(cfg) => {
+                // Keep the parts open only if the same one-off is still in that place.
+                self.split_open = self
+                    .split_open
+                    .filter(|&i| self.cfg.one_off_items.get(i) == cfg.one_off_items.get(i));
                 self.cfg = cfg;
                 self.disk_stamp = stamp;
                 self.saved_cfg = self.cfg.clone();
@@ -1936,7 +1954,7 @@ impl FinanceGuiApp {
 
     /// Rows for the Transactions tab from `start` through `span` days later, after the
     /// account filter, search box and "Hide cleared" are applied:
-    /// (date, account name, account id, label, amount, clear key).
+    /// (date, account name, account id, label, amount, clear key, split).
     ///
     /// Also counts the rows that only the account filter leaves out, which are the ones
     /// choosing "All accounts" would add.
@@ -1944,24 +1962,27 @@ impl FinanceGuiApp {
         &self,
         start: CivilDate,
         span: i64,
-    ) -> (Vec<(CivilDate, String, String, String, Cents, String)>, usize) {
+    ) -> (Vec<(CivilDate, String, String, String, Cents, String, TxSplit)>, usize) {
         let cleared_set: std::collections::HashSet<&String> =
             self.cfg.cleared_transactions.iter().collect();
         let search_q = self.tx_search.trim().to_lowercase();
-        // (date, account name, account id, label, amount, clear key)
-        let mut tx_list: Vec<(CivilDate, String, String, String, Cents, String)> = Vec::new();
+        // (date, account name, account id, label, amount, clear key, split)
+        let mut tx_list: Vec<(CivilDate, String, String, String, Cents, String, TxSplit)> = Vec::new();
         let mut elsewhere = 0;
         for offset in 0..=span {
             let d = start.add_days(offset);
             {
                 for (tagged, key) in crate::rules::keyed_transactions_on_date(&self.cfg, d) {
+                    let mut counted = tagged.item.delta;
                     if !search_q.is_empty() {
                         let desc = match tagged.item.label.find("] ") {
                             Some(pos) => &tagged.item.label[pos + 2..],
                             None => &tagged.item.label[..],
                         };
-                        if !desc.to_lowercase().contains(&search_q) {
-                            continue;
+                        let hit = |name: &str| name.to_lowercase().contains(&search_q);
+                        match crate::rules::search_amount(desc, &tagged.item, hit) {
+                            Some(amount) => counted = amount,
+                            None => continue,
                         }
                     }
                     if self.tx_hide_cleared
@@ -1977,6 +1998,10 @@ impl FinanceGuiApp {
                         }
                     }
                     let acc_name = account_name(&self.cfg, &tagged.account_id).to_string();
+                    let split = TxSplit {
+                        note: crate::rules::split_note(tagged.item.delta, &tagged.item.parts),
+                        counted,
+                    };
                     tx_list.push((
                         d,
                         acc_name,
@@ -1984,6 +2009,7 @@ impl FinanceGuiApp {
                         tagged.item.label,
                         tagged.item.delta,
                         key,
+                        split,
                     ));
                 }
             }
@@ -2198,6 +2224,7 @@ impl FinanceGuiApp {
         // ── Range + filter row ──
         let today = self.today;
         let days_ahead = self.cfg.days_ahead;
+        let mut to_end_of_cleared = false;
         ui.horizontal_wrapped(|ui| {
             ui.label("From:");
             ui.add_boxed(
@@ -2270,6 +2297,15 @@ impl FinanceGuiApp {
                 self.tx_hide_cleared = hide;
                 self.tx_keep_visible.clear();
             }
+            to_end_of_cleared = ui
+                .add_enabled(self.tx_has_cleared, egui::Button::new("End of Cleared"))
+                .on_hover_text("Scroll to the latest cleared transaction in this list")
+                .on_disabled_hover_text(if self.tx_hide_cleared {
+                    "Cleared transactions are hidden. Untick \"Hide cleared\" to use this."
+                } else {
+                    "Nothing in this list is cleared. An earlier From date, or All, may show some."
+                })
+                .clicked();
             if range_bad {
                 ui.colored_label(
                     pal::red(),
@@ -2283,16 +2319,26 @@ impl FinanceGuiApp {
 
         let search_q = self.tx_search.trim().to_lowercase();
         let (tx_list, elsewhere) = self.transaction_rows(start, span);
+        // The cleared row furthest down the list, for "End of Cleared".
+        let last_cleared = {
+            let cleared: std::collections::HashSet<&String> = self.cfg.cleared_transactions.iter().collect();
+            tx_list.iter().rposition(|row| cleared.contains(&row.5))
+        };
+        if self.tx_has_cleared != last_cleared.is_some() {
+            // The button is above the list, so it turns gray or back on the next frame.
+            self.tx_has_cleared = last_cleared.is_some();
+            ui.ctx().request_repaint();
+        }
 
         // ── Search totals: withdrawals, deposits and net of every matching row ──
         if !search_q.is_empty() {
             let mut match_dep: Cents = 0;
             let mut match_wd: Cents = 0;
-            for (_, _, _, _, delta, _) in &tx_list {
-                if *delta >= 0 {
-                    match_dep += *delta;
+            for (_, _, _, _, _, _, split) in &tx_list {
+                if split.counted >= 0 {
+                    match_dep += split.counted;
                 } else {
-                    match_wd += *delta;
+                    match_wd += split.counted;
                 }
             }
             let match_net = match_dep + match_wd;
@@ -2342,13 +2388,13 @@ impl FinanceGuiApp {
         let mut sel_count = 0usize;
         let mut sel_income: Cents = 0;
         let mut sel_expense: Cents = 0;
-        for (_date, _acct, _account_id, _label, delta, key) in &tx_list {
+        for (_date, _acct, _account_id, _label, _delta, key, split) in &tx_list {
             if self.tx_selected.contains(key) {
                 sel_count += 1;
-                if *delta >= 0 {
-                    sel_income += *delta;
+                if split.counted >= 0 {
+                    sel_income += split.counted;
                 } else {
-                    sel_expense += *delta;
+                    sel_expense += split.counted;
                 }
             }
         }
@@ -2393,8 +2439,15 @@ impl FinanceGuiApp {
 
         // Header is part of the table but stays fixed; only the body scrolls.
         let row_h = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body)) + 6.0;
+        // The parts of a split one-off go on a second line.
+        let split_row_h = row_h + ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y;
         let tx_empty = tx_list.is_empty();
-        egui_extras::TableBuilder::new(ui)
+        let mut table = egui_extras::TableBuilder::new(ui);
+        if let Some(row) = last_cleared.filter(|_| to_end_of_cleared) {
+            // In the middle, so what comes after it can be seen too.
+            table = table.scroll_to_row(row, Some(egui::Align::Center));
+        }
+        table
             .striped(true)
             .column(egui_extras::Column::auto().at_least(60.0))
             .column(egui_extras::Column::auto().at_least(90.0))
@@ -2427,7 +2480,7 @@ impl FinanceGuiApp {
                     });
                 }
 
-                for (idx, (date, acct, _account_id, label, delta, key)) in
+                for (idx, (date, acct, _account_id, label, delta, key, split)) in
                     tx_list.into_iter().enumerate()
                 {
                     let date_str = date.fmt_ymd();
@@ -2439,7 +2492,8 @@ impl FinanceGuiApp {
                     let mut r_desc: Option<egui::Response> = None;
                     let mut r_amt: Option<egui::Response> = None;
 
-                    body.row(row_h, |mut row| {
+                    let height = if split.note.is_some() { split_row_h } else { row_h };
+                    body.row(height, |mut row| {
                         row.col(|ui| {
                             ui.push_id(("tx_clear", idx, &key), |ui| {
                                 if ui.checkbox_boxed(&mut is_cleared, "").changed() {
@@ -2480,14 +2534,23 @@ impl FinanceGuiApp {
                                     day.fmt_ymd()
                                 ));
                             }
-                            r_desc = Some(tx_cell(ui, desc, is_sel));
+                            r_desc = Some(match &split.note {
+                                None => tx_cell(ui, desc, is_sel),
+                                Some(note) => {
+                                    ui.vertical(|ui| {
+                                        let name = tx_cell(ui, desc, is_sel);
+                                        let parts = egui::RichText::new(note).small();
+                                        // The whole line on hover, when the column is too narrow.
+                                        name | tx_cell(ui, parts, is_sel).on_hover_text(note)
+                                    })
+                                    .inner
+                                }
+                            });
                         });
                         row.col(|ui| {
-                            let amount_str = if delta >= 0 {
-                                format!("+{}", fmt_dollars(delta))
-                            } else {
-                                format!("-{}", fmt_dollars(delta.abs()))
-                            };
+                            // When a search finds only a part, that part, and the total under it.
+                            let sign = if delta >= 0 { "+" } else { "-" };
+                            let amount_str = format!("{sign}{}", fmt_dollars(split.counted.abs()));
                             let color = if is_cleared {
                                 pal::muted()
                             } else if delta >= 0 {
@@ -2495,11 +2558,14 @@ impl FinanceGuiApp {
                             } else {
                                 pal::red()
                             };
-                            r_amt = Some(tx_cell(
-                                ui,
-                                egui::RichText::new(amount_str).color(color),
-                                is_sel,
-                            ));
+                            let amount = egui::RichText::new(amount_str).color(color);
+                            r_amt = Some(if split.counted == delta {
+                                tx_cell(ui, amount, is_sel)
+                            } else {
+                                let total = format!("of {}", fmt_dollars(delta.abs()));
+                                let total = egui::RichText::new(total).color(color).small();
+                                ui.vertical(|ui| tx_cell(ui, amount, is_sel) | tx_cell(ui, total, is_sel)).inner
+                            });
                         });
                     });
 
@@ -3963,6 +4029,7 @@ impl FinanceGuiApp {
                                 name,
                                 amount: self.new_oneoff_amount.abs(),
                                 date: d,
+                                parts: Vec::new(),
                             });
                             self.new_oneoff_date = self.today.fmt_ymd();
                             self.save_config();
@@ -3986,6 +4053,7 @@ impl FinanceGuiApp {
                                 name,
                                 amount: -self.new_oneoff_amount.abs(),
                                 date: d,
+                                parts: Vec::new(),
                             });
                             self.new_oneoff_date = self.today.fmt_ymd();
                             self.save_config();
@@ -4008,16 +4076,23 @@ impl FinanceGuiApp {
                             );
                             ui.text_boxed(&mut item.name);
                             Self::oneoff_amount_box(ui, &mut item.amount);
+                            Self::split_button(ui, idx, item, &mut self.split_open);
                             ui.label("Date:");
-                            ui.text_boxed(&mut item.date);
+                            // Just wide enough for a date, so the whole row fits in the window.
+                            let width = ui.text_style_height(&egui::TextStyle::Body) * 5.5;
+                            ui.add_boxed(egui::TextEdit::singleline(&mut item.date).desired_width(width));
                             Self::date_note(ui, &item.date, true);
                             if ui.button("Remove").clicked() {
                                 remove_idx = Some(idx);
                             }
                         });
+                        if self.split_open == Some(idx) {
+                            Self::split_editor(ui, item);
+                        }
                     });
                 }
                 if let Some(idx) = remove_idx {
+                    self.split_open = None;
                     self.cfg.one_off_items.remove(idx);
                     self.save_config();
                 }
@@ -5444,6 +5519,77 @@ impl FinanceGuiApp {
         }
     }
 
+    /// "Split", or "Split (2)" for a one-off with two parts. Opens and closes the parts below it,
+    /// one one-off at a time. Red text beside it when the parts come to more than the total.
+    fn split_button(ui: &mut egui::Ui, idx: usize, item: &mut OneOffItem, open: &mut Option<usize>) {
+        let is_open = *open == Some(idx);
+        if !is_open && item.parts.iter().any(SplitPart::is_blank) {
+            // Left over from an empty line that was never filled in.
+            item.parts.retain(|p| !p.is_blank());
+        }
+        let n = item.parts.iter().filter(|p| !p.is_blank()).count();
+        let text = if n == 0 { "Split".to_string() } else { format!("Split ({n})") };
+        let button = ui
+            .add(egui::Button::new(text).selected(is_open))
+            .on_hover_text("Say what this was for, when it covers several things. It stays one payment.");
+        if button.clicked() {
+            *open = (!is_open).then_some(idx);
+            if !is_open && item.parts.is_empty() {
+                item.parts.push(SplitPart::default());
+            }
+        }
+        let left = not_split(item.amount, &item.parts);
+        if left < 0 && !is_open {
+            ui.colored_label(pal::red(), format!("Parts are {} too much", fmt_dollars(left.abs())));
+        }
+    }
+
+    /// The parts of one one-off, and what is left of its amount.
+    fn split_editor(ui: &mut egui::Ui, item: &mut OneOffItem) {
+        ui.indent("split_parts", |ui| {
+            let mut remove = None;
+            for (i, part) in item.parts.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Part:");
+                        ui.add_boxed(
+                            egui::TextEdit::singleline(&mut part.name)
+                                .hint_text("Groceries, Household...")
+                                .desired_width(200.0),
+                        );
+                        ui.add_boxed(
+                            egui::DragValue::new(&mut part.amount)
+                                .speed(100.0)
+                                .range(0..=Cents::MAX)
+                                .custom_formatter(drag_fmt)
+                                .custom_parser(|text| drag_parse(text).map(f64::abs)),
+                        );
+                        if ui.button("x").on_hover_text("Take this part out").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                });
+            }
+            if let Some(i) = remove {
+                item.parts.remove(i);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("+ Part").clicked() {
+                    item.parts.push(SplitPart::default());
+                }
+                let total = fmt_dollars(item.amount.abs());
+                match not_split(item.amount, &item.parts) {
+                    0 => ui.label(format!("All of {total} is split")),
+                    left if left > 0 => ui.label(format!("Not split: {} of {total}", fmt_dollars(left))),
+                    over => ui.colored_label(
+                        pal::red(),
+                        format!("Parts are {} more than {total}", fmt_dollars(over.abs())),
+                    ),
+                };
+            });
+        });
+    }
+
     /// Shared account dropdown helper (mutates account_id in place, flips needs_save).
     fn account_dropdown(
         ui: &mut egui::Ui,
@@ -6244,6 +6390,7 @@ mod v017_tests {
             name: "Dentist".into(),
             amount: -8_000,
             date: "2026-12-16".into(),
+            parts: Vec::new(),
         });
         let ctx = quiet_ctx();
         let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
@@ -6312,6 +6459,7 @@ mod v017_tests {
             name: "Birthday money".into(),
             amount: 5_000,
             date: "2026-12-10".into(),
+            parts: Vec::new(),
         });
         let mut app = make_app(cfg);
         app.tab = Tab::Calendar;
@@ -6345,7 +6493,7 @@ mod v017_tests {
         // The Transactions tab itself, as drawn after the click.
         let texts = frame(&ctx, &mut app, vec![], FinanceGuiApp::draw_transactions_tab);
         let (rows, _) = app.transaction_rows(CivilDate::new(2026, 12, 10).unwrap(), 0);
-        for (d, acct, _, label, delta, _) in &rows {
+        for (d, acct, _, label, delta, _, _) in &rows {
             println!("  row: {}  {:<8} {:<28} {:>9}", d.fmt_ymd(), acct, clean_label(label), fmt_signed(*delta));
         }
         assert_eq!(rows.len(), 2, "one bill and one deposit");
@@ -6509,6 +6657,7 @@ mod v017_tests {
             name: long.into(),
             amount: -61_234,
             date: "2026-12-15".into(),
+            parts: Vec::new(),
         });
         // Many bills on one day, more than fit in a short window.
         for i in 0..40 {
@@ -6517,6 +6666,7 @@ mod v017_tests {
                 name: format!("Small bill {i}"),
                 amount: -100,
                 date: "2026-12-28".into(),
+                parts: Vec::new(),
             });
         }
         let mut app = make_app(cfg);
@@ -6639,6 +6789,7 @@ mod v017_tests {
             name: "Test bill".into(),
             amount: -1_200,
             date: "2026-12-20".into(),
+            parts: Vec::new(),
         });
         cfg.transfers.push(TransferRule {
             name: "Top up".into(),
@@ -6887,6 +7038,112 @@ mod v017_tests {
     }
 
     #[test]
+    fn end_of_cleared_scrolls_to_the_latest_cleared_transaction() {
+        // 120 one-off purchases, four a day, far more than fit in a 500-point-tall window.
+        let mut cfg = FinanceConfig::default();
+        cfg.one_off_items.clear();
+        cfg.monthly_incomes.clear();
+        cfg.biweekly_incomes.clear();
+        cfg.fixed_payments.clear();
+        for n in 0..120 {
+            cfg.one_off_items.push(OneOffItem {
+                account_id: "main".into(),
+                name: format!("Shop {n:03}"),
+                amount: -1_000,
+                date: format!("2026-12-{:02}", 1 + n / 4),
+                parts: Vec::new(),
+            });
+        }
+        let mut app = make_app(cfg);
+        app.tab = Tab::Transactions;
+        app.tx_from_buf = "2026-12-01".into();
+        app.tx_to_buf = "2026-12-31".into();
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let (w, h) = (W, 500.0);
+        let press_button = |app: &mut FinanceGuiApp| {
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                texts = frame_wh(&ctx, app, vec![], draw, w, h);
+            }
+            let pos = find(&texts, "End of Cleared").center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame_wh(&ctx, app, vec![egui::Event::PointerMoved(pos)], draw, w, h);
+            frame_wh(&ctx, app, vec![button(true)], draw, w, h);
+            frame_wh(&ctx, app, vec![button(false)], draw, w, h);
+            // The list glides there; give it a second.
+            for _ in 0..60 {
+                texts = frame_wh(&ctx, app, vec![], draw, w, h);
+            }
+            texts
+        };
+        // Fully inside the window, not only drawn just past its edge.
+        let on_screen = |texts: &[(String, egui::Rect)], name: &str| {
+            texts.iter().any(|(t, r)| t == name && r.min.y > 0.0 && r.max.y < h)
+        };
+        let shown = |texts: &[(String, egui::Rect)]| {
+            let v: Vec<String> = texts
+                .iter()
+                .filter(|(t, r)| t.starts_with("Shop ") && r.max.y < h)
+                .map(|(t, _)| t.clone())
+                .collect();
+            format!("{} to {}", v.first().unwrap(), v.last().unwrap())
+        };
+
+        // Nothing cleared: the button is gray and the list stays put.
+        let texts = press_button(&mut app);
+        println!("Nothing cleared, clicked: list shows {}", shown(&texts));
+        assert!(on_screen(&texts, "Shop 000"));
+
+        // Cleared out of order, with gaps: the one furthest down the list counts.
+        let (rows, _) = app.transaction_rows(CivilDate::new(2026, 12, 1).unwrap(), 30);
+        assert_eq!(rows.len(), 120);
+        let key = |name: &str| rows.iter().find(|r| r.3.ends_with(name)).unwrap().5.clone();
+        for name in ["Shop 070", "Shop 000", "Shop 001", "Shop 040"] {
+            app.cfg.cleared_transactions.push(key(name));
+        }
+        let texts = press_button(&mut app);
+        println!("Cleared 000, 001, 040 and 070, clicked: list shows {}", shown(&texts));
+        assert!(on_screen(&texts, "Shop 070"));
+        assert!(on_screen(&texts, "Shop 071"), "what comes next is in sight too");
+        assert!(!on_screen(&texts, "Shop 000"));
+
+        // It also goes back up.
+        app.cfg.cleared_transactions.retain(|k| *k != key("Shop 070") && *k != key("Shop 040"));
+        let texts = press_button(&mut app);
+        println!("Only 000 and 001 cleared, clicked: list shows {}", shown(&texts));
+        assert!(on_screen(&texts, "Shop 001"));
+
+        // The very last row.
+        app.cfg.cleared_transactions.push(key("Shop 119"));
+        let texts = press_button(&mut app);
+        println!("Last one cleared, clicked: list shows {}", shown(&texts));
+        assert!(on_screen(&texts, "Shop 119"));
+
+        // Hidden cleared rows can't be scrolled to: gray, and the list stays where it is.
+        app.tx_hide_cleared = true;
+        let texts = press_button(&mut app);
+        let was = shown(&texts);
+        let texts = press_button(&mut app);
+        println!("Hide cleared on, clicked: list stays at {}", shown(&texts));
+        assert_eq!(was, shown(&texts));
+
+        // It only scrolls: nothing is selected or changed, and nothing waits to be saved.
+        app.tx_hide_cleared = false;
+        app.needs_save = false;
+        let before = serde_json::to_string(&app.cfg).unwrap();
+        press_button(&mut app);
+        assert!(app.tx_selected.is_empty() && !app.needs_save);
+        assert_eq!(before, serde_json::to_string(&app.cfg).unwrap());
+        println!("Your data after clicking: unchanged");
+    }
+
+    #[test]
     fn drag_selecting_on_transactions_scrolls_and_sums_every_row() {
         // 60 one-off purchases, more than fit in a 500-point-tall window.
         let mut cfg = FinanceConfig::default();
@@ -6900,6 +7157,7 @@ mod v017_tests {
                 name: format!("Kids {n:02}"),
                 amount: -1_000,
                 date: format!("2026-12-{:02}", 1 + n / 2),
+                parts: Vec::new(),
             });
         }
         let mut app = make_app(cfg);
@@ -8007,7 +8265,7 @@ mod six_fixes_tests {
     const AGENDA: Draw = FinanceGuiApp::draw_rules_and_guides_tab;
 
     fn oneoff(name: &str, amount: Cents, date: &str) -> OneOffItem {
-        OneOffItem { account_id: "main".into(), name: name.into(), amount, date: date.into() }
+        OneOffItem { account_id: "main".into(), name: name.into(), amount, date: date.into(), parts: Vec::new() }
     }
 
     /// Main $1,000 and Savings $500 from Dec 1. Today is Dec 7.
@@ -9093,5 +9351,142 @@ mod outlined_box_tests {
             assert_eq!(fill, ctx.style().visuals.widgets.inactive.weak_bg_fill);
             assert!(fill.a() > 0);
         }
+    }
+}
+
+/// Tests for splitting one purchase into parts.
+#[cfg(test)]
+mod split_tests {
+    use super::v017_tests::{click, find, frame, has, make_app, quiet_ctx};
+    use super::*;
+
+    type Draw = fn(&mut FinanceGuiApp, &mut egui::Ui);
+    const AGENDA: Draw = FinanceGuiApp::draw_rules_and_guides_tab;
+    const TX: Draw = FinanceGuiApp::draw_transactions_tab;
+
+    fn part(name: &str, amount: Cents) -> SplitPart {
+        SplitPart { name: name.into(), amount }
+    }
+
+    /// Main $1,000 from Dec 1, a Walmart trip of $100.00 and a farm stand of $20.00. Today is Dec 7.
+    fn walmart(parts: Vec<SplitPart>) -> FinanceConfig {
+        let mut cfg = FinanceConfig::default();
+        cfg.monthly_incomes.clear();
+        cfg.fixed_payments.clear();
+        cfg.biweekly_incomes.clear();
+        cfg.transfers.clear();
+        cfg.anchor_date = Some("2026-12-01".into());
+        cfg.accounts[0].starting_balance = 100_000;
+        let item = |name: &str, amount, date: &str, parts| OneOffItem {
+            account_id: "main".into(), name: name.into(), amount, date: date.into(), parts,
+        };
+        cfg.one_off_items = vec![
+            item("Walmart", -10_000, "2026-12-05", parts),
+            item("Farm stand groceries", -2_000, "2026-12-06", Vec::new()),
+        ];
+        cfg
+    }
+
+    fn key(name: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key: name, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    /// Clicks a box and types in it, one letter at a time, over what was there.
+    fn type_in(ctx: &egui::Context, app: &mut FinanceGuiApp, pos: egui::Pos2, text: &str) {
+        click(ctx, app, pos, AGENDA);
+        frame(ctx, app, vec![], AGENDA);
+        frame(ctx, app, vec![key(egui::Key::A, egui::Modifiers::COMMAND)], AGENDA);
+        for c in text.chars() {
+            frame(ctx, app, vec![egui::Event::Text(c.to_string())], AGENDA);
+        }
+        frame(ctx, app, vec![key(egui::Key::Enter, egui::Modifiers::NONE)], AGENDA);
+        frame(ctx, app, vec![], AGENDA);
+    }
+
+    #[test]
+    fn a_purchase_is_split_in_agenda() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(walmart(Vec::new()));
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        click(&ctx, &mut app, find(&texts, "One-Off Deposits & Withdrawals").center(), AGENDA);
+        for _ in 0..30 {
+            frame(&ctx, &mut app, vec![], AGENDA);
+        }
+        // Newest first, so Walmart is the lower of the two.
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        let y = find(&texts, "$100.00").center().y;
+        let split = texts.iter().find(|(t, r)| t == "Split" && (r.center().y - y).abs() < 6.0).unwrap().1.center();
+        for name in ["Split", "Remove"] {
+            for (_, r) in texts.iter().filter(|(t, _)| t == name) {
+                assert!(r.max.x < 1100.0, "{name} is inside a window of the usual size");
+            }
+        }
+        click(&ctx, &mut app, split, AGENDA);
+
+        for (i, (name, amount, want)) in [
+            ("Groceries", "62.10", "Not split: $37.90 of $100.00"),
+            ("Household", "25.40", "Not split: $12.50 of $100.00"),
+            ("Toys", "12.50", "All of $100.00 is split"),
+            ("Socks", "5", "Parts are $5.00 more than $100.00"),
+        ].into_iter().enumerate() {
+            if i > 0 {
+                let texts = frame(&ctx, &mut app, vec![], AGENDA);
+                click(&ctx, &mut app, find(&texts, "+ Part").center(), AGENDA);
+            }
+            let texts = frame(&ctx, &mut app, vec![], AGENDA);
+            let label = texts.iter().filter(|(t, _)| t == "Part:").last().unwrap().1;
+            type_in(&ctx, &mut app, egui::pos2(label.max.x + 40.0, label.center().y), name);
+            let texts = frame(&ctx, &mut app, vec![], AGENDA);
+            let zero = texts.iter().find(|(t, r)| t == "$0.00" && (r.center().y - label.center().y).abs() < 6.0).unwrap().1;
+            type_in(&ctx, &mut app, zero.center(), amount);
+            let texts = frame(&ctx, &mut app, vec![], AGENDA);
+            println!("Typed {name:<10} {amount:>6} -> {want}");
+            assert!(has(&texts, want), "{texts:?}");
+        }
+        // Take the last one out again with its x.
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        let label = texts.iter().filter(|(t, _)| t == "Part:").last().unwrap().1;
+        let x = texts.iter().find(|(t, r)| t == "x" && (r.center().y - label.center().y).abs() < 6.0).unwrap().1.center();
+        click(&ctx, &mut app, x, AGENDA);
+        assert_eq!(app.cfg.one_off_items[0].parts, [part("Groceries", 6_210), part("Household", 2_540), part("Toys", 1_250)]);
+        assert_eq!(app.cfg.one_off_items[0].amount, -10_000, "the total is never changed by its parts");
+
+        // An empty line goes away when the parts are closed.
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        click(&ctx, &mut app, find(&texts, "+ Part").center(), AGENDA);
+        assert_eq!(app.cfg.one_off_items[0].parts.len(), 4);
+        click(&ctx, &mut app, split, AGENDA);
+        let texts = frame(&ctx, &mut app, vec![], AGENDA);
+        println!("Closed: the button says Split (3)");
+        assert!(has(&texts, "Split (3)") && !has(&texts, "+ Part"));
+        assert_eq!(app.cfg.one_off_items[0].parts.len(), 3);
+    }
+
+    #[test]
+    fn a_search_adds_up_only_the_matching_part() {
+        let ctx = quiet_ctx();
+        let mut app = make_app(walmart(vec![part("Groceries", 6_210), part("Household", 2_540)]));
+        for (search, amount, total) in [
+            ("", "-$100.00", None),
+            ("groceries", "-$62.10", Some("Withdrawals: -$82.10")),
+            ("household", "-$25.40", Some("Withdrawals: -$25.40")),
+            ("walmart", "-$100.00", Some("Withdrawals: -$100.00")),
+        ] {
+            app.tx_search = search.into();
+            frame(&ctx, &mut app, vec![], TX);
+            let texts = frame(&ctx, &mut app, vec![], TX);
+            println!("Search {search:<10?} -> Walmart shows {amount:<8} {}", total.unwrap_or("(no search total)"));
+            assert!(has(&texts, amount), "{texts:?}");
+            assert_eq!(has(&texts, "of $100.00"), amount != "-$100.00", "the total under it, when only a part counts");
+            assert!(has(&texts, "Groceries $62.10, Household $25.40, Not split $12.50"));
+            assert!(total.is_none_or(|t| has(&texts, t)), "{texts:?}");
+        }
+        // Clicking the row, on its second line too, adds up the same amount.
+        app.tx_search = "groceries".into();
+        let texts = frame(&ctx, &mut app, vec![], TX);
+        click(&ctx, &mut app, find(&texts, "Groceries $62.10, Household $25.40, Not split $12.50").center(), TX);
+        let texts = frame(&ctx, &mut app, vec![], TX);
+        println!("Clicked the row          -> Selected: 1, Expenses: -$62.10");
+        assert!(has(&texts, "Selected: 1") && has(&texts, "Expenses: -$62.10"), "{texts:?}");
     }
 }
