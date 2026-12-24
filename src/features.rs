@@ -21,7 +21,7 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[UPDATES, BANK_CHECK, TICK_TRANSFERS];
+pub const NEW_FEATURES: &[Feature] = &[UPDATES, BANK_CHECK, TICK_TRANSFERS, END_OF_CLEARED];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
@@ -67,6 +67,13 @@ const TICK_TRANSFERS: Feature = Feature {
     text: "Transfers are listed on Transactions with a tick box for each of the two accounts, \
            because each one shows up separately at the bank. A transfer counts on its date whether \
            it is ticked or not. Tick it early and it counts from that day, in both accounts.",
+};
+
+const END_OF_CLEARED: Feature = Feature {
+    name: "End of Cleared",
+    place: "Transactions",
+    text: "A button beside Hide cleared that scrolls to the latest cleared transaction, so you can pick \
+           up where you left off in a long list. It is gray when no cleared transaction is showing.",
 };
 
 const UPDATES: Feature = Feature {
@@ -383,6 +390,7 @@ pub const SECTIONS: &[Section] = &[
                        separately.",
             },
             MARKS_FOLLOW,
+            END_OF_CLEARED,
             Feature {
                 name: "Hide cleared",
                 place: "Transactions",

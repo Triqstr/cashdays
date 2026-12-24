@@ -436,6 +436,8 @@ pub struct FinanceGuiApp {
     multi_content_w: f32,
     /// Transactions tab: hide rows already marked cleared.
     tx_hide_cleared: bool,
+    /// Transactions tab: the list has a cleared row, so "End of Cleared" can be clicked.
+    tx_has_cleared: bool,
     /// Transactions tab: text typed into the description search box.
     tx_search: String,
     /// The Transactions tab was opened by clicking a day on the Perpetual Calendar.
@@ -679,6 +681,7 @@ impl FinanceGuiApp {
             multi_scroll_x: 0.0,
             multi_content_w: 0.0,
             tx_hide_cleared: false,
+            tx_has_cleared: false,
             tx_search: String::new(),
             tx_from_calendar: false,
             bank: None,
@@ -2198,6 +2201,7 @@ impl FinanceGuiApp {
         // ── Range + filter row ──
         let today = self.today;
         let days_ahead = self.cfg.days_ahead;
+        let mut to_end_of_cleared = false;
         ui.horizontal_wrapped(|ui| {
             ui.label("From:");
             ui.add_boxed(
@@ -2270,6 +2274,15 @@ impl FinanceGuiApp {
                 self.tx_hide_cleared = hide;
                 self.tx_keep_visible.clear();
             }
+            to_end_of_cleared = ui
+                .add_enabled(self.tx_has_cleared, egui::Button::new("End of Cleared"))
+                .on_hover_text("Scroll to the latest cleared transaction in this list")
+                .on_disabled_hover_text(if self.tx_hide_cleared {
+                    "Cleared transactions are hidden. Untick \"Hide cleared\" to use this."
+                } else {
+                    "Nothing in this list is cleared. An earlier From date, or All, may show some."
+                })
+                .clicked();
             if range_bad {
                 ui.colored_label(
                     pal::red(),
@@ -2283,6 +2296,16 @@ impl FinanceGuiApp {
 
         let search_q = self.tx_search.trim().to_lowercase();
         let (tx_list, elsewhere) = self.transaction_rows(start, span);
+        // The cleared row furthest down the list, for "End of Cleared".
+        let last_cleared = {
+            let cleared: std::collections::HashSet<&String> = self.cfg.cleared_transactions.iter().collect();
+            tx_list.iter().rposition(|row| cleared.contains(&row.5))
+        };
+        if self.tx_has_cleared != last_cleared.is_some() {
+            // The button is above the list, so it turns gray or back on the next frame.
+            self.tx_has_cleared = last_cleared.is_some();
+            ui.ctx().request_repaint();
+        }
 
         // ── Search totals: withdrawals, deposits and net of every matching row ──
         if !search_q.is_empty() {
@@ -2394,7 +2417,12 @@ impl FinanceGuiApp {
         // Header is part of the table but stays fixed; only the body scrolls.
         let row_h = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body)) + 6.0;
         let tx_empty = tx_list.is_empty();
-        egui_extras::TableBuilder::new(ui)
+        let mut table = egui_extras::TableBuilder::new(ui);
+        if let Some(row) = last_cleared.filter(|_| to_end_of_cleared) {
+            // In the middle, so what comes after it can be seen too.
+            table = table.scroll_to_row(row, Some(egui::Align::Center));
+        }
+        table
             .striped(true)
             .column(egui_extras::Column::auto().at_least(60.0))
             .column(egui_extras::Column::auto().at_least(90.0))
@@ -6884,6 +6912,111 @@ mod v017_tests {
             "faster closer to the edge"
         );
         assert!(tx_drag_scroll_step(5000.0, clip, row_h, dt).abs() <= 25.0 * row_h * dt + 0.01, "capped");
+    }
+
+    #[test]
+    fn end_of_cleared_scrolls_to_the_latest_cleared_transaction() {
+        // 120 one-off purchases, four a day, far more than fit in a 500-point-tall window.
+        let mut cfg = FinanceConfig::default();
+        cfg.one_off_items.clear();
+        cfg.monthly_incomes.clear();
+        cfg.biweekly_incomes.clear();
+        cfg.fixed_payments.clear();
+        for n in 0..120 {
+            cfg.one_off_items.push(OneOffItem {
+                account_id: "main".into(),
+                name: format!("Shop {n:03}"),
+                amount: -1_000,
+                date: format!("2026-12-{:02}", 1 + n / 4),
+            });
+        }
+        let mut app = make_app(cfg);
+        app.tab = Tab::Transactions;
+        app.tx_from_buf = "2026-12-01".into();
+        app.tx_to_buf = "2026-12-31".into();
+        let ctx = quiet_ctx();
+        let draw: fn(&mut FinanceGuiApp, &mut egui::Ui) = FinanceGuiApp::draw_tab;
+        let (w, h) = (W, 500.0);
+        let press_button = |app: &mut FinanceGuiApp| {
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                texts = frame_wh(&ctx, app, vec![], draw, w, h);
+            }
+            let pos = find(&texts, "End of Cleared").center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame_wh(&ctx, app, vec![egui::Event::PointerMoved(pos)], draw, w, h);
+            frame_wh(&ctx, app, vec![button(true)], draw, w, h);
+            frame_wh(&ctx, app, vec![button(false)], draw, w, h);
+            // The list glides there; give it a second.
+            for _ in 0..60 {
+                texts = frame_wh(&ctx, app, vec![], draw, w, h);
+            }
+            texts
+        };
+        // Fully inside the window, not only drawn just past its edge.
+        let on_screen = |texts: &[(String, egui::Rect)], name: &str| {
+            texts.iter().any(|(t, r)| t == name && r.min.y > 0.0 && r.max.y < h)
+        };
+        let shown = |texts: &[(String, egui::Rect)]| {
+            let v: Vec<String> = texts
+                .iter()
+                .filter(|(t, r)| t.starts_with("Shop ") && r.max.y < h)
+                .map(|(t, _)| t.clone())
+                .collect();
+            format!("{} to {}", v.first().unwrap(), v.last().unwrap())
+        };
+
+        // Nothing cleared: the button is gray and the list stays put.
+        let texts = press_button(&mut app);
+        println!("Nothing cleared, clicked: list shows {}", shown(&texts));
+        assert!(on_screen(&texts, "Shop 000"));
+
+        // Cleared out of order, with gaps: the one furthest down the list counts.
+        let (rows, _) = app.transaction_rows(CivilDate::new(2026, 12, 1).unwrap(), 30);
+        assert_eq!(rows.len(), 120);
+        let key = |name: &str| rows.iter().find(|r| r.3.ends_with(name)).unwrap().5.clone();
+        for name in ["Shop 070", "Shop 000", "Shop 001", "Shop 040"] {
+            app.cfg.cleared_transactions.push(key(name));
+        }
+        let texts = press_button(&mut app);
+        println!("Cleared 000, 001, 040 and 070, clicked: list shows {}", shown(&texts));
+        assert!(on_screen(&texts, "Shop 070"));
+        assert!(on_screen(&texts, "Shop 071"), "what comes next is in sight too");
+        assert!(!on_screen(&texts, "Shop 000"));
+
+        // It also goes back up.
+        app.cfg.cleared_transactions.retain(|k| *k != key("Shop 070") && *k != key("Shop 040"));
+        let texts = press_button(&mut app);
+        println!("Only 000 and 001 cleared, clicked: list shows {}", shown(&texts));
+        assert!(on_screen(&texts, "Shop 001"));
+
+        // The very last row.
+        app.cfg.cleared_transactions.push(key("Shop 119"));
+        let texts = press_button(&mut app);
+        println!("Last one cleared, clicked: list shows {}", shown(&texts));
+        assert!(on_screen(&texts, "Shop 119"));
+
+        // Hidden cleared rows can't be scrolled to: gray, and the list stays where it is.
+        app.tx_hide_cleared = true;
+        let texts = press_button(&mut app);
+        let was = shown(&texts);
+        let texts = press_button(&mut app);
+        println!("Hide cleared on, clicked: list stays at {}", shown(&texts));
+        assert_eq!(was, shown(&texts));
+
+        // It only scrolls: nothing is selected or changed, and nothing waits to be saved.
+        app.tx_hide_cleared = false;
+        app.needs_save = false;
+        let before = serde_json::to_string(&app.cfg).unwrap();
+        press_button(&mut app);
+        assert!(app.tx_selected.is_empty() && !app.needs_save);
+        assert_eq!(before, serde_json::to_string(&app.cfg).unwrap());
+        println!("Your data after clicking: unchanged");
     }
 
     #[test]
