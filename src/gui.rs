@@ -1540,23 +1540,40 @@ impl FinanceGuiApp {
     }
 
     /// The line above the list on Daily Balances: the lowest balance in what is left of this
-    /// month. Red when it is under "Warn below".
+    /// month, and beside it the balance on the last day of next month. Each is red when it is
+    /// under "Warn below".
     fn draw_lowest(&self, ui: &mut egui::Ui, account_id: Option<&str>) {
         let account = account_id.and_then(|id| self.cfg.accounts.iter().find(|a| a.id == id));
-        let Ok(Some((lowest, day))) =
-            crate::ledger::lowest_this_month(&self.cfg, account, self.today)
-        else {
-            return;
-        };
         let what = if account.is_some() { "balance" } else { "total" };
-        let when = if day == self.today { " (today)" } else { "" };
-        let text =
-            format!("Lowest {what} this month: {} on {}{when}", fmt_dollars(lowest), day.fmt_ymd());
-        if lowest < self.cfg.low_balance_threshold {
-            ui.colored_label(pal::red(), format!("⚠ {text}"));
-        } else {
-            ui.label(text);
+        let lowest = crate::ledger::lowest_this_month(&self.cfg, account, self.today);
+        let last = crate::ledger::last_next_month(&self.cfg, account, self.today);
+        let shown: Vec<(String, Cents, CivilDate)> = [
+            (format!("Lowest {what} this month"), lowest),
+            (format!("Last {what} next month"), last),
+        ]
+        .into_iter()
+        .filter_map(|(name, found)| found.ok().flatten().map(|(b, day)| (name, b, day)))
+        .collect();
+        if shown.is_empty() {
+            return;
         }
+        // In a narrow window the second one goes under the first.
+        ui.horizontal_wrapped(|ui| {
+            for (i, (name, balance, day)) in shown.into_iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(24.0);
+                }
+                let when = if day == self.today { " (today)" } else { "" };
+                let text = format!("{name}: {} on {}{when}", fmt_dollars(balance), day.fmt_ymd());
+                let text = if balance < self.cfg.low_balance_threshold {
+                    egui::RichText::new(format!("⚠ {text}")).color(pal::red())
+                } else {
+                    egui::RichText::new(text)
+                };
+                // Kept in one piece, instead of breaking in the middle.
+                ui.add(egui::Label::new(text).extend());
+            }
+        });
         ui.separator();
     }
 
@@ -5074,7 +5091,7 @@ impl FinanceGuiApp {
                 ui.label("• Weekly = every 7 days; Biweekly = every 14 days from start.");
                 ui.label("• Semiannual = every 6 months; Quarterly = every 3 months from start_month.");
                 ui.label("• Social Security: birth day 1–10: 2nd Wed, 11–20: 3rd Wed, 21–31: 4th Wed. Use \"Fixed day\" for SSI (1st) or pre-1997 (3rd).");
-                ui.label("• Daily Balances shows the lowest balance from today to the end of this month. It is red when it is under \"Warn below\" in Settings.");
+                ui.label("• Daily Balances shows the lowest balance from today to the end of this month, and beside it the balance on the last day of next month. Either one is red when it is under \"Warn below\" in Settings.");
                 ui.label("• Click a date in Daily Balances to highlight it and every row after.");
                 ui.label("• Click a day on the Perpetual Calendar to see that day's bills and deposits on the Transactions tab.");
                 ui.label("• Perpetual Calendar > Journal view lists each date with its bills; Show empty dates adds the empty days. Under each date, End of day is the balance of every account with something that day.");
@@ -8750,6 +8767,36 @@ mod six_fixes_tests {
             let (text, is_red) = line(cfg, all);
             println!("{what:<26} -> {text}{}", if is_red { "  [red]" } else { "" });
             assert_eq!((text.as_str(), is_red), (want, red));
+        }
+    }
+
+    #[test]
+    fn daily_balances_shows_the_last_balance_next_month_beside_the_lowest() {
+        // Today is Dec 7. $700 from Dec 20, $-100 on Jan 2, then pay on Jan 15.
+        let mut cfg = two_accounts();
+        cfg.one_off_items.push(oneoff("Tires", -30_000, "2026-12-20"));
+        cfg.one_off_items.push(oneoff("Roof", -80_000, "2027-01-02"));
+        let mut paid = cfg.clone();
+        paid.one_off_items.push(oneoff("Pay", 200_000, "2027-01-15"));
+        paid.one_off_items.push(oneoff("February", -1_000, "2027-02-01"));
+        let mut warn = paid.clone();
+        warn.low_balance_threshold = 80_000;
+        for (what, cfg, all, want) in [
+            ("Main", &paid, false, ["Lowest balance this month: $700.00 on 2026-12-20", "Last balance next month: $1900.00 on 2027-01-31"]),
+            ("All accounts", &paid, true, ["Lowest total this month: $1200.00 on 2026-12-20", "Last total next month: $2400.00 on 2027-01-31"]),
+            ("Warn below $800", &warn, false, ["⚠ Lowest balance this month: $700.00 on 2026-12-20", "Last balance next month: $1900.00 on 2027-01-31"]),
+            ("No pay in January", &cfg, false, ["Lowest balance this month: $700.00 on 2026-12-20", "⚠ Last balance next month: -$100.00 on 2027-01-31"]),
+        ] {
+            let mut app = make_app(cfg.clone());
+            if all {
+                app.balance_filter_account_id = None;
+            }
+            let texts = frame(&quiet_ctx(), &mut app, vec![], FinanceGuiApp::draw_balances_tab);
+            let line: Vec<_> = texts.into_iter().filter(|(t, _)| t.contains(" this month: ") || t.contains(" next month: ")).collect();
+            println!("{what:<18} -> {}", line.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join("   |   "));
+            assert_eq!(line.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), want);
+            assert!((line[0].1.min.y - line[1].1.min.y).abs() < 1.0, "on the same line: {line:?}");
+            assert!(line[0].1.max.x < line[1].1.min.x, "beside each other: {line:?}");
         }
     }
 
