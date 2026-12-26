@@ -21,7 +21,7 @@ pub struct Section {
 }
 
 /// New in `NEW_IN_VERSION`. Each of these is also listed in its section of `SECTIONS`.
-pub const NEW_FEATURES: &[Feature] = &[UPDATES, BANK_CHECK, TICK_TRANSFERS, END_OF_CLEARED, SPLIT];
+pub const NEW_FEATURES: &[Feature] = &[UPDATES, BANK_CHECK, TICK_TRANSFERS, END_OF_CLEARED, SPLIT, LAST_NEXT_MONTH];
 
 const FEATURES_TAB: Feature = Feature {
     name: "Features tab",
@@ -107,6 +107,14 @@ const LOWEST_MONTH: Feature = Feature {
     text: "A line above the list shows the lowest balance from today to the end of this month, \
            and the day it happens, for one account or all of them together. It is red when it is \
            under Warn below in Settings.",
+};
+
+const LAST_NEXT_MONTH: Feature = Feature {
+    name: "Last balance next month",
+    place: "Daily Balances",
+    text: "Beside the lowest balance this month is the balance on the last day of next month, so you \
+           can see where next month ends. It is for one account or all of them together, and red \
+           when it is under Warn below in Settings.",
 };
 
 const SKIP_ANY: Feature = Feature {
@@ -328,6 +336,7 @@ pub const SECTIONS: &[Section] = &[
                        balance this month, above the list, turns red too.",
             },
             LOWEST_MONTH,
+            LAST_NEXT_MONTH,
             NO_TAGS,
             Feature {
                 name: "Choose which days to show",

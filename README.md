@@ -8,7 +8,7 @@ It runs on Linux. It is free and open source.
 
 ## Features
 
-- **Daily Balances**: projected balance for every day from your anchor date, per account or all accounts together, with the lowest balance for the rest of this month, and balances below a level you choose shown in red.
+- **Daily Balances**: projected balance for every day from your anchor date, per account or all accounts together, with the lowest balance for the rest of this month, the balance at the end of next month, and balances below a level you choose shown in red.
 - **Scheduled items**: monthly, semimonthly, weekly, biweekly and Social Security income; fixed, yearly, quarterly, semiannual and biweekly payments; transfers between accounts; one-off deposits and withdrawals, which can be split into parts (groceries, household and so on).
 - **Effective dates and skips**: give a rule a From/To date for raises and rent increases, or skip one payment of any bill.
 - **Perpetual Calendar**: a month view of everything scheduled.
