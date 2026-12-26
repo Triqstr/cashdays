@@ -1107,9 +1107,12 @@ fn balances(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Valu
 
     // From today to the end of this month, as on the desktop.
     let account = req.account.as_ref().and_then(|id| cfg.accounts.iter().find(|a| a.id == *id));
-    let lowest = finance_cal::ledger::lowest_this_month(cfg, account, today)?.map(|(balance, d)| {
+    let show = |(balance, d): (Cents, CivilDate)| {
         json!({ "balance": balance, "date": d.fmt_ymd(), "low": balance < cfg.low_balance_threshold })
-    });
+    };
+    let lowest = finance_cal::ledger::lowest_this_month(cfg, account, today)?.map(show);
+    // The balance on the last day of next month, as on the desktop.
+    let next_month = finance_cal::ledger::last_next_month(cfg, account, today)?.map(show);
     // The same switch as the desktop's, in Settings.
     let bills = if cfg.bill_banner_enabled {
         finance_cal::reminders::due_bills(cfg, today)
@@ -1120,6 +1123,7 @@ fn balances(req: &Request, cfg: &FinanceConfig, today: CivilDate) -> Result<Valu
         "days_ahead": ahead,
         "threshold": cfg.low_balance_threshold,
         "lowest": lowest,
+        "next_month": next_month,
         "banner": cfg.bill_banner_enabled,
         "new_year": new_year(cfg, today),
         "reminder": (!bills.is_empty())
@@ -1628,6 +1632,29 @@ mod tests {
         assert_eq!(look("2026-12-15", json!("main"), lowest)["low"], json!(false));
         assert_eq!(look("2026-12-15", json!("main"), lowest + 1)["low"], json!(true));
         assert_eq!(look("2026-12-15", Value::Null, 0)["date"], json!("2026-12-20"));
+    }
+
+    #[test]
+    fn balances_tell_the_last_one_next_month() {
+        let text = home(json!([bill("Rent", 30_000, 20)]), json!([pay("Pension", 200_000, 25)]), &[]);
+        let look = |account: Value, days: i64, warn: i64| {
+            let mut file: Value = serde_json::from_str(&text).unwrap();
+            file["low_balance_threshold"] = json!(warn);
+            let req = json!({"op": "balances", "text": file.to_string(), "today": "2026-12-15", "account": account, "days": days});
+            serde_json::from_str::<Value>(&run(&req.to_string())).unwrap()["result"].clone()
+        };
+        for account in [json!("main"), Value::Null] {
+            let got = look(account.clone(), 1, 0)["next_month"].clone();
+            println!("{account}: {got}");
+            assert_eq!((&got["date"], &got["low"]), (&json!("2027-01-31"), &json!(false)));
+            // The same as that day's row in the list, once the list reaches that far.
+            let rows = look(account.clone(), 60, 0)["rows"].clone();
+            let row = rows.as_array().unwrap().iter().find(|r| r["date"] == "2027-01-31").unwrap().clone();
+            assert_eq!(got["balance"], row["balance"]);
+            let last = got["balance"].as_i64().unwrap();
+            assert_eq!(look(account.clone(), 1, last)["next_month"]["low"], json!(false));
+            assert_eq!(look(account, 1, last + 1)["next_month"]["low"], json!(true));
+        }
     }
 
     #[test]

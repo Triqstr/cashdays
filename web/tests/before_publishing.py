@@ -39,6 +39,15 @@ async def main():
         await g.click("#start .choose"); await g.wait_for_selector(".now")
         balance = lambda: g.inner_text(".now .b")
         ok("opens the data and shows today's balance, 975.00", await balance() == "975.00", await balance())
+        ahead = lambda: g.evaluate("[...document.querySelectorAll('#ahead div')].map(e => [e.textContent, e.className])")
+        # Main: 1000.00 - 25.00 on the 12th, then 100.00 out on the 16th and 80.00 on the 17th; January takes 80.00 more.
+        # The 40.00 check still waits to be cleared. All accounts have 500.00 more, and the 100.00 only moves.
+        wide = lambda: g.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await g.select_option("#acct", "main"); v = await ahead()
+        ok("the lowest this month, with the last balance next month under it", v == [["Lowest balance this month: $795.00 on Dec 17", ""], ["Last balance next month: $715.00 on Jan 31, 2027", ""]] and await wide(), v)
+        await g.select_option("#acct", ""); v = await ahead()
+        ok("the same for all accounts", v == [["Lowest total this month: $1395.00 on Dec 17", ""], ["Last total next month: $1315.00 on Jan 31, 2027", ""]], v)
+        await g.select_option("#acct", "main")
         ok("only looking changes nothing in the file", await g.evaluate("disk()") == before)
         await g.click("#tabT"); await g.locator(".t", has_text="Rebate check").first.click()
         async def saved(want):

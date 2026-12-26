@@ -419,7 +419,13 @@ function draw() {
     no.id = "yearNo"; no.onclick = () => make({ do: "newyear", year: n.year });
     acts.append(see, no); bar.append(acts); notes.push(bar);
   }
-  if (r.lowest && tab === "B") notes.push(el("div", "note" + (r.lowest.low ? " low" : ""), "Lowest " + (id ? "balance" : "total") + " this month: " + (r.lowest.balance < 0 ? "-$" : "$") + money(Math.abs(r.lowest.balance)) + " on " + long(r.lowest.date) + (r.lowest.date === now ? " (today)" : "")));
+  if ((r.lowest || r.next_month) && tab === "B") {
+    const bar = el("div", "note"), what = id ? "balance" : "total";
+    bar.id = "ahead";
+    for (const [name, v] of [["Lowest " + what + " this month: ", r.lowest], ["Last " + what + " next month: ", r.next_month]])
+      if (v) bar.append(el("div", v.low ? "low" : "", name + (v.balance < 0 ? "-$" : "$") + money(Math.abs(v.balance)) + " on " + long(v.date) + (v.date === now ? " (today)" : "")));
+    notes.push(bar);
+  }
   if (clash) notes.push(el("div", "note low", "Syncthing kept a second copy of your data because both devices changed it at once. Look for sync-conflict in the folder."));
   for (const w of r.warnings) notes.push(el("div", "note low", w));
   if (broken) notes.push(el("div", "note low", "The balances can't be worked out until this is fixed: " + broken));
